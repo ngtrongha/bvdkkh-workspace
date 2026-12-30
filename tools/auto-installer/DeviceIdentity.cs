@@ -86,9 +86,14 @@ namespace BVDKKH.Workspace.AutoInstaller
             }
             if (migrated != null)
             {
+                string machineGuid = ReadMachineGuid();
                 File.WriteAllText(
                     idFile,
-                    string.Format("{{\"device_code\":\"{0}\"}}\n", migrated),
+                    string.Format(
+                        "{{\n  \"device_code\": \"{0}\",\n  \"machine_guid\": \"{1}\"\n}}\n",
+                        EscapeJson(migrated),
+                        EscapeJson(machineGuid)
+                    ),
                     new UTF8Encoding(false)
                 );
             }

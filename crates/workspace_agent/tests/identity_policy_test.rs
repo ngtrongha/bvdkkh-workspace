@@ -2,7 +2,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_agent::identity::{
     AccessMode, HostSettings, PasswordMode, PasswordPolicy, PasswordVerifyResult,
-    generate_temp_password, hash_password_sha256, load_host_settings,
+    generate_temp_password, hash_password_sha256, load_host_settings, load_or_create_identity,
     resolve_portable_or_installed_identity, save_host_settings, save_password_policy,
     verify_session_password_with_temp,
 };
@@ -104,4 +104,22 @@ fn host_settings_roundtrip_and_portable_identity_peeks_system_dir() {
 
     let _ = fs::remove_dir_all(&sys_dir);
     let _ = fs::remove_dir_all(&portable_dir);
+}
+
+#[test]
+fn load_or_create_identity_backfills_missing_machine_guid() {
+    let dir = temp_dir("minimal_identity");
+    let id_path = dir.join("bvdkkh_identity.json");
+    fs::write(&id_path, r#"{"device_code":"190313878"}"#).expect("write minimal identity");
+
+    let id =
+        load_or_create_identity(&dir, None, "guid-backfill-123").expect("load minimal identity");
+    assert_eq!(id.device_code, "190313878");
+    assert_eq!(id.machine_guid, "guid-backfill-123");
+
+    let persisted = fs::read_to_string(&id_path).expect("read persisted identity");
+    assert!(persisted.contains(r#""device_code": "190313878""#));
+    assert!(persisted.contains(r#""machine_guid": "guid-backfill-123""#));
+
+    let _ = fs::remove_dir_all(&dir);
 }

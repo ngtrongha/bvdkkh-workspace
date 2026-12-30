@@ -422,6 +422,7 @@ pub fn dedup_ghost_machine_guids(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredIdentity {
     device_code: String,
+    #[serde(default)]
     machine_guid: String,
 }
 

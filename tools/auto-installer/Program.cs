@@ -32,14 +32,18 @@ namespace BVDKKH.Workspace.AutoInstaller
 
         private const uint DETACHED_PROCESS = 0x00000008;
         private const uint CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
+        private const string UpgradeTaskName = "BVDKKH-Workspace-Upgrade-Once";
 
         [DllImport("shell32.dll")]
         private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CreateProcessW(
             string lpApplicationName,
-            string lpCommandLine,
+            StringBuilder lpCommandLine,
             IntPtr lpProcessAttributes,
             IntPtr lpThreadAttributes,
             bool bInheritHandles,
@@ -141,6 +145,10 @@ namespace BVDKKH.Workspace.AutoInstaller
                 {
                     Log("FATAL: " + ex);
                     Environment.ExitCode = 1;
+                }
+                finally
+                {
+                    DeleteUpgradeTaskBestEffort();
                 }
                 return;
             }
@@ -942,9 +950,76 @@ namespace BVDKKH.Workspace.AutoInstaller
             STARTUPINFO si = new STARTUPINFO();
             si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
             PROCESS_INFORMATION pi;
-            string cmd = "\"" + exePath + "\" " + workerArgs;
-            return CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false,
-                DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB, IntPtr.Zero, null, ref si, out pi);
+            var cmd = new StringBuilder("\"" + exePath + "\" " + workerArgs);
+            if (CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false,
+                DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB, IntPtr.Zero, null, ref si, out pi))
+            {
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                Log("SpawnDetachedWorker via CreateProcessW breakaway succeeded (pid=" + pi.dwProcessId + ")");
+                return true;
+            }
+            int win32Err = Marshal.GetLastWin32Error();
+            Log("CreateProcessW breakaway failed (win32=" + win32Err + "), falling back to Task Scheduler COM API...");
+            return SpawnViaTaskSchedulerCom(exePath, workerArgs);
+        }
+
+        private static bool SpawnViaTaskSchedulerCom(string exePath, string workerArgs)
+        {
+            try
+            {
+                Type schedType = Type.GetTypeFromProgID("Schedule.Service");
+                if (schedType == null)
+                {
+                    Log("ERROR: Schedule.Service COM ProgID not available");
+                    return false;
+                }
+                dynamic service = Activator.CreateInstance(schedType);
+                service.Connect();
+                dynamic rootFolder = service.GetFolder("\\");
+                dynamic taskDef = service.NewTask(0);
+
+                taskDef.Principal.UserId = @"NT AUTHORITY\SYSTEM";
+                taskDef.Principal.LogonType = 5; // TASK_LOGON_SERVICE_ACCOUNT
+                taskDef.Principal.RunLevel = 1;  // TASK_RUNLEVEL_HIGHEST
+
+                taskDef.Settings.Enabled = true;
+                taskDef.Settings.AllowDemandStart = true;
+                taskDef.Settings.StartWhenAvailable = true;
+                taskDef.Settings.MultipleInstances = 0; // TASK_INSTANCES_PARALLEL
+                taskDef.Settings.ExecutionTimeLimit = "PT15M";
+                taskDef.Settings.DisallowStartIfOnBatteries = false;
+                taskDef.Settings.StopIfGoingOnBatteries = false;
+
+                dynamic action = taskDef.Actions.Create(0); // TASK_ACTION_EXEC
+                action.Path = exePath;
+                action.Arguments = workerArgs;
+
+                dynamic registered = rootFolder.RegisterTaskDefinition(
+                    UpgradeTaskName, taskDef, 6, "SYSTEM", null, 5, null);
+                registered.Run(null);
+                Log("SpawnViaTaskSchedulerCom succeeded for task " + UpgradeTaskName);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR: SpawnViaTaskSchedulerCom failed: " + ex);
+                return false;
+            }
+        }
+
+        private static void DeleteUpgradeTaskBestEffort()
+        {
+            try
+            {
+                Type schedType = Type.GetTypeFromProgID("Schedule.Service");
+                if (schedType == null) return;
+                dynamic service = Activator.CreateInstance(schedType);
+                service.Connect();
+                dynamic rootFolder = service.GetFolder("\\");
+                rootFolder.DeleteTask(UpgradeTaskName, 0);
+            }
+            catch { }
         }
 
         public static bool SpawnDetachedUpgrader(string exePath, string payloadDir)

@@ -146,6 +146,19 @@ namespace BVDKKH.Workspace.AutoInstaller
                 Assert(!Program.VerifyManifestEd25519WithTool(Path.Combine(tmp, "missing.exe"), caManifest, "pk"), "Missing verifier fails closed");
                 Assert(!Program.VerifyManifestEd25519WithTool(caPath, caManifest, ""), "Empty pubkey fails closed");
 
+                string idDir = Path.Combine(tmp, "identity_test");
+                string resolvedCode = DeviceIdentity.ResolveAndPersistIdentity(idDir, null);
+                if (!string.IsNullOrEmpty(resolvedCode))
+                {
+                    string idJson = File.ReadAllText(Path.Combine(idDir, "bvdkkh_identity.json"));
+                    Assert(idJson.Contains("\"device_code\""), "Persisted identity contains device_code");
+                    Assert(idJson.Contains("\"machine_guid\""), "Persisted identity contains machine_guid");
+                }
+                else
+                {
+                    Assert(File.Exists(Path.Combine(tmp, "identity_test")) == false, "No legacy identity present on host");
+                }
+
                 string aclDir = Path.Combine(tmp, "acl_test");
                 Program.HardenDirectoryAcl(aclDir, false);
                 Assert(Directory.Exists(aclDir), "HardenDirectoryAcl created dir");
@@ -165,7 +178,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 try { Directory.Delete(tmp, true); } catch { }
             }
 
-            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (10/10)");
+            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (11/11)");
         }
     }
 }
