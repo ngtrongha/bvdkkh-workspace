@@ -501,24 +501,31 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     state = state.copyWith(sessions: next);
   }
 
+  void sendRawInputJson(String targetDeviceCode, String inputJson) {
+    try {
+      ref
+          .read(rustCoreServiceProvider)
+          .remoteSendInputJson(target: targetDeviceCode, inputJson: inputJson);
+    } catch (_) {}
+  }
+
   void sendMouseEvent({
     required String targetDeviceCode,
     required int mask,
     required int x,
     required int y,
+    List<String> modifiers = const [],
   }) {
-    ref
-        .read(rustCoreServiceProvider)
-        .remoteSendInputJson(
-          target: targetDeviceCode,
-          inputJson: jsonEncode({
-            'kind': 'mouse',
-            'mask': mask,
-            'x': x,
-            'y': y,
-            'modifiers': const <String>[],
-          }),
-        );
+    sendRawInputJson(
+      targetDeviceCode,
+      jsonEncode({
+        'kind': 'mouse',
+        'mask': mask,
+        'x': x,
+        'y': y,
+        'modifiers': modifiers,
+      }),
+    );
   }
 
   void setQuality(
@@ -624,17 +631,22 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     required bool down,
     List<String> modifiers = const [],
   }) {
-    ref
-        .read(rustCoreServiceProvider)
-        .remoteSendInputJson(
-          target: targetDeviceCode,
-          inputJson: jsonEncode({
-            'kind': 'key',
-            'key': key,
-            'down': down,
-            'modifiers': modifiers,
-          }),
-        );
+    final normalizedMods = modifiers
+        .map((m) => m == 'ctrl' ? 'control' : m)
+        .toList();
+    final isSingleChar = key.runes.length == 1;
+    sendRawInputJson(
+      targetDeviceCode,
+      jsonEncode({
+        'kind': 'key',
+        'down': down,
+        'press': false,
+        'control_key': isSingleChar ? null : key,
+        'chr': isSingleChar ? key.runes.first : null,
+        'unicode': isSingleChar ? key : null,
+        'modifiers': normalizedMods,
+      }),
+    );
   }
 
   void sendControlPayload(

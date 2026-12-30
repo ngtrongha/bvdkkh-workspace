@@ -10,7 +10,9 @@ import 'package:bvdkkh_workspace/features/chat/presentation/chat_shell_screen.da
 import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
 import 'package:bvdkkh_workspace/features/remote/domain/remote_models.dart';
 import 'package:bvdkkh_workspace/features/remote/presentation/remote_dialogs.dart';
+import 'package:bvdkkh_workspace/features/remote/presentation/remote_input_codec.dart';
 import 'package:bvdkkh_workspace/features/remote/presentation/support_ticket_dialog.dart';
+import 'package:flutter/gestures.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_client_prefs_provider.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_directory_provider.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_file_transfer_provider.dart';
@@ -1130,5 +1132,109 @@ void main() {
     expect(found, 'AutoFetchedPassword9');
     final missing = await ctrl.lookupServerDevicePassword(ipAddress: '10.0.1.199');
     expect(missing, isNull);
+  });
+
+  test('remote_input_codec maps letterboxed coordinates, mouse masks, and InputMsg::Key JSON accurately', () {
+    // 1920x1080 frame inside 1920x1200 viewport -> 60px top & bottom letterbox bars
+    expect(
+      mapContainOffsetToRemote(
+        localPosition: const Offset(100, 30),
+        viewportSize: const Size(1920, 1200),
+        frameWidth: 1920,
+        frameHeight: 1080,
+      ),
+      isNull,
+    );
+    expect(
+      mapContainOffsetToRemote(
+        localPosition: const Offset(0, 60),
+        viewportSize: const Size(1920, 1200),
+        frameWidth: 1920,
+        frameHeight: 1080,
+      ),
+      (0, 0),
+    );
+    expect(
+      mapContainOffsetToRemote(
+        localPosition: const Offset(960, 600),
+        viewportSize: const Size(1920, 1200),
+        frameWidth: 1920,
+        frameHeight: 1080,
+      ),
+      (960, 540),
+    );
+    expect(
+      mapContainOffsetToRemote(
+        localPosition: const Offset(1919.9, 1139.9),
+        viewportSize: const Size(1920, 1200),
+        frameWidth: 1920,
+        frameHeight: 1080,
+      ),
+      (1919, 1079),
+    );
+
+    // Wire mouse button bitmasks: (wireBtn << 3) | evtType (0=move, 1=down, 2=up, 3=wheel)
+    expect((flutterMouseButtonToWire(kPrimaryMouseButton) << 3) | 1, 9);
+    expect((flutterMouseButtonToWire(kPrimaryMouseButton) << 3) | 2, 10);
+    expect((flutterMouseButtonToWire(kSecondaryMouseButton) << 3) | 1, 17);
+    expect((flutterMouseButtonToWire(kSecondaryMouseButton) << 3) | 2, 18);
+    expect((flutterMouseButtonToWire(kMiddleMouseButton) << 3) | 1, 33);
+
+    final mouseJson = jsonDecode(
+      encodeMouseInputJson(mask: 9, x: 500, y: 300, modifiers: const ['control']),
+    ) as Map<String, dynamic>;
+    expect(mouseJson, {
+      'kind': 'mouse',
+      'mask': 9,
+      'x': 500,
+      'y': 300,
+      'modifiers': ['control'],
+    });
+
+    final wheelJson = jsonDecode(
+      encodeMouseInputJson(mask: 3, x: 0, y: -3),
+    ) as Map<String, dynamic>;
+    expect(wheelJson['mask'], 3);
+    expect(wheelJson['y'], -3);
+
+    // KeyEvent wire format matching workspace_proto::InputMsg::Key
+    final enterJson = jsonDecode(
+      encodeKeyInputJson(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.enter,
+          logicalKey: LogicalKeyboardKey.enter,
+          timeStamp: Duration.zero,
+        ),
+      )!,
+    ) as Map<String, dynamic>;
+    expect(enterJson, {
+      'kind': 'key',
+      'down': true,
+      'press': false,
+      'control_key': 'return',
+      'chr': null,
+      'unicode': null,
+      'modifiers': <String>[],
+    });
+
+    final charJson = jsonDecode(
+      encodeKeyInputJson(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.keyA,
+          logicalKey: LogicalKeyboardKey.keyA,
+          character: 'a',
+          timeStamp: Duration.zero,
+        ),
+      )!,
+    ) as Map<String, dynamic>;
+    expect(charJson, {
+      'kind': 'key',
+      'down': true,
+      'press': false,
+      'control_key': null,
+      'chr': 97,
+      'unicode': 'a',
+      'modifiers': <String>[],
+    });
   });
 }

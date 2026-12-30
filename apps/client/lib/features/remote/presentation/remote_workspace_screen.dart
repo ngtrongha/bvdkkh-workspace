@@ -21,6 +21,7 @@ import 'incoming_session_panel.dart';
 import 'remote_desktop_sidebar.dart';
 import 'remote_dialogs.dart';
 import 'remote_file_transfer_pane.dart';
+import 'remote_input_codec.dart';
 import 'remote_stitch_colors.dart';
 
 class RemoteWorkspaceScreen extends HookConsumerWidget {
@@ -2415,6 +2416,10 @@ class _RemoteCanvasView extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final decoded = useState<ui.Image?>(null);
     final focusNode = useFocusNode();
+    final lastButtons = useRef<int>(0);
+    final trackpadSpeed = ref.watch(
+      remoteClientPrefsProvider.select((p) => p.trackpadSpeed),
+    );
 
     useEffect(() {
       final bytes = session.rgba;
@@ -2432,8 +2437,16 @@ class _RemoteCanvasView extends HookConsumerWidget {
             img.dispose();
             return;
           }
+          final wasEmpty = decoded.value == null;
           decoded.value?.dispose();
           decoded.value = img;
+          if (wasEmpty && !viewOnly && !focusNode.hasFocus) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!cancelled && !viewOnly && !focusNode.hasFocus) {
+                focusNode.requestFocus();
+              }
+            });
+          }
         },
       );
       return () {
@@ -2532,95 +2545,181 @@ class _RemoteCanvasView extends HookConsumerWidget {
 
     final ctrl = ref.read(remoteSessionProvider.notifier);
 
-    return KeyboardListener(
-      focusNode: focusNode,
-      onKeyEvent: (ev) {
-        if (viewOnly) return;
-        final isDown = ev is KeyDownEvent || ev is KeyRepeatEvent;
-        if (!isDown && ev is! KeyUpEvent) return;
-        final kb = HardwareKeyboard.instance;
-        final mods = <String>[
-          if (kb.isControlPressed) 'ctrl',
-          if (kb.isAltPressed) 'alt',
-          if (kb.isShiftPressed) 'shift',
-          if (kb.isMetaPressed) 'meta',
-        ];
-        ctrl.sendKeyEvent(
-          targetDeviceCode: session.targetDeviceCode,
-          key: ev.logicalKey.keyLabel.isNotEmpty
-              ? ev.logicalKey.keyLabel
-              : ev.logicalKey.debugName ?? '',
-          down: isDown,
-          modifiers: mods,
-        );
-      },
-      child: LayoutBuilder(
-        builder: (_, box) {
-          int mapX(double dx) => viewMode == 'original'
-              ? dx.round().clamp(0, session.width)
-              : (dx / math.max(1.0, box.maxWidth) * session.width)
-                    .round()
-                    .clamp(0, session.width);
-          int mapY(double dy) => viewMode == 'original'
-              ? dy.round().clamp(0, session.height)
-              : (dy / math.max(1.0, box.maxHeight) * session.height)
-                    .round()
-                    .clamp(0, session.height);
-
-          final image = RawImage(
-            image: decoded.value,
-            width: viewMode == 'original' ? session.width.toDouble() : null,
-            height: viewMode == 'original' ? session.height.toDouble() : null,
-            fit: viewMode == 'original' ? BoxFit.none : BoxFit.contain,
-          );
-
-          final interactive = Listener(
-            onPointerDown: (e) {
-              focusNode.requestFocus();
-              if (viewOnly) return;
-              final mask = (e.buttons & kSecondaryMouseButton) != 0
-                  ? 4
-                  : ((e.buttons & kMiddleMouseButton) != 0 ? 16 : 1);
-              ctrl.sendMouseEvent(
-                targetDeviceCode: session.targetDeviceCode,
-                mask: mask,
-                x: mapX(e.localPosition.dx),
-                y: mapY(e.localPosition.dy),
-              );
-            },
-            onPointerUp: (e) {
-              if (viewOnly) return;
-              ctrl.sendMouseEvent(
-                targetDeviceCode: session.targetDeviceCode,
-                mask: 2,
-                x: mapX(e.localPosition.dx),
-                y: mapY(e.localPosition.dy),
-              );
-            },
-            onPointerHover: (e) {
-              if (viewOnly) return;
-              ctrl.sendMouseEvent(
-                targetDeviceCode: session.targetDeviceCode,
-                mask: 0,
-                x: mapX(e.localPosition.dx),
-                y: mapY(e.localPosition.dy),
-              );
-            },
-            child: image,
-          );
-
-          if (viewMode == 'original') {
-            return ColoredBox(
-              color: Colors.black,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SingleChildScrollView(child: interactive),
-              ),
+    void dispatchMouse(Offset localPosition, Size viewportSize, int mask) {
+      if (viewOnly || session.width <= 0 || session.height <= 0) return;
+      final mapped = viewMode == 'original'
+          ? (
+              localPosition.dx.floor().clamp(0, session.width - 1),
+              localPosition.dy.floor().clamp(0, session.height - 1),
+            )
+          : mapContainOffsetToRemote(
+              localPosition: localPosition,
+              viewportSize: viewportSize,
+              frameWidth: session.width,
+              frameHeight: session.height,
             );
-          }
+      if (mapped == null) return;
+      ctrl.sendRawInputJson(
+        session.targetDeviceCode,
+        encodeMouseInputJson(
+          mask: mask,
+          x: mapped.$1,
+          y: mapped.$2,
+          modifiers: currentRemoteModifiers(),
+        ),
+      );
+    }
 
-          return ColoredBox(color: Colors.black, child: interactive);
+    void releaseHeldButtons(Offset localPosition, Size viewportSize) {
+      final held = lastButtons.value;
+      lastButtons.value = 0;
+      if (viewOnly || held == 0) return;
+      for (final bit in const [
+        kPrimaryMouseButton,
+        kSecondaryMouseButton,
+        kMiddleMouseButton,
+        kBackMouseButton,
+        kForwardMouseButton,
+      ]) {
+        if ((held & bit) != 0) {
+          final wireBtn = flutterMouseButtonToWire(bit);
+          if (wireBtn != 0) {
+            dispatchMouse(localPosition, viewportSize, (wireBtn << 3) | 2);
+          }
+        }
+      }
+    }
+
+    Widget buildStage(Size viewportSize, BoxFit fit) {
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerHover: (e) => dispatchMouse(e.localPosition, viewportSize, 0),
+        onPointerMove: (e) => dispatchMouse(e.localPosition, viewportSize, 0),
+        onPointerDown: (e) {
+          if (!focusNode.hasFocus) {
+            focusNode.requestFocus();
+          }
+          if (viewOnly) return;
+          final changed = e.buttons & ~lastButtons.value;
+          lastButtons.value = e.buttons;
+          for (final bit in const [
+            kPrimaryMouseButton,
+            kSecondaryMouseButton,
+            kMiddleMouseButton,
+            kBackMouseButton,
+            kForwardMouseButton,
+          ]) {
+            if ((changed & bit) != 0) {
+              final wireBtn = flutterMouseButtonToWire(bit);
+              if (wireBtn != 0) {
+                dispatchMouse(
+                  e.localPosition,
+                  viewportSize,
+                  (wireBtn << 3) | 1,
+                );
+              }
+            }
+          }
         },
+        onPointerUp: (e) {
+          if (viewOnly) return;
+          final changed = lastButtons.value & ~e.buttons;
+          lastButtons.value = e.buttons;
+          for (final bit in const [
+            kPrimaryMouseButton,
+            kSecondaryMouseButton,
+            kMiddleMouseButton,
+            kBackMouseButton,
+            kForwardMouseButton,
+          ]) {
+            if ((changed & bit) != 0) {
+              final wireBtn = flutterMouseButtonToWire(bit);
+              if (wireBtn != 0) {
+                dispatchMouse(
+                  e.localPosition,
+                  viewportSize,
+                  (wireBtn << 3) | 2,
+                );
+              }
+            }
+          }
+        },
+        onPointerCancel: (e) =>
+            releaseHeldButtons(e.localPosition, viewportSize),
+        onPointerSignal: (e) {
+          if (viewOnly || e is! PointerScrollEvent) return;
+          if (viewMode != 'original') {
+            final mapped = mapContainOffsetToRemote(
+              localPosition: e.localPosition,
+              viewportSize: viewportSize,
+              frameWidth: session.width,
+              frameHeight: session.height,
+            );
+            if (mapped == null) return;
+          }
+          final scale = (trackpadSpeed / 100.0).clamp(0.5, 2.0);
+          var dyNotch = 0;
+          if (e.scrollDelta.dy != 0) {
+            dyNotch = -(e.scrollDelta.dy * scale / 40.0).round();
+            if (dyNotch == 0) dyNotch = e.scrollDelta.dy > 0 ? -1 : 1;
+          }
+          var dxNotch = 0;
+          if (e.scrollDelta.dx != 0) {
+            dxNotch = (e.scrollDelta.dx * scale / 40.0).round();
+            if (dxNotch == 0) dxNotch = e.scrollDelta.dx > 0 ? 1 : -1;
+          }
+          if (dyNotch == 0 && dxNotch == 0) return;
+          ctrl.sendRawInputJson(
+            session.targetDeviceCode,
+            encodeMouseInputJson(
+              mask: 3,
+              x: dxNotch,
+              y: dyNotch,
+              modifiers: currentRemoteModifiers(),
+            ),
+          );
+        },
+        child: RawImage(
+          image: decoded.value,
+          fit: fit,
+          filterQuality: FilterQuality.medium,
+          width: viewportSize.width,
+          height: viewportSize.height,
+        ),
+      );
+    }
+
+    return ColoredBox(
+      color: Colors.black,
+      child: Focus(
+        focusNode: focusNode,
+        autofocus: true,
+        onKeyEvent: (_, event) {
+          if (viewOnly) return KeyEventResult.ignored;
+          final encoded = encodeKeyInputJson(event);
+          if (encoded != null) {
+            ctrl.sendRawInputJson(session.targetDeviceCode, encoded);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: viewMode == 'original' && session.width > 0 && session.height > 0
+            ? SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SingleChildScrollView(
+                  child: SizedBox(
+                    width: session.width.toDouble(),
+                    height: session.height.toDouble(),
+                    child: buildStage(
+                      Size(session.width.toDouble(), session.height.toDouble()),
+                      BoxFit.fill,
+                    ),
+                  ),
+                ),
+              )
+            : LayoutBuilder(
+                builder: (_, box) => buildStage(box.biggest, BoxFit.contain),
+              ),
       ),
     );
   }
