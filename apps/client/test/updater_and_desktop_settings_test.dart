@@ -74,6 +74,12 @@ final class _FakeDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
 
   @override
   void setOnTrayCheckUpdate(void Function()? callback) {}
+
+  @override
+  void setOnOpenSupportDialog(void Function()? callback) {}
+
+  @override
+  void setOnTogglePrivacyCurtain(void Function()? callback) {}
 }
 
 void main() {

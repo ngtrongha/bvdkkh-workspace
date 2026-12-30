@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:bvdkkh_workspace/data/local/db/app_database.dart';
 import 'package:bvdkkh_workspace/data/local/preferences/app_preferences.dart';
@@ -14,6 +13,7 @@ import 'package:bvdkkh_workspace/features/remote/providers/remote_file_transfer_
 import 'package:bvdkkh_workspace/features/remote/providers/remote_session_provider.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -554,6 +554,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('H321912-KHT-HA'), findsOneWidget);
     expect(find.text('172.28.96.1'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets('Pressing F8 opens SupportTicketDialog once without stacking duplicates', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          appDatabaseProvider.overrideWithValue(db),
+        ],
+        child: const MaterialApp(home: ChatShellScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(find.text('BÁO SỰ CỐ KỸ THUẬT IT'), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(find.text('BÁO SỰ CỐ KỸ THUẬT IT'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);

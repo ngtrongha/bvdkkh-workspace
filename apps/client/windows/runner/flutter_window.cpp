@@ -15,6 +15,13 @@ constexpr UINT kTrayIconId = 1;
 constexpr UINT_PTR kIdTrayOpen = 1001;
 constexpr UINT_PTR kIdTrayCheckUpdate = 1002;
 constexpr UINT_PTR kIdTrayExit = 1003;
+constexpr UINT_PTR kIdTraySupport = 1004;
+
+constexpr int kHotkeySupportF8Id = 2001;
+constexpr int kHotkeySupportCtrlAltHId = 2002;
+constexpr int kHotkeySupportCtrlShiftHId = 2003;
+constexpr int kHotkeyShowId = 2004;
+constexpr int kHotkeyPrivacyId = 2005;
 
 constexpr const char kSystemChannelNameUtf8[] = "vn.bvdkkh.message/desktop_system";
 constexpr const wchar_t kRunRegKey[] =
@@ -110,6 +117,19 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetupSystemChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+  HWND hwnd = GetHandle();
+  if (hwnd != nullptr) {
+    ::RegisterHotKey(hwnd, kHotkeySupportF8Id, MOD_NOREPEAT, VK_F8);
+    ::RegisterHotKey(hwnd, kHotkeySupportCtrlAltHId,
+                     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H');
+    ::RegisterHotKey(hwnd, kHotkeySupportCtrlShiftHId,
+                     MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'H');
+    ::RegisterHotKey(hwnd, kHotkeyShowId,
+                     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'B');
+    ::RegisterHotKey(hwnd, kHotkeyPrivacyId,
+                     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
+  }
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     if (start_minimized_) {
@@ -268,6 +288,8 @@ void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
     return;
   }
   ::AppendMenuW(menu, MF_STRING, kIdTrayOpen, L"M\u1edf BVDKKH Workspace");
+  ::AppendMenuW(menu, MF_STRING, kIdTraySupport,
+                L"B\u00e1o s\u1ef1 c\u1ed1 CNTT (F8)");
   ::AppendMenuW(menu, MF_STRING, kIdTrayCheckUpdate,
                 L"Ki\u1ec3m tra c\u1eadp nh\u1eadt...");
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -343,6 +365,14 @@ bool FlutterWindow::GetLaunchAtStartup() const {
 }
 
 void FlutterWindow::OnDestroy() {
+  HWND hwnd = GetHandle();
+  if (hwnd != nullptr) {
+    ::UnregisterHotKey(hwnd, kHotkeySupportF8Id);
+    ::UnregisterHotKey(hwnd, kHotkeySupportCtrlAltHId);
+    ::UnregisterHotKey(hwnd, kHotkeySupportCtrlShiftHId);
+    ::UnregisterHotKey(hwnd, kHotkeyShowId);
+    ::UnregisterHotKey(hwnd, kHotkeyPrivacyId);
+  }
   RemoveTrayIcon();
   system_channel_.reset();
 
@@ -408,10 +438,31 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       return 0;
     }
 
+    case WM_HOTKEY: {
+      if (wparam == kHotkeySupportF8Id || wparam == kHotkeySupportCtrlAltHId ||
+          wparam == kHotkeySupportCtrlShiftHId) {
+        RestoreAndShowWindow();
+        if (system_channel_) {
+          system_channel_->InvokeMethod("onOpenSupportDialog", nullptr);
+        }
+      } else if (wparam == kHotkeyShowId) {
+        RestoreAndShowWindow();
+      } else if (wparam == kHotkeyPrivacyId && system_channel_) {
+        system_channel_->InvokeMethod("onTogglePrivacyCurtain", nullptr);
+      }
+      return 0;
+    }
+
     case WM_COMMAND: {
       UINT_PTR cmd_id = static_cast<UINT_PTR>(LOWORD(wparam));
       if (cmd_id == kIdTrayOpen) {
         RestoreAndShowWindow();
+        return 0;
+      } else if (cmd_id == kIdTraySupport) {
+        RestoreAndShowWindow();
+        if (system_channel_) {
+          system_channel_->InvokeMethod("onOpenSupportDialog", nullptr);
+        }
         return 0;
       } else if (cmd_id == kIdTrayCheckUpdate) {
         RestoreAndShowWindow();

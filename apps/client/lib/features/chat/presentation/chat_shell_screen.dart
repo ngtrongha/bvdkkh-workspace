@@ -8,6 +8,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:path/path.dart' as p_path;
 import '../../../core/services/app_storage_paths.dart';
+import '../../../core/services/desktop_system_service.dart';
 import '../../../core/services/windows_clipboard_service.dart';
 import 'package:record/record.dart';
 
@@ -32,6 +33,7 @@ import '../../org/presentation/org_directory_screen.dart';
 import '../../org/providers/org_providers.dart';
 import '../../remote/presentation/remote_workspace_screen.dart';
 import '../../remote/presentation/support_ticket_dialog.dart';
+import '../../remote/providers/local_host_provider.dart';
 import '../../remote/providers/remote_session_provider.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../settings/providers/settings_providers.dart';
@@ -80,6 +82,47 @@ class ChatShellScreen extends HookConsumerWidget {
     final recordTimerRef = useRef<Timer?>(null);
     final recorder = useMemoized(AudioRecorder.new);
     final idleTimerRef = useRef<Timer?>(null);
+    final supportDialogOpenRef = useRef<bool>(false);
+
+    void openSupportDialogOnce() {
+      if (supportDialogOpenRef.value || !context.mounted) return;
+      supportDialogOpenRef.value = true;
+      showSupportTicketDialog(context, ref).whenComplete(() {
+        supportDialogOpenRef.value = false;
+      });
+    }
+
+    useEffect(() {
+      bool handleGlobalKey(KeyEvent event) {
+        if (event is! KeyDownEvent || !context.mounted) return false;
+        final kb = HardwareKeyboard.instance;
+        final isCtrl = kb.isControlPressed;
+        final isAlt = kb.isAltPressed;
+        final isShift = kb.isShiftPressed;
+        final isMeta = kb.isMetaPressed;
+        final key = event.logicalKey;
+        final triggered =
+            (key == LogicalKeyboardKey.f8 && !isCtrl && !isAlt && !isMeta) ||
+            (isCtrl && isAlt && key == LogicalKeyboardKey.keyH) ||
+            (isCtrl && isShift && key == LogicalKeyboardKey.keyH);
+        if (!triggered) return false;
+        openSupportDialogOnce();
+        return true;
+      }
+
+      HardwareKeyboard.instance.addHandler(handleGlobalKey);
+      final desktopSystem = ref.read(desktopSystemServiceProvider);
+      desktopSystem.setOnOpenSupportDialog(openSupportDialogOnce);
+      desktopSystem.setOnTogglePrivacyCurtain(() {
+        final cur = ref.read(localHostProvider).privacyCurtainActive;
+        ref.read(localHostProvider.notifier).setPrivacyCurtain(!cur);
+      });
+      return () {
+        HardwareKeyboard.instance.removeHandler(handleGlobalKey);
+        desktopSystem.setOnOpenSupportDialog(null);
+        desktopSystem.setOnTogglePrivacyCurtain(null);
+      };
+    }, const []);
 
     useEffect(() {
       return () {
@@ -1676,9 +1719,7 @@ class ChatShellScreen extends HookConsumerWidget {
           const SingleActivator(LogicalKeyboardKey.comma, control: true): () {
             navTab.value = 4;
           },
-          const SingleActivator(LogicalKeyboardKey.f8): () {
-            showSupportTicketDialog(context, ref);
-          },
+          const SingleActivator(LogicalKeyboardKey.f8): openSupportDialogOnce,
         },
         child: Focus(
           autofocus: true,
@@ -1745,7 +1786,7 @@ class ChatShellScreen extends HookConsumerWidget {
                           selectedIcon: Icons.support_agent_rounded,
                           tooltip: 'Báo sự cố CNTT (F8)',
                           selected: false,
-                          onTap: () => showSupportTicketDialog(context, ref),
+                          onTap: openSupportDialogOnce,
                         ),
                         if (isAdmin)
                           _RailIcon(

@@ -27,6 +27,10 @@ abstract interface class DesktopSystemPlatformAdapter {
   Future<bool> getStartedMinimized();
 
   void setOnTrayCheckUpdate(void Function()? callback);
+
+  void setOnOpenSupportDialog(void Function()? callback);
+
+  void setOnTogglePrivacyCurtain(void Function()? callback);
 }
 
 final class MethodChannelDesktopSystemAdapter
@@ -40,10 +44,17 @@ final class MethodChannelDesktopSystemAdapter
 
   final MethodChannel _channel;
   void Function()? _onTrayCheckUpdate;
+  void Function()? _onOpenSupportDialog;
+  void Function()? _onTogglePrivacyCurtain;
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
-    if (call.method == 'onTrayCheckUpdate') {
-      _onTrayCheckUpdate?.call();
+    switch (call.method) {
+      case 'onTrayCheckUpdate':
+        _onTrayCheckUpdate?.call();
+      case 'onOpenSupportDialog':
+        _onOpenSupportDialog?.call();
+      case 'onTogglePrivacyCurtain':
+        _onTogglePrivacyCurtain?.call();
     }
     return null;
   }
@@ -133,6 +144,16 @@ final class MethodChannelDesktopSystemAdapter
   void setOnTrayCheckUpdate(void Function()? callback) {
     _onTrayCheckUpdate = callback;
   }
+
+  @override
+  void setOnOpenSupportDialog(void Function()? callback) {
+    _onOpenSupportDialog = callback;
+  }
+
+  @override
+  void setOnTogglePrivacyCurtain(void Function()? callback) {
+    _onTogglePrivacyCurtain = callback;
+  }
 }
 
 final class NoopDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
@@ -167,6 +188,12 @@ final class NoopDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
 
   @override
   void setOnTrayCheckUpdate(void Function()? callback) {}
+
+  @override
+  void setOnOpenSupportDialog(void Function()? callback) {}
+
+  @override
+  void setOnTogglePrivacyCurtain(void Function()? callback) {}
 }
 
 class DesktopSystemService {
@@ -227,6 +254,14 @@ class DesktopSystemService {
 
   void setOnTrayCheckUpdate(void Function()? callback) {
     _adapter.setOnTrayCheckUpdate(callback);
+  }
+
+  void setOnOpenSupportDialog(void Function()? callback) {
+    _adapter.setOnOpenSupportDialog(callback);
+  }
+
+  void setOnTogglePrivacyCurtain(void Function()? callback) {
+    _adapter.setOnTogglePrivacyCurtain(callback);
   }
 }
 
