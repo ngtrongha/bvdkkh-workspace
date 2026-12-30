@@ -281,6 +281,37 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
           }),
         );
   }
+
+  void sendKeyEvent({
+    required String targetDeviceCode,
+    required String key,
+    required bool down,
+    List<String> modifiers = const [],
+  }) {
+    ref
+        .read(rustCoreServiceProvider)
+        .remoteSendInputJson(
+          target: targetDeviceCode,
+          inputJson: jsonEncode({
+            'kind': 'key',
+            'key': key,
+            'down': down,
+            'modifiers': modifiers,
+          }),
+        );
+  }
+
+  void sendControlPayload(
+    String targetDeviceCode,
+    Map<String, dynamic> payload,
+  ) {
+    ref
+        .read(rustCoreServiceProvider)
+        .remoteSendControlJson(
+          target: targetDeviceCode,
+          controlJson: jsonEncode(payload),
+        );
+  }
 }
 
 final remoteSessionProvider =

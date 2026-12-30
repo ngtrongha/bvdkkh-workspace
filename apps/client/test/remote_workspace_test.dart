@@ -29,6 +29,15 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
 
   final List<String> connectedTargets = [];
   final List<String> disconnectedTargets = [];
+  final List<String> ipcCommands = [];
+  Map<String, dynamic> hostSettings = {
+    'ui_locked': false,
+    'allow_keyboard': true,
+    'allow_clipboard': true,
+    'allow_file_transfer': true,
+    'allow_audio': true,
+    'allow_remote_printer': true,
+  };
 
   @override
   Future<LanHttpResult> lanHttpRequest({
@@ -64,8 +73,40 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   }
 
   @override
-  String hostIpcCommand({String? dataDir, required String reqJson}) =>
-      '{"ok":true,"device_code":"102938475"}';
+  String hostIpcCommand({String? dataDir, required String reqJson}) {
+    ipcCommands.add(reqJson);
+    final req = jsonDecode(reqJson) as Map<String, dynamic>;
+    final cmd = req['cmd'] as String? ?? '';
+    if (cmd == 'update_settings') {
+      final patch = req['payload'] as Map<String, dynamic>? ?? {};
+      hostSettings = {...hostSettings, ...patch};
+    }
+    return jsonEncode({
+      'ok': true,
+      'device_code': '102938475',
+      'host_ready': true,
+      'privacy_curtain_active': false,
+      'status': {
+        'device_code': '102938475',
+        'hostname': 'PC-TEST-LAN',
+        'host_ready': true,
+        'api_route': 'internal',
+        'service_installed': true,
+        'service_running': true,
+        'is_portable': false,
+        'temp_password': '839 204',
+        'has_custom_password': false,
+        'password_mode': 'both',
+        'access_mode': 'both',
+        'privacy_curtain_active': false,
+        'vip_locked': false,
+        'has_unlock_pin': false,
+        'incoming_sessions': const [],
+        'settings': hostSettings,
+        'version': '1.0.0',
+      },
+    });
+  }
 }
 
 StaffUser _makeUser({
@@ -391,6 +432,55 @@ void main() {
     expect(find.text('102 938 475'), findsOneWidget);
     expect(find.text('Nhập mã máy (device_code)'), findsOneWidget);
     expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets('Merged Settings shows all 3 Remote tabs and dispatches update_settings IPC', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fakeRust = _FakeRustCore();
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(fakeRust),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          appDatabaseProvider.overrideWithValue(db),
+        ],
+        child: const MaterialApp(home: ChatShellScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Cài đặt (Ctrl+,)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Remote — Chung & Dịch vụ'), findsOneWidget);
+    expect(find.text('Remote — Bảo mật & Quyền'), findsOneWidget);
+    expect(find.text('Remote — Hiển thị, Mạng & Máy in'), findsOneWidget);
+
+    await tester.tap(find.text('Remote — Bảo mật & Quyền'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('host_perm_allow_keyboard')));
+    await tester.pumpAndSettle();
+
+    expect(
+      fakeRust.ipcCommands.any(
+        (c) =>
+            c.contains('"cmd":"update_settings"') &&
+            c.contains('"allow_keyboard":false'),
+      ),
+      isTrue,
+    );
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);

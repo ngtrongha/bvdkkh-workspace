@@ -58,6 +58,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byTooltip('Tin nhắn'));
+      await tester.pumpAndSettle();
+
       await tester.enterText(
         find.byKey(const Key('employee_code_field')),
         'BS0012',
@@ -77,7 +80,7 @@ void main() {
       expect(prefs.savedEmployeeCode, 'BS0012');
       // Passwords are never persisted to disk for healthcare security Level 1.
       expect(prefs.savedPassword, isEmpty);
-      expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+      expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
       await tester.tap(find.byTooltip('Tin nhắn'));
       await tester.pumpAndSettle();
       expect(find.text('Khoa Cấp cứu — Trực 24/7'), findsWidgets);
@@ -92,6 +95,9 @@ void main() {
 
       expect(prefs.hasSavedSession, isFalse);
       expect(prefs.hasSavedCredentials, isTrue);
+
+      await tester.tap(find.byTooltip('Tin nhắn'));
+      await tester.pumpAndSettle();
 
       final codeField = tester.widget<TextField>(
         find.byKey(const Key('employee_code_field')),
@@ -156,7 +162,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Đăng nhập nhân viên'), findsNothing);
-      expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+      expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
       await tester.tap(find.byTooltip('Tin nhắn'));
       await tester.pumpAndSettle();
       expect(find.text('Khoa Cấp cứu — Trực 24/7'), findsWidgets);
@@ -197,6 +203,9 @@ void main() {
           child: const HospitalChatApp(),
         ),
       );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Tin nhắn'));
       await tester.pumpAndSettle();
 
       // Uncheck both options

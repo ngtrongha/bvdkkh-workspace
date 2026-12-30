@@ -20,6 +20,7 @@ import '../../../domain/models/message.dart';
 import '../../../domain/models/message_media_codec.dart';
 import '../../../domain/models/staff_user.dart';
 import '../../admin/presentation/admin_provisioning_screen.dart';
+import '../../auth/presentation/login_screen.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../../call/presentation/calls_screen.dart';
 import '../../call/presentation/incoming_call_overlay.dart';
@@ -643,13 +644,18 @@ class ChatShellScreen extends HookConsumerWidget {
       for (final s in staffList) s.id: s,
     };
 
+    final isAuthenticated = auth.isAuthenticated;
     final bodyContent = switch (navTab.value) {
+      4 => const SettingsScreen(),
+      6 => RemoteWorkspaceScreen(
+        onRequestLogin: () => navTab.value = 0,
+        onOpenSettings: () => navTab.value = 4,
+      ),
+      _ when !isAuthenticated => const LoginScreen(),
       1 => OrgDirectoryScreen(onOpenChat: () => navTab.value = 0),
       2 => const CallsScreen(),
       3 => const AdminProvisioningScreen(),
-      4 => const SettingsScreen(),
       5 => const MyDocumentsScreen(),
-      6 => const RemoteWorkspaceScreen(),
       _ => LayoutBuilder(
         builder: (context, constraints) {
           final canShowDrawer =
@@ -1757,43 +1763,52 @@ class ChatShellScreen extends HookConsumerWidget {
                           selected: navTab.value == 4,
                           onTap: () => navTab.value = 4,
                         ),
-                        _RailIcon(
-                          icon: Icons.lock_clock_outlined,
-                          selectedIcon: Icons.lock_clock,
-                          tooltip: 'Khóa nhanh (Ctrl+L)',
-                          selected: false,
-                          onTap: () => ref
-                              .read(authControllerProvider.notifier)
-                              .lockWorkspace(),
-                        ),
-                        _RailIcon(
-                          icon: Icons.logout_rounded,
-                          selectedIcon: Icons.logout_rounded,
-                          tooltip: 'Đăng xuất đổi ca (xóa cache)',
-                          selected: false,
-                          onTap: () => ref
-                              .read(authControllerProvider.notifier)
-                              .signOutForShiftChange(),
-                        ),
-                        const SizedBox(height: 12),
-                        Tooltip(
-                          message:
-                              '${auth.user?.fullName ?? ""} (${auth.user?.employeeCode ?? ""})',
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () => navTab.value = 4,
-                            child: StaffAvatarWidget(
-                              userId: auth.user?.id ?? '',
-                              fullName: auth.user?.fullName ?? 'B',
-                              avatarVersion: auth.user?.avatarVersion ?? 0,
-                              size: 36,
-                              presence: auth.user?.presence,
-                              dotBorderColor: AppTheme.railNavy,
-                              backgroundColor: AppTheme.primaryBlue,
-                              foregroundColor: Colors.white,
+                        if (isAuthenticated) ...[
+                          _RailIcon(
+                            icon: Icons.lock_clock_outlined,
+                            selectedIcon: Icons.lock_clock,
+                            tooltip: 'Khóa nhanh (Ctrl+L)',
+                            selected: false,
+                            onTap: () => ref
+                                .read(authControllerProvider.notifier)
+                                .lockWorkspace(),
+                          ),
+                          _RailIcon(
+                            icon: Icons.logout_rounded,
+                            selectedIcon: Icons.logout_rounded,
+                            tooltip: 'Đăng xuất đổi ca (xóa cache)',
+                            selected: false,
+                            onTap: () => ref
+                                .read(authControllerProvider.notifier)
+                                .signOutForShiftChange(),
+                          ),
+                          const SizedBox(height: 12),
+                          Tooltip(
+                            message:
+                                '${auth.user?.fullName ?? ""} (${auth.user?.employeeCode ?? ""})',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () => navTab.value = 4,
+                              child: StaffAvatarWidget(
+                                userId: auth.user?.id ?? '',
+                                fullName: auth.user?.fullName ?? 'B',
+                                avatarVersion: auth.user?.avatarVersion ?? 0,
+                                size: 36,
+                                presence: auth.user?.presence,
+                                dotBorderColor: AppTheme.railNavy,
+                                backgroundColor: AppTheme.primaryBlue,
+                                foregroundColor: Colors.white,
+                              ),
                             ),
                           ),
-                        ),
+                        ] else
+                          _RailIcon(
+                            icon: Icons.login_rounded,
+                            selectedIcon: Icons.login_rounded,
+                            tooltip: 'Đăng nhập tài khoản',
+                            selected: navTab.value == 0,
+                            onTap: () => navTab.value = 0,
+                          ),
                       ],
                     ),
                   ),

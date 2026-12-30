@@ -23,6 +23,7 @@ import '../../chat/providers/chat_providers.dart';
 import '../../chat/providers/media_providers.dart';
 import '../../updater/providers/updater_providers.dart';
 import '../providers/settings_providers.dart';
+import 'remote_settings_tabs.dart';
 
 class SettingsScreen extends HookConsumerWidget {
   const SettingsScreen({super.key});
@@ -35,14 +36,17 @@ class SettingsScreen extends HookConsumerWidget {
     (icon: Icons.shield_outlined, label: 'Bảo mật & Khóa nhanh'),
     (icon: Icons.lan_outlined, label: 'Mạng LAN & Lưu trữ'),
     (icon: Icons.system_update_alt_outlined, label: 'Hệ thống & Cập nhật'),
+    (icon: Icons.desktop_windows_outlined, label: 'Remote — Chung & Dịch vụ'),
+    (icon: Icons.admin_panel_settings_outlined, label: 'Remote — Bảo mật & Quyền'),
+    (icon: Icons.display_settings_outlined, label: 'Remote — Hiển thị, Mạng & Máy in'),
   ];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final sectionIndex = useState(0);
+    final auth = ref.watch(authControllerProvider);
+    final sectionIndex = useState(auth.isAuthenticated ? 0 : 7);
     final settings = ref.watch(settingsControllerProvider);
     final settingsCtrl = ref.read(settingsControllerProvider.notifier);
-    final auth = ref.watch(authControllerProvider);
     final prefs = ref.watch(appPreferencesProvider);
     final rustInfo = ref.watch(rustCoreServiceProvider).ping();
 
@@ -2047,6 +2051,15 @@ class SettingsScreen extends HookConsumerWidget {
       4 => buildSecuritySection(),
       5 => buildNetworkSection(),
       6 => buildSystemAndUpdateSection(),
+      7 => RemoteGeneralSettingsTab(onNotify: showMessage),
+      8 => RemoteSecuritySettingsTab(onNotify: showMessage),
+      9 => RemoteDisplayNetworkPrinterTab(onNotify: showMessage),
+      _ when !auth.isAuthenticated => _SettingsCard(
+        child: Text(
+          'Vui lòng đăng nhập tài khoản nhân viên ở mục Tin nhắn để quản lý Hồ sơ & Ca trực.',
+          style: TextStyle(fontSize: 13, color: inkSecondary),
+        ),
+      ),
       _ => buildProfileSection(),
     };
 

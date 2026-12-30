@@ -40,17 +40,27 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // Launches directly into Remote Desktop workspace without a blocking login wall.
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
+    expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Tin nhắn'));
+    await tester.pumpAndSettle();
+
     expect(find.byKey(const Key('employee_code_field')), findsOneWidget);
     expect(find.byKey(const Key('password_field')), findsOneWidget);
     expect(find.textContaining('Google'), findsNothing);
     expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
-    expect(find.bySemanticsLabel('BVDKKH Workspace logo'), findsOneWidget);
+    expect(find.bySemanticsLabel('BVDKKH Workspace logo'), findsWidgets);
     expect(
       find.bySemanticsLabel('Huy hiệu Bệnh viện Đa khoa Khánh Hòa'),
       findsOneWidget,
     );
     expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
     expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
   });
 
   testWidgets('logs in and renders Zalo-style 3-pane workspace with seeded chats',
@@ -89,7 +99,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
     await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
@@ -385,11 +395,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
   });
 
   testWidgets(
-      'default bootstrap runner executes all 5 stages without errors and opens login',
+      'default bootstrap runner executes all 5 stages without errors and opens remote workspace',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -412,7 +424,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Khởi động gặp sự cố'), findsNothing);
-    expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
   });
 
   testWidgets('dark mode uses ink-graphite palette cleanly across all modules',
@@ -453,7 +467,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
     await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
