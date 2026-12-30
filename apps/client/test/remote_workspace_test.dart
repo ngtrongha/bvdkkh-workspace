@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:bvdkkh_workspace/data/local/db/app_database.dart';
 import 'package:bvdkkh_workspace/data/local/preferences/app_preferences.dart';
+import 'package:bvdkkh_workspace/data/remote/hospital_api_client.dart';
 import 'package:bvdkkh_workspace/data/remote/rust_core_service.dart';
 import 'package:bvdkkh_workspace/domain/models/staff_user.dart';
 import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
@@ -30,6 +31,7 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   final List<String> connectedTargets = [];
   final List<String> disconnectedTargets = [];
   final List<String> ipcCommands = [];
+  final List<({String? signalWsUrl, String? relayWsUrl})> connectUrls = [];
   Map<String, dynamic> hostSettings = {
     'ui_locked': false,
     'allow_keyboard': true,
@@ -65,6 +67,7 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
     bool stopOthers = false,
   }) {
     connectedTargets.add(target);
+    connectUrls.add((signalWsUrl: signalWsUrl, relayWsUrl: relayWsUrl));
   }
 
   @override
@@ -269,13 +272,128 @@ void main() {
         .read(remoteSessionProvider.notifier)
         .connectToUser('u-bs-1', displayName: 'BS. An');
     expect(okUser, isTrue);
+    expect(calls.first, contains('"kind":"user_id"'));
     expect(calls.first, contains('"user_id":"u-bs-1"'));
     expect(fakeRust.connectedTargets, ['200001']);
     expect(container.read(remoteSessionProvider).activeTarget, '200001');
 
+    final okCode = await container
+        .read(remoteSessionProvider.notifier)
+        .connectByDeviceCode('190313878', displayName: 'PC IT');
+    expect(okCode, isTrue);
+    expect(calls.last, contains('"kind":"device_code"'));
+    expect(calls.last, contains('"device_code":"190313878"'));
+
     container.read(remoteSessionProvider.notifier).disconnectSession('200001');
     expect(fakeRust.disconnectedTargets, ['200001']);
+    container.read(remoteSessionProvider.notifier).disconnectSession('190313878');
     expect(container.read(remoteSessionProvider).sessions, isEmpty);
+  });
+
+  test('deriveRelayWsUrls normalizes base /ws/bvdkkh URLs accurately', () {
+    final base = deriveRelayWsUrls('wss://10.0.2.251:8443/ws/bvdkkh');
+    expect(base.signalUrl, 'wss://10.0.2.251:8443/ws/bvdkkh/signal');
+    expect(base.relayUrl, 'wss://10.0.2.251:8443/ws/bvdkkh/relay');
+
+    final sig = deriveRelayWsUrls('wss://10.0.2.251:8443/ws/bvdkkh/signal/');
+    expect(sig.signalUrl, 'wss://10.0.2.251:8443/ws/bvdkkh/signal');
+    expect(sig.relayUrl, 'wss://10.0.2.251:8443/ws/bvdkkh/relay');
+
+    final rel = deriveRelayWsUrls('wss://10.0.2.251:8443/ws/bvdkkh/relay');
+    expect(rel.signalUrl, 'wss://10.0.2.251:8443/ws/bvdkkh/signal');
+    expect(rel.relayUrl, 'wss://10.0.2.251:8443/ws/bvdkkh/relay');
+  });
+
+  test('Direct LAN IP target bypasses session-token API and enforces RBAC', () async {
+    expect(isDirectLanIpTarget('10.0.1.160'), isTrue);
+    expect(isDirectLanIpTarget('10.0.1.160:21129'), isTrue);
+    expect(isDirectLanIpTarget('190313878'), isFalse);
+    expect(isDirectLanIpTarget('999.0.1.1'), isFalse);
+
+    var apiCalled = false;
+    final fakeRust = _FakeRustCore(
+      httpHandler: (method, url, bearer, body) async {
+        apiCalled = true;
+        return const LanHttpResult(statusCode: 500, body: 'should not be called');
+      },
+    );
+
+    final techContainer = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(
+              role: UserRole.staff,
+              perms: const [AppPermission.devicesControl],
+            ),
+            accessToken: 'tok-tech',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(techContainer.dispose);
+
+    final ok = await techContainer
+        .read(remoteSessionProvider.notifier)
+        .connectByDeviceCode('10.0.1.160');
+    expect(ok, isTrue);
+    expect(apiCalled, isFalse);
+    expect(fakeRust.connectedTargets, ['10.0.1.160']);
+
+    final docContainer = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(
+              role: UserRole.doctor,
+              perms: const [AppPermission.createGroupChat],
+            ),
+            accessToken: 'tok-doc',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(docContainer.dispose);
+
+    final denied = await docContainer
+        .read(remoteSessionProvider.notifier)
+        .connectByDeviceCode('10.0.1.160');
+    expect(denied, isFalse);
+    expect(
+      docContainer.read(remoteSessionProvider).lastError,
+      contains('devices:control'),
+    );
+  });
+
+  test('HospitalApiClient wraps non-JSON HTTP 422 body in HospitalApiException',
+      () async {
+    final fakeRust = _FakeRustCore(
+      httpHandler: (_, _, _, _) async => const LanHttpResult(
+        statusCode: 422,
+        body: 'Failed to deserialize the JSON body into the target type: target: missing field `kind`',
+      ),
+    );
+    final api = HospitalApiClient(rustCore: fakeRust);
+    await expectLater(
+      () => api.requestRemoteSessionToken(
+        baseUrl: 'https://10.0.2.251:8443',
+        accessToken: 'tok',
+        deviceCode: '190313878',
+      ),
+      throwsA(
+        isA<HospitalApiException>()
+            .having((e) => e.statusCode, 'statusCode', 422)
+            .having((e) => e.message, 'message', contains('missing field')),
+      ),
+    );
   });
 
   test('RemoteFileTransferController handles dir_list, progress, done and error', () {

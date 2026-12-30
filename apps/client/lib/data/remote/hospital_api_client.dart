@@ -244,14 +244,25 @@ abstract class _HospitalApiClientBase {
         );
       }
     }
-    final decoded = res.body.isEmpty
-        ? <String, dynamic>{}
-        : jsonDecode(res.body) as Map<String, dynamic>;
+    Map<String, dynamic>? decoded;
+    if (res.body.isNotEmpty) {
+      try {
+        final raw = jsonDecode(res.body);
+        if (raw is Map<String, dynamic>) {
+          decoded = raw;
+        }
+      } on FormatException {
+        decoded = null;
+      }
+    }
     if (res.statusCode >= 400) {
-      final errObj = decoded['error'] as Map<String, dynamic>?;
+      final errObj = decoded?['error'] as Map<String, dynamic>?;
       final reqId = errObj?['request_id'] as String?;
-      final msg =
-          errObj?['message'] as String? ?? 'Yêu cầu thất bại (${res.statusCode})';
+      final fallbackBody = res.body.trim();
+      final msg = errObj?['message'] as String? ??
+          (fallbackBody.isNotEmpty
+              ? fallbackBody
+              : 'Yêu cầu thất bại (${res.statusCode})');
       if (res.statusCode >= 500) {
         ClientLogService.instance.error(
           'api',
@@ -267,7 +278,13 @@ abstract class _HospitalApiClientBase {
       }
       throw HospitalApiException(res.statusCode, msg);
     }
-    return decoded;
+    if (res.body.isNotEmpty && decoded == null) {
+      throw HospitalApiException(
+        res.statusCode,
+        'Phản hồi máy chủ không hợp lệ',
+      );
+    }
+    return decoded ?? <String, dynamic>{};
   }
 
   Future<List<dynamic>> _callJsonList({

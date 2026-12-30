@@ -11,6 +11,8 @@ services:
   workspace_server:
     environment:
       RELAY_WS_URL: wss://10.0.2.251:8443/ws/bvdkkh
+      WORKSPACE_RELAY_WS_URL: wss://10.0.2.251:8443/ws/bvdkkh
+      WORKSPACE_RELAY_INTERNAL_URL: http://workspace_relay:21129
       LIVEKIT_URL: wss://10.0.2.251:8443/livekit
       TURN_URL: ""
 

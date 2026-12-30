@@ -149,21 +149,28 @@ fn derive_urls(
     override_signal: Option<&str>,
     override_relay: Option<&str>,
 ) -> (String, String) {
+    let trimmed_cfg = cfg_url.trim().trim_end_matches('/');
     let signal = if let Some(s) = override_signal.filter(|v| !v.trim().is_empty()) {
-        s.trim().to_string()
-    } else if !cfg_url.trim().is_empty() {
-        cfg_url
-            .trim()
-            .replace("/ws/bvdkkh/relay", "/ws/bvdkkh/signal")
+        s.trim().trim_end_matches('/').to_string()
+    } else if !trimmed_cfg.is_empty() {
+        if trimmed_cfg.ends_with("/ws/bvdkkh/relay") {
+            trimmed_cfg.replace("/ws/bvdkkh/relay", "/ws/bvdkkh/signal")
+        } else if trimmed_cfg.ends_with("/ws/bvdkkh") {
+            format!("{trimmed_cfg}/signal")
+        } else {
+            trimmed_cfg.to_string()
+        }
     } else {
         DEFAULT_SIGNAL_WS_URL.to_string()
     };
     let relay = if let Some(r) = override_relay.filter(|v| !v.trim().is_empty()) {
-        r.trim().to_string()
-    } else if signal.contains("/ws/bvdkkh/signal") {
+        r.trim().trim_end_matches('/').to_string()
+    } else if signal.ends_with("/ws/bvdkkh/signal") {
         signal.replace("/ws/bvdkkh/signal", "/ws/bvdkkh/relay")
+    } else if signal.ends_with("/ws/bvdkkh") {
+        format!("{signal}/relay")
     } else {
-        cfg_url.trim().to_string()
+        trimmed_cfg.to_string()
     };
     (signal, relay)
 }

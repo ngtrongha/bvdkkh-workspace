@@ -78,8 +78,11 @@ mixin _HospitalApiWorkspaceMixin on _HospitalApiClientBase {
     int? supportTicketId,
   }) async {
     final target = (userId != null && userId.isNotEmpty)
-        ? <String, dynamic>{'user_id': userId}
-        : <String, dynamic>{'device_code': deviceCode ?? ''};
+        ? <String, dynamic>{'kind': 'user_id', 'user_id': userId}
+        : <String, dynamic>{
+            'kind': 'device_code',
+            'device_code': deviceCode ?? '',
+          };
     final body = <String, dynamic>{
       'target': target,
       'mode': mode,

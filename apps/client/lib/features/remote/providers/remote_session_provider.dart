@@ -3,10 +3,80 @@ import 'dart:convert';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../../domain/models/staff_user.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../../chat/providers/chat_providers.dart';
 import '../domain/remote_models.dart';
 import 'remote_file_transfer_provider.dart';
+
+bool isDirectLanIpTarget(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return false;
+  if (trimmed.startsWith('[')) {
+    final closeIdx = trimmed.indexOf(']');
+    if (closeIdx <= 1) return false;
+    final host = trimmed.substring(1, closeIdx);
+    final rest = trimmed.substring(closeIdx + 1);
+    if (!host.contains(':')) return false;
+    if (rest.isEmpty) return true;
+    if (!rest.startsWith(':')) return false;
+    final port = int.tryParse(rest.substring(1));
+    return port != null && port >= 1 && port <= 65535;
+  }
+  String host = trimmed;
+  final colonIdx = trimmed.indexOf(':');
+  if (colonIdx != -1) {
+    if (trimmed.indexOf(':', colonIdx + 1) != -1) return false;
+    host = trimmed.substring(0, colonIdx);
+    final port = int.tryParse(trimmed.substring(colonIdx + 1));
+    if (port == null || port < 1 || port > 65535) return false;
+  }
+  final parts = host.split('.');
+  if (parts.length != 4) return false;
+  for (final part in parts) {
+    if (part.isEmpty || part.length > 3) return false;
+    final val = int.tryParse(part);
+    if (val == null || val < 0 || val > 255) return false;
+  }
+  return true;
+}
+
+({String signalUrl, String relayUrl}) deriveRelayWsUrls(String rawBaseUrl) {
+  var trimmed = rawBaseUrl.trim();
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.substring(0, trimmed.length - 1);
+  }
+  if (trimmed.endsWith('/ws/bvdkkh/signal')) {
+    final prefix = trimmed.substring(
+      0,
+      trimmed.length - '/ws/bvdkkh/signal'.length,
+    );
+    return (
+      signalUrl: trimmed,
+      relayUrl: '$prefix/ws/bvdkkh/relay',
+    );
+  }
+  if (trimmed.endsWith('/ws/bvdkkh/relay')) {
+    final prefix = trimmed.substring(
+      0,
+      trimmed.length - '/ws/bvdkkh/relay'.length,
+    );
+    return (
+      signalUrl: '$prefix/ws/bvdkkh/signal',
+      relayUrl: trimmed,
+    );
+  }
+  if (trimmed.endsWith('/ws/bvdkkh')) {
+    return (
+      signalUrl: '$trimmed/signal',
+      relayUrl: '$trimmed/relay',
+    );
+  }
+  return (
+    signalUrl: '$trimmed/ws/bvdkkh/signal',
+    relayUrl: '$trimmed/ws/bvdkkh/relay',
+  );
+}
 
 final class RemoteWorkspaceState {
   const RemoteWorkspaceState({
@@ -129,12 +199,70 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     String displayName = '',
     String mode = 'desktop',
     int? supportTicketId,
-  }) => _connectIssued(
-    deviceCode: deviceCode.trim(),
-    displayName: displayName,
-    mode: mode,
-    supportTicketId: supportTicketId,
-  );
+  }) {
+    final clean = deviceCode.trim();
+    if (isDirectLanIpTarget(clean)) {
+      return _connectDirectLanIp(
+        clean,
+        displayName: displayName,
+        mode: mode,
+      );
+    }
+    return _connectIssued(
+      deviceCode: clean,
+      displayName: displayName,
+      mode: mode,
+      supportTicketId: supportTicketId,
+    );
+  }
+
+  Future<bool> _connectDirectLanIp(
+    String ipTarget, {
+    String displayName = '',
+    String mode = 'desktop',
+  }) async {
+    final auth = ref.read(authControllerProvider);
+    if (!(auth.user?.canControlRemoteDevices ?? false)) {
+      state = state.copyWith(
+        lastError:
+            'Tài khoản của bạn chưa được cấp quyền điều khiển máy trạm từ xa (devices:control).',
+      );
+      return false;
+    }
+    state = state.copyWith(clearError: true);
+    try {
+      final prefs = ref.read(appPreferencesProvider);
+      final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+      next[ipTarget] = RemoteSessionTabState(
+        targetDeviceCode: ipTarget,
+        displayName: displayName.isNotEmpty ? displayName : ipTarget,
+        connecting: true,
+      );
+      state = state.copyWith(
+        sessions: next,
+        activeTarget: ipTarget,
+        clearError: true,
+      );
+      final rust = ref.read(rustCoreServiceProvider);
+      rust.remoteInit(
+        deviceCode: ref.read(boundDeviceCodeProvider) ?? '',
+        relayWsUrl: '',
+        apiInternalUrl: prefs.lanServerUrl,
+        apiAuthToken: auth.accessToken ?? '',
+      );
+      rust.remoteConnect(
+        target: ipTarget,
+        viewerName: auth.user?.fullName,
+        mode: mode,
+      );
+      _ensurePolling();
+      return true;
+    } catch (err) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(lastError: err.toString());
+      return false;
+    }
+  }
 
   /// 1-click remote control by staff `user_id` directly from Chat or Support Ticket.
   Future<bool> connectToUser(
@@ -190,14 +318,9 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
       );
 
       final rust = ref.read(rustCoreServiceProvider);
-      final sigUrl = issued.relayWsUrl.replaceFirst(
-        '/ws/bvdkkh/relay',
-        '/ws/bvdkkh/signal',
-      );
-      final relUrl = sigUrl.replaceFirst(
-        '/ws/bvdkkh/signal',
-        '/ws/bvdkkh/relay',
-      );
+      final derived = deriveRelayWsUrls(issued.relayWsUrl);
+      final sigUrl = derived.signalUrl;
+      final relUrl = derived.relayUrl;
       rust.remoteInit(
         deviceCode: ref.read(boundDeviceCodeProvider) ?? '',
         relayWsUrl: sigUrl,

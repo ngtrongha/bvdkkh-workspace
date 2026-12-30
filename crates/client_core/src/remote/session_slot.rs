@@ -150,7 +150,7 @@ async fn fetch_session_token(
         .post(&url)
         .bearer_auth(api_auth_token)
         .json(&serde_json::json!({
-            "target": { "device_code": target_device_code },
+            "target": { "kind": "device_code", "device_code": target_device_code },
             "mode": mode_str,
         }))
         .send()
