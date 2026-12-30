@@ -10,7 +10,9 @@ import '../../auth/providers/auth_providers.dart';
 import '../domain/remote_models.dart';
 import '../providers/remote_directory_provider.dart';
 import '../providers/remote_session_provider.dart';
+import 'local_workstation_remote_card.dart';
 import 'remote_file_transfer_pane.dart';
+import 'support_ticket_dialog.dart';
 
 class RemoteWorkspaceScreen extends HookConsumerWidget {
   const RemoteWorkspaceScreen({super.key});
@@ -20,15 +22,72 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
     final auth = ref.watch(authControllerProvider);
     final p = context.palette;
 
-    // Fail-closed UI gate matching server-side `devices:control` RBAC.
+    // Non-IT users still see their own workstation Remote ID, temp password, and status;
+    // outbound control stays fail-closed matching server-side `devices:control` RBAC.
     if (!(auth.user?.canControlRemoteDevices ?? false)) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            'Tài khoản của bạn chưa được cấp quyền điều khiển máy trạm từ xa (devices:control).',
-            style: TextStyle(color: p.inkSecondary),
-            textAlign: TextAlign.center,
+      return ColoredBox(
+        color: p.canvas,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const LocalWorkstationRemoteCard(onDarkSurface: false),
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.lock_outline,
+                              size: 18,
+                              color: p.inkSecondary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Tài khoản của bạn chưa được cấp quyền điều khiển máy trạm từ xa (devices:control).',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: p.inkSecondary,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: FilledButton.icon(
+                            onPressed: () =>
+                                showSupportTicketDialog(context, ref),
+                            icon: const Icon(
+                              Icons.support_agent_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Báo sự cố CNTT (F8)'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       );
@@ -50,11 +109,18 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
     return Row(
       children: [
         SizedBox(
-          width: 300,
+          width: 320,
           child: Material(
             color: p.surface,
             child: Column(
               children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
+                  child: LocalWorkstationRemoteCard(
+                    onDarkSurface: false,
+                    compact: true,
+                  ),
+                ),
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Column(

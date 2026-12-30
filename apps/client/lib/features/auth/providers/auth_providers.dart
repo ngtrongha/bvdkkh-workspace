@@ -225,7 +225,7 @@ class AuthController extends Notifier<AuthSession> {
       notify.showMessageNotification(
         settings: settings,
         senderName: message.senderName,
-        roomTitle: message.isUrgent ? 'Hội chẩn khẩn' : 'BVDKKH-Message',
+        roomTitle: message.isUrgent ? 'Hội chẩn khẩn' : 'BVDKKH Workspace',
         preview: preview,
         isUrgent: message.isUrgent,
         conversationId: message.conversationId,

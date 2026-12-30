@@ -62,7 +62,7 @@ void main() {
       );
       expect(await exported.exists(), isTrue);
       final exportContent = await exported.readAsString();
-      expect(exportContent, contains('BVDKKH-Message Client Diagnostic Log'));
+      expect(exportContent, contains('BVDKKH Workspace Client Diagnostic Log'));
       expect(exportContent, contains('req-abc-123'));
       expect(exportContent, isNot(contains('SuperSecret!')));
     } finally {

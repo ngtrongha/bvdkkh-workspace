@@ -47,9 +47,18 @@ class SupportTicketController extends Notifier<SupportTicketState> {
           .read(rustCoreServiceProvider)
           .hostIpcCommand(reqJson: '{"cmd":"status","payload":{}}');
       final map = jsonDecode(raw);
-      if (map is Map<String, dynamic> && map['device_code'] is String) {
-        final code = (map['device_code'] as String).trim();
-        if (code.isNotEmpty) return code;
+      if (map is Map<String, dynamic>) {
+        final direct = map['device_code'];
+        if (direct is String && direct.trim().isNotEmpty) {
+          return direct.trim();
+        }
+        final status = map['status'];
+        if (status is Map<String, dynamic>) {
+          final nested = status['device_code'];
+          if (nested is String && nested.trim().isNotEmpty) {
+            return nested.trim();
+          }
+        }
       }
     } catch (_) {}
     return 'WORKSTATION-LOCAL';

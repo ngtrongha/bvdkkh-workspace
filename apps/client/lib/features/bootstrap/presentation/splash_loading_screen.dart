@@ -473,7 +473,7 @@ class _HospitalBootstrapAppState extends State<HospitalBootstrapApp> {
         : KeyedSubtree(
             key: const ValueKey('splash_loading_app'),
             child: MaterialApp(
-              title: 'BVDKKH-Message',
+              title: 'BVDKKH Workspace',
               debugShowCheckedModeBanner: false,
               theme: AppTheme.light(),
               darkTheme: AppTheme.dark(),
@@ -602,7 +602,7 @@ class _SplashLoadingScreenState extends State<SplashLoadingScreen>
 
                     // Title & hospital identity
                     Text(
-                      'BVDKKH-Message',
+                      'BVDKKH Workspace',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: p.inkPrimary,

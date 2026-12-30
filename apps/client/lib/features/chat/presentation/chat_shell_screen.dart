@@ -56,7 +56,7 @@ class ChatShellScreen extends HookConsumerWidget {
     final settings = ref.watch(settingsControllerProvider);
     final p = context.palette;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final navTab = useState(0); // 0=Chat, 1=Directory, 2=Calls, 3=Admin, 4=Settings, 5=Documents
+    final navTab = useState(6); // 6=Remote (primary), 0=Chat, 1=Directory, 2=Calls, 3=Admin, 4=Settings, 5=Documents
     final filter = useState(_ConvFilter.all);
     final showInfoDrawer = useState(settings.showRoomInfoByDefault);
     final conversationsAsync = ref.watch(conversationsProvider);
@@ -1700,6 +1700,13 @@ class ChatShellScreen extends HookConsumerWidget {
                         ),
                         const SizedBox(height: 16),
                         _RailIcon(
+                          icon: Icons.desktop_windows_outlined,
+                          selectedIcon: Icons.desktop_windows_rounded,
+                          tooltip: 'Điều khiển từ xa',
+                          selected: navTab.value == 6,
+                          onTap: () => navTab.value = 6,
+                        ),
+                        _RailIcon(
                           icon: Icons.chat_bubble_outline_rounded,
                           selectedIcon: Icons.chat_bubble_rounded,
                           tooltip: 'Tin nhắn',
@@ -1727,14 +1734,6 @@ class ChatShellScreen extends HookConsumerWidget {
                           selected: navTab.value == 5,
                           onTap: () => navTab.value = 5,
                         ),
-                        if (canRemote)
-                          _RailIcon(
-                            icon: Icons.desktop_windows_outlined,
-                            selectedIcon: Icons.desktop_windows_rounded,
-                            tooltip: 'Điều khiển từ xa',
-                            selected: navTab.value == 6,
-                            onTap: () => navTab.value = 6,
-                          ),
                         _RailIcon(
                           icon: Icons.support_agent_outlined,
                           selectedIcon: Icons.support_agent_rounded,

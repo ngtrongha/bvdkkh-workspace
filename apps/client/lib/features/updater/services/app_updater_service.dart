@@ -406,7 +406,7 @@ function Stop-AppInstances {
     Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue
   }
   $normDir = $TargetInstallDir.TrimEnd('\')
-  Get-Process -Name 'BVDKKH-Message' -ErrorAction SilentlyContinue | ForEach-Object {
+  Get-Process -Name 'BVDKKH-Workspace' -ErrorAction SilentlyContinue | ForEach-Object {
     $procPath = $null
     try { $procPath = $_.Path } catch {}
     if ($procPath -and $procPath.StartsWith($normDir, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -424,7 +424,7 @@ function Start-UpdatedApp {
     return
   }
   $normDir = $TargetInstallDir.TrimEnd('\')
-  $alreadyRunning = Get-Process -Name 'BVDKKH-Message' -ErrorAction SilentlyContinue | Where-Object {
+  $alreadyRunning = Get-Process -Name 'BVDKKH-Workspace' -ErrorAction SilentlyContinue | Where-Object {
     $procPath = $null
     try { $procPath = $_.Path } catch {}
     $procPath -and $procPath.StartsWith($normDir, [System.StringComparison]::OrdinalIgnoreCase)

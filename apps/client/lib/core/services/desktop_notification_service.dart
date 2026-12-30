@@ -25,7 +25,7 @@ class DesktopNotificationService {
     }
     try {
       const windowsSettings = WindowsInitializationSettings(
-        appName: 'BVDKKH-Message',
+        appName: 'BVDKKH Workspace',
         appUserModelId: 'vn.bvdkkh.message',
         guid: 'a8e51789-4c23-4b92-9f41-7e83d5b2019c',
         groupName: 'bvdkkh_message',
@@ -120,7 +120,7 @@ class DesktopNotificationService {
     try {
       await _plugin.show(
         id: _nextId++,
-        title: 'Đã sẵn sàng cập nhật BVDKKH-Message',
+        title: 'Đã sẵn sàng cập nhật BVDKKH Workspace',
         body:
             'Phiên bản v$version đã tải xong và xác minh SHA-256. Nhấn để cài đặt & khởi động lại.',
         payload: 'update:$version',
@@ -139,7 +139,7 @@ class DesktopNotificationService {
     try {
       await _plugin.show(
         id: _nextId++,
-        title: 'BVDKKH-Message',
+        title: 'BVDKKH Workspace',
         body: 'Thông báo desktop Windows đang hoạt động bình thường',
         notificationDetails: const NotificationDetails(
           windows: WindowsNotificationDetails(

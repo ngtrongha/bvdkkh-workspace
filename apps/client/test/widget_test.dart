@@ -44,11 +44,13 @@ void main() {
     expect(find.byKey(const Key('password_field')), findsOneWidget);
     expect(find.textContaining('Google'), findsNothing);
     expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
-    expect(find.bySemanticsLabel('BVDKKH-Message logo'), findsOneWidget);
+    expect(find.bySemanticsLabel('BVDKKH Workspace logo'), findsOneWidget);
     expect(
       find.bySemanticsLabel('Huy hiệu Bệnh viện Đa khoa Khánh Hòa'),
       findsOneWidget,
     );
+    expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
+    expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
   });
 
   testWidgets('logs in and renders Zalo-style 3-pane workspace with seeded chats',
@@ -85,6 +87,10 @@ void main() {
         child: const HospitalChatApp(),
       ),
     );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+    await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
     expect(find.text('Khoa Cấp cứu — Trực 24/7'), findsWidgets);
@@ -364,7 +370,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 350));
 
-    expect(find.text('BVDKKH-Message'), findsOneWidget);
+    expect(find.text('BVDKKH Workspace'), findsOneWidget);
     expect(find.text('55%'), findsOneWidget);
     expect(find.text('Đang nạp lõi mật mã & truyền tải Rust...'), findsOneWidget);
     expect(find.text('client_core ok'), findsOneWidget);
@@ -445,6 +451,10 @@ void main() {
         child: const HospitalChatApp(),
       ),
     );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+    await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
     final chatContext = tester.element(find.text('Khoa Cấp cứu — Trực 24/7').first);

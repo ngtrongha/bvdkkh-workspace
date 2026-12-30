@@ -306,7 +306,7 @@ void main() {
     expect(postedBody, contains('Khong in duoc'));
   });
 
-  testWidgets('ChatShellScreen hides Remote nav icon for Doctor', (
+  testWidgets('ChatShellScreen shows local Remote host card for Doctor without outbound control', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1400, 900);
@@ -336,14 +336,23 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('Điều khiển từ xa'), findsNothing);
+    expect(find.byTooltip('Điều khiển từ xa'), findsOneWidget);
+    expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
+    expect(find.text('102 938 475'), findsOneWidget);
+    expect(find.text('Nhập mã máy (device_code)'), findsNothing);
+    expect(
+      find.text(
+        'Tài khoản của bạn chưa được cấp quyền điều khiển máy trạm từ xa (devices:control).',
+      ),
+      findsOneWidget,
+    );
     expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
   });
 
-  testWidgets('ChatShellScreen shows Remote nav icon for IT Tech', (
+  testWidgets('ChatShellScreen opens Remote by default with local card and outbound control for IT Tech', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1400, 900);
@@ -378,6 +387,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('Điều khiển từ xa'), findsOneWidget);
+    expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
+    expect(find.text('102 938 475'), findsOneWidget);
+    expect(find.text('Nhập mã máy (device_code)'), findsOneWidget);
     expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());

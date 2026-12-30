@@ -1536,7 +1536,7 @@ class SettingsScreen extends HookConsumerWidget {
                 _DiagnosticRow(
                   label: 'Phiên bản',
                   value:
-                      'BVDKKH-Message ${AppBuildInfo.displayVersion} (Air-Gapped LAN)',
+                      'BVDKKH Workspace ${AppBuildInfo.displayVersion} (Air-Gapped LAN)',
                   tabular: true,
                 ),
                 const SizedBox(height: 8),
@@ -2153,7 +2153,7 @@ class SettingsScreen extends HookConsumerWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'BVDKKH-Message ${AppBuildInfo.displayVersion}',
+                            'BVDKKH Workspace ${AppBuildInfo.displayVersion}',
                             overflow: TextOverflow.ellipsis,
                             style: AppTheme.tabular(
                               TextStyle(fontSize: 12, color: inkMuted),

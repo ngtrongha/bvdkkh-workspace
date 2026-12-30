@@ -320,7 +320,7 @@ class ClientLogService {
     await out.parent.create(recursive: true);
 
     final buf = StringBuffer()
-      ..writeln('# BVDKKH-Message Client Diagnostic Log')
+      ..writeln('# BVDKKH Workspace Client Diagnostic Log')
       ..writeln('# Exported UTC: ${DateTime.now().toUtc().toIso8601String()}')
       ..writeln(
         '# Platform: ${Platform.operatingSystem} (${Platform.operatingSystemVersion})',

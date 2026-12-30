@@ -77,6 +77,9 @@ void main() {
       expect(prefs.savedEmployeeCode, 'BS0012');
       // Passwords are never persisted to disk for healthcare security Level 1.
       expect(prefs.savedPassword, isEmpty);
+      expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+      await tester.tap(find.byTooltip('Tin nhắn'));
+      await tester.pumpAndSettle();
       expect(find.text('Khoa Cấp cứu — Trực 24/7'), findsWidgets);
 
       // Sign out for shift change -> session cleared, employee code remains pre-filled
@@ -153,6 +156,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Đăng nhập nhân viên'), findsNothing);
+      expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+      await tester.tap(find.byTooltip('Tin nhắn'));
+      await tester.pumpAndSettle();
       expect(find.text('Khoa Cấp cứu — Trực 24/7'), findsWidgets);
 
       // Flush Drift stream-close timers before test invariants check.

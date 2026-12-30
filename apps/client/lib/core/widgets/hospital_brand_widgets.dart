@@ -27,7 +27,7 @@ class HospitalAppLogo extends StatelessWidget {
         height: size,
         fit: BoxFit.contain,
         filterQuality: FilterQuality.high,
-        semanticLabel: 'BVDKKH-Message logo',
+        semanticLabel: 'BVDKKH Workspace logo',
       ),
     );
   }

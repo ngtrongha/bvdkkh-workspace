@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/hospital_brand_widgets.dart';
 import '../../chat/providers/chat_providers.dart';
+import '../../remote/presentation/local_workstation_remote_card.dart';
 import '../providers/auth_providers.dart';
 
 class LoginScreen extends HookConsumerWidget {
@@ -121,7 +122,7 @@ class LoginScreen extends HookConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'BVDKKH-Message',
+                              'BVDKKH Workspace',
                               style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 18,
@@ -141,68 +142,41 @@ class LoginScreen extends HookConsumerWidget {
                       ),
                     ],
                   ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const HospitalOfficialSeal(size: 88),
-                      const SizedBox(height: 24),
-                      const Text(
-                        'Trao đổi & Hội chẩn\nNội bộ An toàn',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 32,
-                          height: 1.2,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      const HospitalTricolorBar(width: 96, height: 3),
-                      const SizedBox(height: 16),
-                      const Text(
-                        'Vận hành hoàn toàn trong mạng LAN bệnh viện. '
-                        'Tài khoản nhân viên được cấp phát tập trung bởi Phòng CNTT.',
-                        style: TextStyle(
-                          color: AppTheme.onRail,
-                          fontSize: 14,
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const HospitalOfficialSeal(size: 56),
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Điều khiển từ xa &\nTrao đổi Nội bộ',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 30,
+                              height: 1.2,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.5,
+                            ),
                           ),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.lan_outlined,
-                              size: 16,
-                              color: AppTheme.leafGreen,
+                          const SizedBox(height: 12),
+                          const HospitalTricolorBar(width: 96, height: 3),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Vận hành hoàn toàn trong mạng LAN bệnh viện. '
+                            'Chia sẻ mã máy để Phòng CNTT hỗ trợ hoặc đăng nhập để trao đổi nội bộ.',
+                            style: TextStyle(
+                              color: AppTheme.onRail,
+                              fontSize: 13,
+                              height: 1.45,
                             ),
-                            SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                'Mạng cách ly 100% — Không truyền dữ liệu ra ngoài',
-                                style: TextStyle(
-                                  color: AppTheme.onRail,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(height: 20),
+                          const LocalWorkstationRemoteCard(onDarkSurface: true),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                   const Row(
                     children: [

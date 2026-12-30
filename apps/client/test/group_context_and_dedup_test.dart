@@ -129,6 +129,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byTooltip('Tin nhắn'));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.byTooltip('Tạo nhóm / phòng mới'));
     await tester.pumpAndSettle();
 
@@ -201,6 +204,9 @@ void main() {
         child: const HospitalChatApp(),
       ),
     );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
     // Right-click conversation tile (conv-cc-team is pinned in seed data)
