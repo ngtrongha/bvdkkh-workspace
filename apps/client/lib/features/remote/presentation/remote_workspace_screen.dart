@@ -1210,6 +1210,8 @@ class _StitchDirectoryCards extends HookConsumerWidget {
     RemoteClientPrefsController prefsCtrl,
   ) {
     final textSecondary = RemoteStitchColors.textSecondaryOf(context);
+    final localCode = ref.watch(localHostProvider.select((s) => s.deviceCode));
+
     if (category == 1) {
       if (prefs.lanPeers.isEmpty) {
         return Center(
@@ -1219,47 +1221,57 @@ class _StitchDirectoryCards extends HookConsumerWidget {
           ),
         );
       }
-      return ListView.separated(
-        padding: const EdgeInsets.all(12),
-        itemCount: prefs.lanPeers.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (_, idx) {
-          final peer = prefs.lanPeers[idx];
-          return Card(
-            child: ListTile(
-              leading: const Icon(
-                Icons.lan_outlined,
-                color: RemoteStitchColors.clinicalTeal,
-              ),
-              title: Text(
-                peer.hostname.isNotEmpty ? peer.hostname : peer.deviceCode,
-              ),
-              subtitle: Text(
-                '${peer.deviceCode} · ${peer.ipAddress} ${peer.osVersion}',
-              ),
-              trailing: canControl
-                  ? FilledButton.tonal(
-                      onPressed: () => onConnect(
-                        peer.deviceCode,
-                        displayName: peer.hostname,
-                      ),
-                      child: const Text('Kết nối'),
-                    )
-                  : null,
+      final items = prefs.lanPeers
+          .map(
+            (peer) => _PeerViewItem(
+              deviceCode: peer.deviceCode,
+              hostname: peer.hostname,
+              ipAddress: peer.ipAddress,
+              subtitleTag: peer.osVersion.isNotEmpty
+                  ? peer.osVersion
+                  : 'Mạng LAN',
+              isOnline: true,
+              isLan: true,
+              isSelf:
+                  localCode.isNotEmpty && peer.deviceCode == localCode.trim(),
             ),
-          );
-        },
-      );
+          )
+          .toList();
+      return _buildPeerCollection(context, items, prefs, prefsCtrl);
     }
 
     if (category == 2) {
-      final favDevices = dir.devices
-          .where((d) => prefs.favoriteCodes.contains(d.deviceCode))
-          .toList();
-      final missingCodes = prefs.favoriteCodes
-          .where((c) => !favDevices.any((d) => d.deviceCode == c))
-          .toList();
-      if (favDevices.isEmpty && missingCodes.isEmpty) {
+      final byCode = <String, ManagedDeviceItem>{
+        for (final d in dir.devices) d.deviceCode: d,
+      };
+      final lanByCode = <String, LanDiscoveredPeer>{
+        for (final p in prefs.lanPeers) p.deviceCode: p,
+      };
+      final items = prefs.favoriteCodes.map((code) {
+        final d = byCode[code];
+        if (d != null) {
+          return _PeerViewItem(
+            deviceCode: d.deviceCode,
+            hostname: d.hostname,
+            ipAddress: d.ipAddress,
+            subtitleTag: d.note,
+            isOnline: d.isOnline,
+            isVip: d.isVip,
+            isSelf: localCode.isNotEmpty && d.deviceCode == localCode.trim(),
+          );
+        }
+        final lp = lanByCode[code];
+        return _PeerViewItem(
+          deviceCode: code,
+          hostname: lp?.hostname ?? '',
+          ipAddress: lp?.ipAddress ?? '',
+          subtitleTag: lp != null ? 'Mạng LAN' : 'Yêu thích',
+          isOnline: lp != null,
+          isLan: lp != null,
+          isSelf: localCode.isNotEmpty && code == localCode.trim(),
+        );
+      }).toList();
+      if (items.isEmpty) {
         return Center(
           child: Text(
             'Chưa có thiết bị yêu thích. Nhấn biểu tượng ★ trên máy trạm để ghim.',
@@ -1267,35 +1279,7 @@ class _StitchDirectoryCards extends HookConsumerWidget {
           ),
         );
       }
-      return ListView(
-        padding: const EdgeInsets.all(12),
-        children: [
-          for (final d in favDevices)
-            _ManagedDeviceRow(
-              device: d,
-              isFav: true,
-              canControl: canControl,
-              onToggleFav: () => prefsCtrl.toggleFavorite(d.deviceCode),
-              onConnect: (mode) => onConnect(
-                d.deviceCode,
-                displayName: d.hostname,
-                mode: mode,
-              ),
-              onWol: () => onOpenWol(),
-            ),
-          for (final code in missingCodes)
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.star_rounded, color: Colors.amber),
-                title: Text(formatDeviceCode(code)),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline, size: 18),
-                  onPressed: () => prefsCtrl.toggleFavorite(code),
-                ),
-              ),
-            ),
-        ],
-      );
+      return _buildPeerCollection(context, items, prefs, prefsCtrl);
     }
 
     if (category == 3) {
@@ -1307,36 +1291,20 @@ class _StitchDirectoryCards extends HookConsumerWidget {
           ),
         );
       }
-      return ListView.separated(
-        padding: const EdgeInsets.all(12),
-        itemCount: prefs.recentPeers.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (_, idx) {
-          final rp = prefs.recentPeers[idx];
-          return Card(
-            child: ListTile(
-              leading: Icon(Icons.history_rounded, color: textSecondary),
-              title: Text(
-                rp.hostname.isNotEmpty
-                    ? rp.hostname
-                    : formatDeviceCode(rp.deviceCode),
-              ),
-              subtitle: Text(
-                '${formatDeviceCode(rp.deviceCode)}${rp.ipAddress.isNotEmpty ? ' · ${rp.ipAddress}' : ''}',
-              ),
-              trailing: canControl
-                  ? FilledButton.tonal(
-                      onPressed: () => onConnect(
-                        rp.deviceCode,
-                        displayName: rp.hostname,
-                      ),
-                      child: const Text('Kết nối lại'),
-                    )
-                  : null,
+      final items = prefs.recentPeers
+          .map(
+            (rp) => _PeerViewItem(
+              deviceCode: rp.deviceCode,
+              hostname: rp.hostname,
+              ipAddress: rp.ipAddress,
+              subtitleTag: 'Gần đây',
+              isOnline: true,
+              isSelf:
+                  localCode.isNotEmpty && rp.deviceCode == localCode.trim(),
             ),
-          );
-        },
-      );
+          )
+          .toList();
+      return _buildPeerCollection(context, items, prefs, prefsCtrl);
     }
 
     if (!canControl) {
@@ -1364,28 +1332,93 @@ class _StitchDirectoryCards extends HookConsumerWidget {
       );
     }
 
+    final items = dir.filtered
+        .map(
+          (d) => _PeerViewItem(
+            deviceCode: d.deviceCode,
+            hostname: d.hostname,
+            ipAddress: d.ipAddress,
+            subtitleTag: d.note,
+            isOnline: d.isOnline,
+            isVip: d.isVip,
+            isSelf: localCode.isNotEmpty && d.deviceCode == localCode.trim(),
+          ),
+        )
+        .toList();
+    return _buildPeerCollection(context, items, prefs, prefsCtrl);
+  }
+
+  Widget _buildPeerCollection(
+    BuildContext context,
+    List<_PeerViewItem> items,
+    RemoteClientPrefs prefs,
+    RemoteClientPrefsController prefsCtrl,
+  ) {
+    void copyText(String value, String label) {
+      if (value.trim().isEmpty) return;
+      Clipboard.setData(ClipboardData(text: value));
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Đã sao chép $label.'),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    }
+
+    void handleAction(_PeerViewItem item, String action) {
+      switch (action) {
+        case 'connect':
+          onConnect(item.deviceCode, displayName: item.hostname);
+          break;
+        case 'file_transfer':
+          onConnect(
+            item.deviceCode,
+            displayName: item.hostname,
+            mode: 'file_transfer',
+          );
+          break;
+        case 'favorite':
+          prefsCtrl.toggleFavorite(item.deviceCode);
+          break;
+        case 'wol':
+          onOpenWol();
+          break;
+        case 'copy_id':
+          copyText(item.deviceCode, 'mã máy ${formatDeviceCode(item.deviceCode)}');
+          break;
+        case 'copy_ip':
+          copyText(item.ipAddress, 'địa chỉ IP ${item.ipAddress}');
+          break;
+      }
+    }
+
     if (prefs.gridView) {
       return GridView.builder(
         padding: const EdgeInsets.all(12),
         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 300,
-          mainAxisExtent: 146,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
+          maxCrossAxisExtent: 310,
+          mainAxisExtent: 184,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
         ),
-        itemCount: dir.filtered.length,
+        itemCount: items.length,
         itemBuilder: (_, idx) {
-          final d = dir.filtered[idx];
-          return _ManagedDeviceCard(
-            device: d,
-            isFav: prefs.favoriteCodes.contains(d.deviceCode),
-            onToggleFav: () => prefsCtrl.toggleFavorite(d.deviceCode),
-            onConnect: (mode) => onConnect(
-              d.deviceCode,
-              displayName: d.hostname,
-              mode: mode,
-            ),
-            onWol: () => onOpenWol(),
+          final item = items[idx];
+          final isFav = prefs.favoriteCodes.contains(item.deviceCode);
+          return _WorkstationPeerCard(
+            item: item,
+            isFav: isFav,
+            canControl: canControl,
+            onPrimaryTap: () => canControl
+                ? onConnect(item.deviceCode, displayName: item.hostname)
+                : copyText(
+                    item.deviceCode,
+                    'mã máy ${formatDeviceCode(item.deviceCode)}',
+                  ),
+            onAction: (action) => handleAction(item, action),
           );
         },
       );
@@ -1393,281 +1426,717 @@ class _StitchDirectoryCards extends HookConsumerWidget {
 
     return ListView.separated(
       padding: const EdgeInsets.all(12),
-      itemCount: dir.filtered.length,
+      itemCount: items.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
-        final d = dir.filtered[idx];
-        return _ManagedDeviceRow(
-          device: d,
-          isFav: prefs.favoriteCodes.contains(d.deviceCode),
+        final item = items[idx];
+        final isFav = prefs.favoriteCodes.contains(item.deviceCode);
+        return _WorkstationPeerRow(
+          item: item,
+          isFav: isFav,
           canControl: canControl,
-          onToggleFav: () => prefsCtrl.toggleFavorite(d.deviceCode),
-          onConnect: (mode) => onConnect(
-            d.deviceCode,
-            displayName: d.hostname,
-            mode: mode,
-          ),
-          onWol: () => onOpenWol(),
+          onPrimaryTap: () => canControl
+              ? onConnect(item.deviceCode, displayName: item.hostname)
+              : copyText(
+                  item.deviceCode,
+                  'mã máy ${formatDeviceCode(item.deviceCode)}',
+                ),
+          onAction: (action) => handleAction(item, action),
         );
       },
     );
   }
 }
 
-class _ManagedDeviceCard extends StatelessWidget {
-  const _ManagedDeviceCard({
-    required this.device,
-    required this.isFav,
-    required this.onToggleFav,
-    required this.onConnect,
-    required this.onWol,
+final class _PeerViewItem {
+  const _PeerViewItem({
+    required this.deviceCode,
+    this.hostname = '',
+    this.ipAddress = '',
+    this.subtitleTag = '',
+    this.isOnline = false,
+    this.isVip = false,
+    this.isLan = false,
+    this.isSelf = false,
   });
 
-  final ManagedDeviceItem device;
+  final String deviceCode;
+  final String hostname;
+  final String ipAddress;
+  final String subtitleTag;
+  final bool isOnline;
+  final bool isVip;
+  final bool isLan;
+  final bool isSelf;
+
+  String get displayName =>
+      hostname.trim().isNotEmpty ? hostname.trim() : deviceCode;
+}
+
+class _WorkstationPeerCard extends StatelessWidget {
+  const _WorkstationPeerCard({
+    required this.item,
+    required this.isFav,
+    required this.canControl,
+    required this.onPrimaryTap,
+    required this.onAction,
+  });
+
+  final _PeerViewItem item;
   final bool isFav;
-  final VoidCallback onToggleFav;
-  final ValueChanged<String> onConnect;
-  final VoidCallback onWol;
+  final bool canControl;
+  final VoidCallback onPrimaryTap;
+  final ValueChanged<String> onAction;
 
   @override
   Widget build(BuildContext context) {
     final hairline = RemoteStitchColors.hairlineOf(context);
+    final surface = RemoteStitchColors.surfaceOf(context);
+    final cardBg = RemoteStitchColors.cardOf(context);
     final textPrimary = RemoteStitchColors.textPrimaryOf(context);
     final textSecondary = RemoteStitchColors.textSecondaryOf(context);
+    final statusColor = item.isOnline
+        ? RemoteStitchColors.statusGreen
+        : RemoteStitchColors.statusRed;
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: RemoteStitchColors.cardOf(context),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: hairline),
+    return Material(
+      color: surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: item.isSelf
+              ? RemoteStitchColors.clinicalTeal.withValues(alpha: 0.45)
+              : hairline,
+          width: item.isSelf ? 1.3 : 1,
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onPrimaryTap,
+        hoverColor: RemoteStitchColors.clinicalTeal.withValues(alpha: 0.04),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 11, 8, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: device.isOnline
-                      ? RemoteStitchColors.statusGreen
-                      : RemoteStitchColors.statusRed,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  device.hostname.isNotEmpty
-                      ? device.hostname
-                      : device.deviceCode,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                    color: textPrimary,
+              // Top row: icon badge + status dot + hostname + badges + star + menu
+              Row(
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: RemoteStitchColors.clinicalTeal.withValues(
+                            alpha: 0.1,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(
+                          Icons.desktop_windows_rounded,
+                          size: 16,
+                          color: RemoteStitchColors.clinicalTeal,
+                        ),
+                      ),
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: statusColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: surface, width: 1.5),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ),
-              if (device.isVip)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: RemoteStitchColors.emergencyRed.withValues(
-                      alpha: 0.14,
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      item.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                        color: textPrimary,
+                      ),
                     ),
-                    borderRadius: BorderRadius.circular(4),
                   ),
-                  child: const Text(
-                    'VIP',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: RemoteStitchColors.emergencyRed,
+                  if (item.isSelf)
+                    Container(
+                      margin: const EdgeInsets.only(left: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: RemoteStitchColors.clinicalTeal.withValues(
+                          alpha: 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'Máy này',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: RemoteStitchColors.clinicalTeal,
+                        ),
+                      ),
+                    )
+                  else if (item.isVip)
+                    Container(
+                      margin: const EdgeInsets.only(left: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: RemoteStitchColors.emergencyRed.withValues(
+                          alpha: 0.14,
+                        ),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'VIP',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: RemoteStitchColors.emergencyRed,
+                        ),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: isFav ? 'Bỏ yêu thích' : 'Thêm vào yêu thích',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    icon: Icon(
+                      isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                      size: 17,
+                      color: isFav
+                          ? RemoteStitchColors.statusAmber
+                          : textSecondary,
+                    ),
+                    onPressed: () => onAction('favorite'),
+                  ),
+                  _PeerContextMenu(
+                    item: item,
+                    isFav: isFav,
+                    canControl: canControl,
+                    onAction: onAction,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // Middle row: formatted 9-digit monospace ID + inline copy button
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      formatDeviceCode(item.deviceCode),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.tabular(
+                        const TextStyle(
+                          fontSize: 16,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
+                          color: RemoteStitchColors.idTeal,
+                        ),
+                      ),
                     ),
                   ),
+                  IconButton(
+                    tooltip: 'Sao chép ID',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    icon: Icon(
+                      Icons.copy_rounded,
+                      size: 14,
+                      color: textSecondary,
+                    ),
+                    onPressed: () => onAction('copy_id'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+
+              // Meta pills: IP address + source/note tag
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (item.ipAddress.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cardBg,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: hairline),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.lan_outlined,
+                            size: 11,
+                            color: textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            item.ipAddress,
+                            style: AppTheme.tabular(
+                              TextStyle(
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                                color: textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (item.subtitleTag.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: item.isLan
+                            ? RemoteStitchColors.clinicalTeal.withValues(
+                                alpha: 0.09,
+                              )
+                            : cardBg,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        item.subtitleTag,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: item.isLan
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: item.isLan
+                              ? RemoteStitchColors.clinicalTeal
+                              : textSecondary,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const Spacer(),
+
+              // Bottom action bar
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: canControl
+                          ? FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor:
+                                    RemoteStitchColors.clinicalTeal,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                  horizontal: 10,
+                                ),
+                                minimumSize: const Size(0, 30),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                              ),
+                              onPressed: () => onAction('connect'),
+                              icon: const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 15,
+                              ),
+                              label: const Text(
+                                'Điều khiển',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            )
+                          : OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: textPrimary,
+                                side: BorderSide(color: hairline),
+                                backgroundColor: cardBg,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                  horizontal: 10,
+                                ),
+                                minimumSize: const Size(0, 30),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                              ),
+                              onPressed: () => onAction('copy_id'),
+                              icon: const Icon(
+                                Icons.copy_rounded,
+                                size: 13,
+                                color: RemoteStitchColors.clinicalTeal,
+                              ),
+                              label: const Text(
+                                'Sao chép ID',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                    ),
+                    const SizedBox(width: 4),
+                    if (canControl)
+                      IconButton(
+                        tooltip: 'Truyền tệp',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          Icons.folder_copy_outlined,
+                          size: 16,
+                          color: textSecondary,
+                        ),
+                        onPressed: () => onAction('file_transfer'),
+                      ),
+                    IconButton(
+                      tooltip: 'Bật máy (WOL)',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 30,
+                        minHeight: 30,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(
+                        Icons.power_settings_new_rounded,
+                        size: 16,
+                        color: RemoteStitchColors.clinicalTeal,
+                      ),
+                      onPressed: () => onAction('wol'),
+                    ),
+                  ],
                 ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                icon: Icon(
-                  isFav ? Icons.star_rounded : Icons.star_outline_rounded,
-                  size: 17,
-                  color: isFav ? Colors.amber : textSecondary,
-                ),
-                onPressed: onToggleFav,
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          Text(
-            formatDeviceCode(device.deviceCode),
-            style: const TextStyle(
-              fontSize: 13,
-              fontFamily: 'monospace',
-              fontWeight: FontWeight.w700,
-              color: RemoteStitchColors.idTeal,
-            ),
-          ),
-          Text(
-            '${device.ipAddress}${device.note.isNotEmpty ? ' · ${device.note}' : ''}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11, color: textSecondary),
-          ),
-          const Spacer(),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: RemoteStitchColors.clinicalTeal,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    minimumSize: Size.zero,
-                  ),
-                  onPressed: () => onConnect('desktop'),
-                  child: const Text(
-                    'Điều khiển',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: 'Truyền tệp',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.folder_copy_outlined, size: 17),
-                onPressed: () => onConnect('file_transfer'),
-              ),
-              IconButton(
-                tooltip: 'Bật máy (WOL)',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(
-                  Icons.power_settings_new_rounded,
-                  size: 17,
-                  color: RemoteStitchColors.clinicalTeal,
-                ),
-                onPressed: onWol,
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _ManagedDeviceRow extends StatelessWidget {
-  const _ManagedDeviceRow({
-    required this.device,
+class _WorkstationPeerRow extends StatelessWidget {
+  const _WorkstationPeerRow({
+    required this.item,
     required this.isFav,
     required this.canControl,
-    required this.onToggleFav,
-    required this.onConnect,
-    required this.onWol,
+    required this.onPrimaryTap,
+    required this.onAction,
   });
 
-  final ManagedDeviceItem device;
+  final _PeerViewItem item;
   final bool isFav;
   final bool canControl;
-  final VoidCallback onToggleFav;
-  final ValueChanged<String> onConnect;
-  final VoidCallback onWol;
+  final VoidCallback onPrimaryTap;
+  final ValueChanged<String> onAction;
 
   @override
   Widget build(BuildContext context) {
+    final hairline = RemoteStitchColors.hairlineOf(context);
+    final surface = RemoteStitchColors.surfaceOf(context);
+    final cardBg = RemoteStitchColors.cardOf(context);
+    final textPrimary = RemoteStitchColors.textPrimaryOf(context);
     final textSecondary = RemoteStitchColors.textSecondaryOf(context);
-    return Card(
-      margin: EdgeInsets.zero,
-      child: ListTile(
-        leading: Icon(
-          Icons.desktop_windows_outlined,
-          color: device.isOnline
-              ? RemoteStitchColors.statusGreen
-              : textSecondary,
-        ),
-        title: Row(
-          children: [
-            Expanded(
-              child: Text(
-                device.hostname.isNotEmpty
-                    ? device.hostname
-                    : device.deviceCode,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            if (device.isVip)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: RemoteStitchColors.emergencyRed.withValues(
-                    alpha: 0.14,
-                  ),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'VIP',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: RemoteStitchColors.emergencyRed,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        subtitle: Text(
-          '${formatDeviceCode(device.deviceCode)} · ${device.ipAddress}${device.note.isNotEmpty ? ' · ${device.note}' : ''}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: Wrap(
-          spacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            IconButton(
-              icon: Icon(
-                isFav ? Icons.star_rounded : Icons.star_outline_rounded,
-                size: 18,
-                color: isFav ? Colors.amber : textSecondary,
-              ),
-              onPressed: onToggleFav,
-            ),
-            if (canControl) ...[
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: RemoteStitchColors.clinicalTeal,
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: () => onConnect('desktop'),
-                child: const Text('Kết nối'),
-              ),
-              IconButton(
-                tooltip: 'Truyền tệp',
-                icon: const Icon(Icons.folder_copy_outlined, size: 18),
-                onPressed: () => onConnect('file_transfer'),
-              ),
-            ],
-            IconButton(
-              tooltip: 'Bật máy (WOL)',
-              icon: const Icon(
-                Icons.power_settings_new_rounded,
-                size: 18,
-                color: RemoteStitchColors.clinicalTeal,
-              ),
-              onPressed: onWol,
-            ),
-          ],
+    final statusColor = item.isOnline
+        ? RemoteStitchColors.statusGreen
+        : RemoteStitchColors.statusRed;
+
+    return Material(
+      color: surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(
+          color: item.isSelf
+              ? RemoteStitchColors.clinicalTeal.withValues(alpha: 0.45)
+              : hairline,
         ),
       ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onPrimaryTap,
+        hoverColor: RemoteStitchColors.clinicalTeal.withValues(alpha: 0.04),
+        child: SizedBox(
+          height: 54,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: RemoteStitchColors.clinicalTeal.withValues(
+                          alpha: 0.1,
+                        ),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: const Icon(
+                        Icons.desktop_windows_rounded,
+                        size: 15,
+                        color: RemoteStitchColors.clinicalTeal,
+                      ),
+                    ),
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: statusColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: surface, width: 1.5),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 10),
+                SizedBox(
+                  width: 112,
+                  child: Text(
+                    formatDeviceCode(item.deviceCode),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.tabular(
+                      const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: RemoteStitchColors.idTeal,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          item.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (item.isSelf)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: RemoteStitchColors.clinicalTeal.withValues(
+                              alpha: 0.12,
+                            ),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: const Text(
+                            'Máy này',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: RemoteStitchColors.clinicalTeal,
+                            ),
+                          ),
+                        )
+                      else if (item.isVip)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: RemoteStitchColors.emergencyRed.withValues(
+                              alpha: 0.14,
+                            ),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: const Text(
+                            'VIP',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: RemoteStitchColors.emergencyRed,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (item.ipAddress.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(color: hairline),
+                    ),
+                    child: Text(
+                      item.ipAddress,
+                      style: AppTheme.tabular(
+                        TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: isFav ? 'Bỏ yêu thích' : 'Thêm vào yêu thích',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                    size: 17,
+                    color: isFav
+                        ? RemoteStitchColors.statusAmber
+                        : textSecondary,
+                  ),
+                  onPressed: () => onAction('favorite'),
+                ),
+                if (canControl)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: RemoteStitchColors.clinicalTeal,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 30),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => onAction('connect'),
+                      child: const Text(
+                        'Kết nối',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Sao chép ID',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.copy_rounded,
+                      size: 16,
+                      color: textSecondary,
+                    ),
+                    onPressed: () => onAction('copy_id'),
+                  ),
+                _PeerContextMenu(
+                  item: item,
+                  isFav: isFav,
+                  canControl: canControl,
+                  onAction: onAction,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PeerContextMenu extends StatelessWidget {
+  const _PeerContextMenu({
+    required this.item,
+    required this.isFav,
+    required this.canControl,
+    required this.onAction,
+  });
+
+  final _PeerViewItem item;
+  final bool isFav;
+  final bool canControl;
+  final ValueChanged<String> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: 'Tùy chọn thiết bị',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+      icon: Icon(
+        Icons.more_vert_outlined,
+        size: 16,
+        color: RemoteStitchColors.textSecondaryOf(context),
+      ),
+      onSelected: onAction,
+      itemBuilder: (_) => [
+        if (canControl) ...[
+          const PopupMenuItem(
+            value: 'connect',
+            child: Text('Điều khiển màn hình'),
+          ),
+          const PopupMenuItem(
+            value: 'file_transfer',
+            child: Text('Truyền tệp tin'),
+          ),
+        ],
+        PopupMenuItem(
+          value: 'favorite',
+          child: Text(isFav ? 'Bỏ yêu thích' : 'Thêm vào yêu thích'),
+        ),
+        const PopupMenuItem(value: 'wol', child: Text('Bật máy từ xa (WOL)')),
+        const PopupMenuItem(value: 'copy_id', child: Text('Sao chép ID')),
+        if (item.ipAddress.isNotEmpty)
+          const PopupMenuItem(value: 'copy_ip', child: Text('Sao chép IP')),
+      ],
     );
   }
 }

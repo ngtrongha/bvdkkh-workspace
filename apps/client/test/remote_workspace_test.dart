@@ -73,6 +73,22 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   }
 
   @override
+  String remoteScanLanPeersJson({int timeoutMs = 800}) => jsonEncode([
+    {
+      'device_code': '102938475',
+      'hostname': 'H321912-KHT-HA',
+      'ip_address': '172.28.96.1',
+      'os_version': 'Win11',
+    },
+    {
+      'device_code': '145647907',
+      'hostname': 'NGAN-CNTT',
+      'ip_address': '10.0.2.250',
+      'os_version': '',
+    },
+  ]);
+
+  @override
   String hostIpcCommand({String? dataDir, required String reqJson}) {
     ipcCommands.add(reqJson);
     final req = jsonDecode(reqJson) as Map<String, dynamic>;
@@ -483,6 +499,61 @@ void main() {
       ),
       isTrue,
     );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets('LAN scan renders Stitch peer cards with formatted ID, IP pill, self badge, favorite & grid/list toggle', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          appDatabaseProvider.overrideWithValue(db),
+          initialAuthSessionProvider.overrideWithValue(
+            AuthSession(
+              user: _makeUser(role: UserRole.doctor, code: 'BS001'),
+              accessToken: 'tok',
+              isLiveServerMode: false,
+              isLocked: false,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: ChatShellScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Quét LAN'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('H321912-KHT-HA'), findsOneWidget);
+    expect(find.text('NGAN-CNTT'), findsOneWidget);
+    expect(find.text('172.28.96.1'), findsOneWidget);
+    expect(find.text('10.0.2.250'), findsOneWidget);
+    expect(find.text('Máy này'), findsOneWidget);
+    expect(find.text('Mạng LAN'), findsOneWidget);
+
+    // Toggle favorite on first card
+    await tester.tap(find.byTooltip('Thêm vào yêu thích').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Yêu thích (1)'), findsOneWidget);
+
+    // Switch grid -> list view
+    await tester.tap(find.byTooltip('Chuyển sang dạng danh sách'));
+    await tester.pumpAndSettle();
+    expect(find.text('H321912-KHT-HA'), findsOneWidget);
+    expect(find.text('172.28.96.1'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
