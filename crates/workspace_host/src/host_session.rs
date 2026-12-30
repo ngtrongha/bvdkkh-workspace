@@ -675,7 +675,13 @@ fn handle_system_action(action: SystemActionKind, use_synthetic: bool) -> Option
                 let _ = std::process::Command::new(workspace_agent::win_acl::system32_exe(
                     "shutdown.exe",
                 ))
-                .args(["/r", "/t", "5", "/c", "Restart requested by BVDKKH-Remote"])
+                .args([
+                    "/r",
+                    "/t",
+                    "5",
+                    "/c",
+                    "Restart requested by BVDKKH Workspace",
+                ])
                 .spawn();
             }
             SystemActionKind::ShutdownDevice => {
@@ -683,7 +689,13 @@ fn handle_system_action(action: SystemActionKind, use_synthetic: bool) -> Option
                 let _ = std::process::Command::new(workspace_agent::win_acl::system32_exe(
                     "shutdown.exe",
                 ))
-                .args(["/s", "/t", "5", "/c", "Shutdown requested by BVDKKH-Remote"])
+                .args([
+                    "/s",
+                    "/t",
+                    "5",
+                    "/c",
+                    "Shutdown requested by BVDKKH Workspace",
+                ])
                 .spawn();
             }
             SystemActionKind::ElevateDirect | SystemActionKind::ElevateCredentials => {

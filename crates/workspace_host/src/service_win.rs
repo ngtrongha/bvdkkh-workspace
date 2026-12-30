@@ -206,7 +206,7 @@ where
     unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         unsafe {
             let handle = match RegisterServiceCtrlHandlerExW(
-                w!("BVDKKH-Remote"),
+                w!("BVDKKH-Workspace"),
                 Some(ctrl_handler),
                 None,
             ) {
@@ -308,9 +308,9 @@ pub fn run_service_session_supervisor(
         TokenPrimary, TokenSessionId,
     };
     use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
     use windows::Win32::System::Threading::{
@@ -412,7 +412,8 @@ pub fn run_service_session_supervisor(
             let job = CreateJobObjectW(None, None).unwrap_or_default();
             if !job.is_invalid() {
                 let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                info.BasicLimitInformation.LimitFlags =
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
                 let _ = SetInformationJobObject(
                     job,
                     JobObjectExtendedLimitInformation,

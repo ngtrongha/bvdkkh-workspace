@@ -773,7 +773,7 @@ async fn async_main(args: CliArgs) {
             from_job,
         } => {
             tracing::info!(?payload_dir, from_job, "Executing clean-room host update");
-            let install_dir = std::path::Path::new(r"C:\Program Files\BVDKKH-Remote");
+            let install_dir = std::path::Path::new(r"C:\Program Files\BVDKKH-Workspace");
             let rollback_dir = default_rollback_dir(&args.data_dir);
             let _ = backup_v1_files(install_dir, &rollback_dir);
             let ok = verify_or_rollback(

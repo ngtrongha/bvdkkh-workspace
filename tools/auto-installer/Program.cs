@@ -71,6 +71,17 @@ namespace BVDKKH.Workspace.AutoInstaller
             public int dwThreadId;
         }
 
+        private static void Log(string msg)
+        {
+            try
+            {
+                Directory.CreateDirectory(CanonicalDataDir);
+                string line = string.Format("[{0:yyyy-MM-dd HH:mm:ss.fff}Z] {1}\r\n", DateTime.UtcNow, msg);
+                File.AppendAllText(Path.Combine(CanonicalDataDir, "install.log"), line, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -101,6 +112,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             {
                 // Fail fast on Win7 / 32-bit BEFORE detaching or touching legacy services.
                 AssertSupportedPlatform(Environment.OSVersion.Version.Major, Environment.Is64BitOperatingSystem);
+                Log("Starting --from-job launcher (pid=" + Process.GetCurrentProcess().Id + ")");
                 string stagingDir = Path.Combine(CanonicalDataDir, "staging");
                 HardenDirectoryAcl(stagingDir, false);
                 string stagedExe = Path.Combine(stagingDir, "BVDKKH-Workspace-AutoInstall.exe");
@@ -108,22 +120,43 @@ namespace BVDKKH.Workspace.AutoInstaller
                 File.Copy(selfExe, stagedExe, true);
                 string workerArgs = BuildDetachedWorkerArgs(sourceDir, manifestPubKey);
                 if (!SpawnDetachedWorker(stagedExe, workerArgs))
+                {
+                    Log("ERROR: SpawnDetachedWorker failed");
                     throw new InvalidOperationException("Không thể tách tiến trình nâng cấp khỏi Job của agent cũ.");
+                }
+                Log("Spawned detached worker: " + stagedExe + " " + workerArgs);
                 Thread.Sleep(200);
                 return;
             }
 
             if (detachedWorker)
             {
-                // Give the legacy bvdkkh-remote deployment job time to report SUCCESS before stopping it.
-                Thread.Sleep(3000);
-                RunInstallation(msg => { }, sourceDir, manifestPubKey);
+                try
+                {
+                    Log("Detached worker started (pid=" + Process.GetCurrentProcess().Id + "), waiting 3000ms...");
+                    Thread.Sleep(3000);
+                    RunInstallation(msg => Log(msg), sourceDir, manifestPubKey);
+                }
+                catch (Exception ex)
+                {
+                    Log("FATAL: " + ex);
+                    Environment.ExitCode = 1;
+                }
                 return;
             }
 
             if (silent)
             {
-                RunInstallation(msg => { }, sourceDir, manifestPubKey);
+                try
+                {
+                    Log("Silent install started (pid=" + Process.GetCurrentProcess().Id + ")");
+                    RunInstallation(msg => Log(msg), sourceDir, manifestPubKey);
+                }
+                catch (Exception ex)
+                {
+                    Log("FATAL: " + ex);
+                    Environment.ExitCode = 1;
+                }
                 return;
             }
 
@@ -302,7 +335,8 @@ namespace BVDKKH.Workspace.AutoInstaller
 
             report("Đang kiểm tra định danh thiết bị & phân quyền dữ liệu...");
             HardenDirectoryAcl(CanonicalDataDir, true);
-            DeviceIdentity.ResolveAndPersistIdentity(CanonicalDataDir, DeviceIdentity.LegacyExePath);
+            string resolvedId = DeviceIdentity.ResolveAndPersistIdentity(CanonicalDataDir, DeviceIdentity.LegacyExePath);
+            Log("Resolved device_code=" + (resolvedId ?? "(null)"));
 
             string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             string targetDir = Path.Combine(pf, CanonicalInstallSubdir);
@@ -347,7 +381,10 @@ namespace BVDKKH.Workspace.AutoInstaller
 
             report("Đang khởi động dịch vụ BVDKKH-Workspace...");
             if (!StartAndVerifyServiceWithRollback(mainHost, rollbackDir, targetDir))
+            {
+                Log("ERROR: BVDKKH-Workspace service failed to reach Running within 45s; rolled back.");
                 throw new InvalidOperationException("Dịch vụ mới không phản hồi sau 45 giây; đã tự động khôi phục bản cũ.");
+            }
 
             report("Hoàn tất cài đặt BVDKKH Workspace v1.0.0.");
         }
