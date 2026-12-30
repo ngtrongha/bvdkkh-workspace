@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../remote/presentation/remote_dialogs.dart';
+import '../../remote/presentation/remote_stitch_colors.dart';
 import '../../remote/providers/local_host_provider.dart';
 import '../../remote/providers/remote_client_prefs_provider.dart';
 
@@ -26,13 +27,20 @@ class RemoteGeneralSettingsTab extends ConsumerWidget {
       }
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _RemoteLockHeader(status: status, onNotify: onNotify),
-        const SizedBox(height: 16),
-        _SectionCard(
-          title: 'Dịch vụ nền BVDKKH-Workspace',
+    return Theme(
+      data: Theme.of(context).copyWith(
+        switchTheme: RemoteStitchColors.switchTheme(context),
+        colorScheme: Theme.of(context).colorScheme.copyWith(
+          primary: RemoteStitchColors.clinicalTeal,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _RemoteLockHeader(status: status, onNotify: onNotify),
+          const SizedBox(height: 16),
+          _SectionCard(
+            title: 'Dịch vụ nền BVDKKH-Workspace',
           subtitle: status.serviceRunning
               ? 'Dịch vụ đang chạy (${status.version.isNotEmpty ? 'v${status.version}' : 'LAN'}) · ID: ${formatDeviceCode(status.deviceCode)}'
               : (status.connected
@@ -185,6 +193,7 @@ class RemoteGeneralSettingsTab extends ConsumerWidget {
           ],
         ),
       ],
+      ),
     );
   }
 }
@@ -882,7 +891,9 @@ class _RemoteLockHeader extends ConsumerWidget {
     final hostCtrl = ref.read(localHostProvider.notifier);
     final locked = status.uiLocked;
     final p = context.palette;
-    final color = locked ? p.amberDot : AppTheme.leafGreen;
+    final color = locked
+        ? RemoteStitchColors.statusAmber
+        : RemoteStitchColors.statusGreen;
 
     return Container(
       padding: const EdgeInsets.all(14),

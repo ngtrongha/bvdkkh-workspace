@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../../../core/theme/app_theme.dart';
 import '../providers/local_host_provider.dart';
+import 'remote_stitch_colors.dart';
 
 class IncomingSessionPanel extends HookConsumerWidget {
   const IncomingSessionPanel({super.key});
@@ -17,14 +17,17 @@ class IncomingSessionPanel extends HookConsumerWidget {
 
     if (sessions.isEmpty) return const SizedBox.shrink();
 
-    final p = context.palette;
+    final hairline = RemoteStitchColors.hairlineOf(context);
+    final surface = RemoteStitchColors.surfaceOf(context);
+    final textPrimary = RemoteStitchColors.textPrimaryOf(context);
+    final textSecondary = RemoteStitchColors.textSecondaryOf(context);
     final hostCtrl = ref.read(localHostProvider.notifier);
 
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: p.surface,
-        border: Border(top: BorderSide(color: p.border)),
+        color: surface,
+        border: Border(top: BorderSide(color: hairline)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -68,7 +71,9 @@ class IncomingSessionPanel extends HookConsumerWidget {
                           width: 8,
                           height: 8,
                           decoration: BoxDecoration(
-                            color: s.isActive ? AppTheme.leafGreen : p.amberDot,
+                            color: s.isActive
+                                ? RemoteStitchColors.statusGreen
+                                : RemoteStitchColors.statusAmber,
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -77,14 +82,44 @@ class IncomingSessionPanel extends HookConsumerWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                headline,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: p.inkPrimary,
-                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      headline,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (s.isPriority) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: RemoteStitchColors.clinicalTeal
+                                            .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: const Text(
+                                        'Ưu tiên',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: RemoteStitchColors
+                                              .clinicalTealHover,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                               if (details.isNotEmpty)
                                 Text(
@@ -92,7 +127,7 @@ class IncomingSessionPanel extends HookConsumerWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: p.inkSecondary,
+                                    color: textSecondary,
                                   ),
                                 ),
                             ],
@@ -105,6 +140,10 @@ class IncomingSessionPanel extends HookConsumerWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: RemoteStitchColors.clinicalTeal,
+                              foregroundColor: Colors.white,
+                            ),
                             onPressed: () =>
                                 hostCtrl.acceptIncoming(s.sessionId),
                             child: const Text('Chấp nhận'),
@@ -126,42 +165,46 @@ class IncomingSessionPanel extends HookConsumerWidget {
                           FilterChip(
                             label: const Text('Chuột/Phím'),
                             selected: s.allowInput,
-                            onSelected: (v) =>
-                                hostCtrl.setIncomingPermissions(
-                                  sessionId: s.sessionId,
-                                  allowInput: v,
-                                ),
+                            selectedColor: RemoteStitchColors.clinicalTeal
+                                .withValues(alpha: 0.18),
+                            onSelected: (v) => hostCtrl.setIncomingPermissions(
+                              sessionId: s.sessionId,
+                              allowInput: v,
+                            ),
                           ),
                           FilterChip(
                             label: const Text('Clipboard'),
                             selected: s.allowClipboard,
-                            onSelected: (v) =>
-                                hostCtrl.setIncomingPermissions(
-                                  sessionId: s.sessionId,
-                                  allowClipboard: v,
-                                ),
+                            selectedColor: RemoteStitchColors.clinicalTeal
+                                .withValues(alpha: 0.18),
+                            onSelected: (v) => hostCtrl.setIncomingPermissions(
+                              sessionId: s.sessionId,
+                              allowClipboard: v,
+                            ),
                           ),
                           FilterChip(
                             label: const Text('Âm thanh'),
                             selected: s.allowAudio,
-                            onSelected: (v) =>
-                                hostCtrl.setIncomingPermissions(
-                                  sessionId: s.sessionId,
-                                  allowAudio: v,
-                                ),
+                            selectedColor: RemoteStitchColors.clinicalTeal
+                                .withValues(alpha: 0.18),
+                            onSelected: (v) => hostCtrl.setIncomingPermissions(
+                              sessionId: s.sessionId,
+                              allowAudio: v,
+                            ),
                           ),
                           FilterChip(
                             label: const Text('Tệp'),
                             selected: s.allowFileTransfer,
-                            onSelected: (v) =>
-                                hostCtrl.setIncomingPermissions(
-                                  sessionId: s.sessionId,
-                                  allowFileTransfer: v,
-                                ),
+                            selectedColor: RemoteStitchColors.clinicalTeal
+                                .withValues(alpha: 0.18),
+                            onSelected: (v) => hostCtrl.setIncomingPermissions(
+                              sessionId: s.sessionId,
+                              allowFileTransfer: v,
+                            ),
                           ),
                           TextButton(
                             style: TextButton.styleFrom(
-                              foregroundColor: p.crimsonInk,
+                              foregroundColor: RemoteStitchColors.statusRed,
                             ),
                             onPressed: () =>
                                 hostCtrl.disconnectIncoming(s.sessionId),
@@ -180,9 +223,10 @@ class IncomingSessionPanel extends HookConsumerWidget {
                   Expanded(
                     child: TextField(
                       controller: chatCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         isDense: true,
-                        hintText: 'Gửi tin nhắn nhanh cho kỹ thuật viên',
+                        hintText: 'Gửi tin nhắn cho kỹ thuật viên',
+                        hintStyle: TextStyle(color: textSecondary),
                       ),
                       onSubmitted: (v) {
                         if (hostCtrl.sendIncomingChat(s.sessionId, v)) {
@@ -193,6 +237,10 @@ class IncomingSessionPanel extends HookConsumerWidget {
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: RemoteStitchColors.clinicalTeal,
+                      foregroundColor: Colors.white,
+                    ),
                     onPressed: () {
                       if (hostCtrl.sendIncomingChat(
                         s.sessionId,

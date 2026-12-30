@@ -335,11 +335,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('BS. Minh (BS007)'), findsOneWidget);
+    expect(find.text('BÁO SỰ CỐ KỸ THUẬT IT'), findsOneWidget);
+    expect(find.textContaining('BS. Minh (BS007)'), findsWidgets);
     final devField = tester.widget<TextField>(find.byKey(const Key('f8_device_code')));
     expect(devField.controller?.text, '102938475');
 
     await tester.enterText(find.byKey(const Key('f8_description')), 'Khong in duoc');
+    await tester.ensureVisible(find.byKey(const Key('f8_submit')));
     await tester.tap(find.byKey(const Key('f8_submit')));
     await tester.pumpAndSettle();
 
