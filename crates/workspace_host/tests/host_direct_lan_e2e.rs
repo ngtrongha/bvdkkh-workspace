@@ -21,6 +21,7 @@ async fn direct_lan_tcp_connects_e2ee_without_relay_and_enforces_whitelist() {
     let policy = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: Some(hash_password_sha256("DirectSecret#2026")),
+        managed_password_hash: None,
     };
     let mut settings = HostSettings::default();
     assert!(!settings.allow_direct_lan);
@@ -177,6 +178,7 @@ async fn direct_lan_technician_auth_bypasses_password_and_click_accept_but_respe
     let policy = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: Some(hash_password_sha256("DirectSecret#2026")),
+        managed_password_hash: None,
     };
     let settings = HostSettings {
         access_mode: AccessMode::PasswordOnly,
@@ -350,6 +352,7 @@ async fn direct_lan_click_only_creates_non_priority_pending_and_accepts_via_ipc(
     let policy = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: None,
+        managed_password_hash: None,
     };
     let settings = HostSettings {
         access_mode: AccessMode::ClickOnly,
@@ -471,6 +474,7 @@ async fn change_resolution_switches_synthetic_mode_and_enforces_view_only() {
     let policy = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: Some(hash_password_sha256("ResSecret#2026")),
+        managed_password_hash: None,
     };
     let settings = HostSettings {
         allow_direct_lan: true,

@@ -8,6 +8,7 @@ class RemoteSessionIssuedPayload {
     required this.targetDeviceCode,
     required this.isVipTarget,
     this.activeTargetUserId,
+    this.devicePassword,
   });
 
   final String sessionId;
@@ -16,6 +17,23 @@ class RemoteSessionIssuedPayload {
   final String targetDeviceCode;
   final bool isVipTarget;
   final String? activeTargetUserId;
+  final String? devicePassword;
+}
+
+class DeviceCredentialPayload {
+  const DeviceCredentialPayload({
+    required this.deviceCode,
+    required this.hostname,
+    required this.ipAddress,
+    this.password,
+    required this.isVip,
+  });
+
+  final String deviceCode;
+  final String hostname;
+  final String ipAddress;
+  final String? password;
+  final bool isVip;
 }
 
 mixin _HospitalApiWorkspaceMixin on _HospitalApiClientBase {
@@ -102,7 +120,41 @@ mixin _HospitalApiWorkspaceMixin on _HospitalApiClientBase {
       targetDeviceCode: map['target_device_code'] as String? ?? '',
       isVipTarget: map['is_vip_target'] as bool? ?? false,
       activeTargetUserId: map['active_target_user_id'] as String?,
+      devicePassword: map['device_password'] as String?,
     );
+  }
+
+  Future<DeviceCredentialPayload?> fetchDeviceCredential({
+    required String baseUrl,
+    required String accessToken,
+    String? deviceCode,
+    String? ipAddress,
+  }) async {
+    final cleanCode = deviceCode?.trim() ?? '';
+    final cleanIp = ipAddress?.trim() ?? '';
+    if (cleanCode.isEmpty && cleanIp.isEmpty) return null;
+    try {
+      final map = await _callJsonObject(
+        method: 'POST',
+        baseUrl: baseUrl,
+        path: '/api/v1/remote/device-credential',
+        bearerToken: accessToken,
+        body: {
+          if (cleanCode.isNotEmpty) 'device_code': cleanCode,
+          if (cleanIp.isNotEmpty) 'ip_address': cleanIp,
+        },
+      );
+      return DeviceCredentialPayload(
+        deviceCode: map['device_code'] as String? ?? '',
+        hostname: map['hostname'] as String? ?? '',
+        ipAddress: map['ip_address'] as String? ?? '',
+        password: map['password'] as String?,
+        isVip: map['is_vip'] as bool? ?? false,
+      );
+    } on HospitalApiException catch (err) {
+      if (err.statusCode == 404 || err.statusCode == 403) return null;
+      rethrow;
+    }
   }
 
   Future<List<Map<String, dynamic>>> listManagedDevices({

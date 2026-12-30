@@ -118,15 +118,23 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
       if (isDirectLanIpTarget(code) &&
           !skipPasswordPrompt &&
           effectivePassword == null) {
-        final picked = await showDialog<String>(
-          context: context,
-          builder: (_) => DirectLanPasswordDialog(
-            target: code,
-            displayName: displayName,
-          ),
-        );
-        if (picked == null || !context.mounted) return;
-        effectivePassword = picked.isEmpty ? null : picked;
+        final serverPw = await ref
+            .read(remoteSessionProvider.notifier)
+            .lookupServerDevicePassword(ipAddress: code);
+        if (!context.mounted) return;
+        if (serverPw != null && serverPw.isNotEmpty) {
+          effectivePassword = serverPw;
+        } else {
+          final picked = await showDialog<String>(
+            context: context,
+            builder: (_) => DirectLanPasswordDialog(
+              target: code,
+              displayName: displayName,
+            ),
+          );
+          if (picked == null || !context.mounted) return;
+          effectivePassword = picked.isEmpty ? null : picked;
+        }
       }
       final mode = modeOverride ?? connectMode.value;
       final ok = await ref
@@ -232,10 +240,11 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
                       privacyActive.value = next;
                       ref
                           .read(remoteSessionProvider.notifier)
-                          .sendControlPayload(active.targetDeviceCode, {
-                            'kind': 'privacy_curtain',
-                            'enabled': next,
-                          });
+                          .toggleOption(
+                            active.targetDeviceCode,
+                            name: 'privacy_mode',
+                            value: next,
+                          );
                     },
                     onToggleFitMode: () {
                       clientPrefsCtrl.update(
@@ -245,19 +254,49 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
                       );
                     },
                     onOpenQuality: () {
+                      final activeDisplay = active.activeDisplayInfo;
+                      final displayWidth = activeDisplay?.width ?? active.width;
+                      final displayHeight =
+                          activeDisplay?.height ?? active.height;
                       showDialog<void>(
                         context: context,
                         builder: (_) => RemoteQualityDialog(
-                          onApply: (nextPrefs) {
+                          initialQuality: active.qualityPreset,
+                          initialCustomQuality: active.customQuality,
+                          initialFps: active.targetFps,
+                          initialAdaptiveBitrate: active.adaptiveBitrate,
+                          initialMaxWidth: active.maxWidth,
+                          initialCodec: active.preferredCodec,
+                          supportedCodecs: active.supportedCodecs,
+                          peerCodecs: active.peerCodecs,
+                          activeCodec: active.activeCodec,
+                          codecHw: active.codecHw,
+                          currentWidth: displayWidth,
+                          currentHeight: displayHeight,
+                          availableResolutions: active.activeDisplayResolutions,
+                          canChangeResolution: !viewOnlyActive.value,
+                          onApplyQuality: (sel) {
                             ref
                                 .read(remoteSessionProvider.notifier)
-                                .sendControlPayload(active.targetDeviceCode, {
-                                  'kind': 'quality',
-                                  'preset': nextPrefs.qualityPreset,
-                                  'codec': nextPrefs.preferredCodec,
-                                  'fps': nextPrefs.customFps,
-                                  'show_cursor': nextPrefs.showRemoteCursor,
-                                });
+                                .setQuality(
+                                  active.targetDeviceCode,
+                                  quality: sel.quality,
+                                  customQuality: sel.customQuality,
+                                  fps: sel.fps,
+                                  adaptiveBitrate: sel.adaptiveBitrate,
+                                  maxWidth: sel.maxWidth,
+                                  codec: sel.codec,
+                                );
+                          },
+                          onChangeResolution: (mode) {
+                            ref
+                                .read(remoteSessionProvider.notifier)
+                                .changeResolution(
+                                  active.targetDeviceCode,
+                                  width: mode.width,
+                                  height: mode.height,
+                                  displayIndex: active.currentDisplay,
+                                );
                           },
                         ),
                       );
@@ -2248,13 +2287,35 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
                           size: 15,
                           color: RemoteStitchColors.clinicalTeal,
                         ),
-                        label: const Text('Chất lượng'),
+                        label: Text(
+                          'Chất lượng · ${RemoteClientPrefs.qualityPresetLabel(session.qualityPreset)}',
+                        ),
                         onPressed: onOpenQuality,
                       ),
+                      if (session.displays.length > 1) ...[
+                        const SizedBox(width: 6),
+                        for (final d in session.displays)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: ChoiceChip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text('Màn ${d.index + 1}'),
+                              selected: session.currentDisplay == d.index,
+                              onSelected: (sel) {
+                                if (sel) {
+                                  ctrl.switchDisplay(
+                                    session.targetDeviceCode,
+                                    d.index,
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                      ],
                       if (showHud && session.width > 0) ...[
                         const SizedBox(width: 10),
                         Text(
-                          '${session.width}x${session.height} · ${session.fps.toStringAsFixed(0)} FPS · ${session.rttMs} ms · ${(session.activeCodec ?? 'auto').toUpperCase()}',
+                          '${session.width}x${session.height} · ${session.fps.toStringAsFixed(0)} FPS · ${session.rttMs ?? 0} ms · ${(session.activeCodec ?? 'auto').toUpperCase()}${session.activeCodec != null ? (session.codecHw ? ' (HW)' : ' (SW)') : ''}',
                           style: AppTheme.tabular(
                             TextStyle(
                               fontSize: 11,
@@ -2299,7 +2360,7 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
                     child: Text('Khóa màn hình máy đích'),
                   ),
                   PopupMenuItem(
-                    value: 'restart',
+                    value: 'restart_device',
                     child: Text('Khởi động lại máy đích'),
                   ),
                 ],

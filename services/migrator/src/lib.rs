@@ -19,6 +19,9 @@ pub struct MigrationConfig {
     pub remote_pg_url: Option<String>,
     pub dry_run: bool,
     pub apply_migrations: bool,
+    pub envelope_master_key_hex: Option<String>,
+    pub envelope_key_version: u16,
+    pub legacy_hospital_salt: Option<String>,
 }
 
 /// Executes an idempotent, transactional migration from legacy Message/Remote DBs into PG 17.
@@ -57,6 +60,12 @@ pub async fn run_migration(cfg: &MigrationConfig) -> Result<MigrationReport> {
         migrate_message_pg(&msg_pool, &mut tx, &mut report).await?;
     }
 
+    let remote_opts = remote_source::RemoteMigrateOptions {
+        envelope_master_key_hex: cfg.envelope_master_key_hex.clone(),
+        envelope_key_version: cfg.envelope_key_version.max(1),
+        legacy_hospital_salt: cfg.legacy_hospital_salt.clone(),
+    };
+
     if let Some(ref sqlite_path) = cfg.remote_sqlite_path {
         let opts = SqliteConnectOptions::new()
             .filename(sqlite_path)
@@ -65,13 +74,25 @@ pub async fn run_migration(cfg: &MigrationConfig) -> Result<MigrationReport> {
             .max_connections(2)
             .connect_with(opts)
             .await?;
-        migrate_remote(&RemoteSourcePool::Sqlite(pool), &mut tx, &mut report).await?;
+        migrate_remote(
+            &RemoteSourcePool::Sqlite(pool),
+            &mut tx,
+            &mut report,
+            &remote_opts,
+        )
+        .await?;
     } else if let Some(ref remote_pg_url) = cfg.remote_pg_url {
         let pool = PgPoolOptions::new()
             .max_connections(2)
             .connect(remote_pg_url)
             .await?;
-        migrate_remote(&RemoteSourcePool::Postgres(pool), &mut tx, &mut report).await?;
+        migrate_remote(
+            &RemoteSourcePool::Postgres(pool),
+            &mut tx,
+            &mut report,
+            &remote_opts,
+        )
+        .await?;
     }
 
     if !report.all_checksums_match {

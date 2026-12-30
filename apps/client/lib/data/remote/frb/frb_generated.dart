@@ -5,14 +5,11 @@
 
 import 'api.dart';
 import 'api/remote.dart';
-
 import 'dart:async';
 import 'dart:convert';
-
 import 'frb_generated.dart';
 import 'frb_generated.io.dart'
     if (dart.library.js_interop) 'frb_generated.web.dart';
-
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Main entrypoint of the Rust API
@@ -156,6 +153,7 @@ abstract class RustLibApi extends BaseApi {
   void crateApiRemoteRemoteConnect({
     required String target,
     String? sessionToken,
+    String? password,
     String? sessionId,
     String? viewerName,
     String? signalWsUrl,
@@ -711,6 +709,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void crateApiRemoteRemoteConnect({
     required String target,
     String? sessionToken,
+    String? password,
     String? sessionId,
     String? viewerName,
     String? signalWsUrl,
@@ -724,6 +723,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(target, serializer);
           sse_encode_opt_String(sessionToken, serializer);
+          sse_encode_opt_String(password, serializer);
           sse_encode_opt_String(sessionId, serializer);
           sse_encode_opt_String(viewerName, serializer);
           sse_encode_opt_String(signalWsUrl, serializer);
@@ -740,6 +740,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         argValues: [
           target,
           sessionToken,
+          password,
           sessionId,
           viewerName,
           signalWsUrl,
@@ -758,6 +759,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         argNames: [
           "target",
           "sessionToken",
+          "password",
           "sessionId",
           "viewerName",
           "signalWsUrl",

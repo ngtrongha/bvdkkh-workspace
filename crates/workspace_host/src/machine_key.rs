@@ -36,6 +36,23 @@ pub fn load_or_create_machine_key(data_dir: &Path) -> Result<SigningKey, String>
     Ok(key)
 }
 
+/// Detects the workstation's outbound non-loopback LAN IPv4 address using an OS UDP
+/// routing lookup (no packets are transmitted over the network).
+pub fn detect_local_lan_ipv4() -> String {
+    for probe in ["172.16.3.28:80", "10.0.0.1:80"] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+            && sock.connect(probe).is_ok()
+            && let Ok(addr) = sock.local_addr()
+        {
+            let ip = addr.ip();
+            if ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified() {
+                return ip.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 pub fn build_signed_register_request(
     key: &SigningKey,
     device_code: &str,
@@ -43,6 +60,8 @@ pub fn build_signed_register_request(
     hostname: &str,
     os_version: &str,
     agent_version: &str,
+    ip_address: Option<&str>,
+    managed_password: Option<&str>,
 ) -> MachineRegisterRequest {
     let ts = Utc::now().timestamp();
     let pk_b64 = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
@@ -57,6 +76,14 @@ pub fn build_signed_register_request(
         machine_public_key_b64: pk_b64,
         timestamp_unix: ts,
         signature_b64: sig_b64,
+        ip_address: ip_address
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        managed_password: managed_password
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
     }
 }
 

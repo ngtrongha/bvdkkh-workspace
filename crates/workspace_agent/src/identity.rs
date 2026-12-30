@@ -233,11 +233,14 @@ pub struct PasswordPolicy {
     /// authorized JWT WebAdmin/IT sessions are allowed.
     pub vip_locked: bool,
     pub custom_password_sha256: Option<String>,
+    #[serde(default)]
+    pub managed_password_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordVerifyResult {
     ValidCustom,
+    ValidManaged,
     ValidOneTime,
     Invalid,
     BlockedByVipLock,
@@ -247,7 +250,7 @@ pub fn hash_password_sha256(password: &str) -> String {
     workspace_crypto::hash_secret_pbkdf2(password)
 }
 
-/// Verifies a session password against custom hash, strictly enforcing VIP Lock.
+/// Verifies a session password against custom and per-machine managed hashes, strictly enforcing VIP Lock.
 pub fn verify_session_password(
     _device_code: &str,
     provided_password: &str,
@@ -261,6 +264,12 @@ pub fn verify_session_password(
         && workspace_crypto::verify_secret_hash(provided_password, custom_hash, None)
     {
         return PasswordVerifyResult::ValidCustom;
+    }
+
+    if let Some(ref managed_hash) = policy.managed_password_hash
+        && workspace_crypto::verify_secret_hash(provided_password, managed_hash, None)
+    {
+        return PasswordVerifyResult::ValidManaged;
     }
 
     PasswordVerifyResult::Invalid
@@ -619,5 +628,32 @@ mod tests {
         let pw = generate_temp_password_with_options(8, true);
         assert_eq!(pw.len(), 8);
         assert!(pw.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn managed_password_verifies_and_respects_vip_lock() {
+        let pw = workspace_crypto::derive_machine_password("190313878", "GUID-1", &[0x55u8; 32]);
+        let mut policy = PasswordPolicy {
+            vip_locked: false,
+            custom_password_sha256: None,
+            managed_password_hash: Some(hash_password_sha256(&pw)),
+        };
+        assert_eq!(
+            verify_session_password("190313878", &pw, &policy),
+            PasswordVerifyResult::ValidManaged
+        );
+        assert_eq!(
+            verify_session_password("190313878", "WrongPass999", &policy),
+            PasswordVerifyResult::Invalid
+        );
+        assert_eq!(
+            verify_session_password_with_temp("190313878", &pw, None, &policy, PasswordMode::Both),
+            PasswordVerifyResult::ValidManaged
+        );
+        policy.vip_locked = true;
+        assert_eq!(
+            verify_session_password("190313878", &pw, &policy),
+            PasswordVerifyResult::BlockedByVipLock
+        );
     }
 }

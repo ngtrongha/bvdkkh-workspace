@@ -2,7 +2,9 @@ use crate::error::AppError;
 use crate::modules::access::{
     EffectiveUserAccess, seed_default_positions, would_create_department_cycle,
 };
-use crate::security::{EnvelopeEncryptor, hash_password_async, sha256_hex, verify_password_async};
+use crate::security::{
+    EnvelopeEncryptor, hash_password_async, is_legacy_bcrypt_hash, sha256_hex, verify_password_async,
+};
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use shared_protocol::auth::{
@@ -209,6 +211,8 @@ pub struct ManagedDeviceRecord {
     pub is_vip: bool,
     pub disabled: bool,
     pub machine_public_key_b64: Option<String>,
+    #[serde(skip)]
+    pub managed_password_envelope: Option<shared_protocol::crypto::EnvelopePayload>,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -711,11 +715,21 @@ impl MemoryStore {
             })?;
             (user_id, user, hash)
         };
-        if !verify_password_async(password.to_string(), hash).await? {
+        if !verify_password_async(password.to_string(), hash.clone()).await? {
             return Err(AppError::Unauthorized("Invalid credentials".to_string()));
         }
+        let upgraded_hash = if is_legacy_bcrypt_hash(&hash) {
+            hash_password_async(password.to_string()).await.ok()
+        } else {
+            None
+        };
 
         let mut db = self.inner.write().await;
+        if let Some(new_hash) = upgraded_hash
+            && let Some(u) = db.users.get_mut(&user_id)
+        {
+            u.password_hash = Some(new_hash);
+        }
         let refresh_token = generate_hex_token(32);
         let refresh_hash = sha256_hex(refresh_token.as_bytes());
         db.devices.insert(
@@ -3410,6 +3424,7 @@ impl MemoryStore {
             is_vip: false,
             disabled: false,
             machine_public_key_b64: Some(machine_public_key_b64.to_string()),
+            managed_password_envelope: None,
             last_seen_at: now,
             created_at: now,
             updated_at: now,
@@ -3529,6 +3544,7 @@ impl MemoryStore {
                 is_vip: false,
                 disabled: false,
                 machine_public_key_b64: None,
+                managed_password_envelope: None,
                 last_seen_at: now,
                 created_at: now,
                 updated_at: now,
@@ -3583,6 +3599,37 @@ impl MemoryStore {
     pub async fn get_managed_device(&self, device_code: &str) -> Option<ManagedDeviceRecord> {
         let db = self.inner.read().await;
         db.managed_devices.get(device_code).cloned()
+    }
+
+    pub async fn set_managed_device_credential(
+        &self,
+        device_code: &str,
+        ip_address: Option<&str>,
+        envelope: Option<shared_protocol::crypto::EnvelopePayload>,
+    ) {
+        let mut db = self.inner.write().await;
+        if let Some(rec) = db.managed_devices.get_mut(device_code) {
+            if let Some(ip) = ip_address.map(str::trim).filter(|s| !s.is_empty()) {
+                rec.ip_address = ip.to_string();
+            }
+            if let Some(env) = envelope {
+                rec.managed_password_envelope = Some(env);
+            }
+            rec.updated_at = Utc::now();
+        }
+    }
+
+    pub async fn find_managed_device_by_ip(&self, ip: &str) -> Option<ManagedDeviceRecord> {
+        let needle = ip.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        let db = self.inner.read().await;
+        db.managed_devices
+            .values()
+            .filter(|d| d.ip_address.trim() == needle)
+            .max_by_key(|d| (d.is_online, d.last_seen_at))
+            .cloned()
     }
 
     pub async fn set_device_vip(

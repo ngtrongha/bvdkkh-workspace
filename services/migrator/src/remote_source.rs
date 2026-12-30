@@ -3,13 +3,145 @@ use crate::checksum::{
     parse_legacy_timestamp,
 };
 use crate::report::{MigrationReport, TableMigrationReport};
+use aes_gcm::{
+    Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use rand::RngCore;
 use sha2::{Digest, Sha256};
-use shared_protocol::auth::{POS_ADMIN_IT, POS_IT_TECH};
+use shared_protocol::auth::{POS_ADMIN_IT, POS_IT_TECH, Permission};
 use sqlx::{PgPool, Postgres, Row, SqlitePool, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Default)]
+pub struct RemoteMigrateOptions {
+    pub envelope_master_key_hex: Option<String>,
+    pub envelope_key_version: u16,
+    pub legacy_hospital_salt: Option<String>,
+}
+
+fn build_envelope_cipher(hex_key: Option<&str>) -> Result<Option<Aes256Gcm>> {
+    let Some(raw) = hex_key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let key_bytes = hex::decode(raw).context("invalid ENVELOPE_MASTER_KEY_HEX")?;
+    if key_bytes.len() != 32 {
+        anyhow::bail!("ENVELOPE_MASTER_KEY_HEX must decode to 32 bytes");
+    }
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+        .map_err(|_| anyhow::anyhow!("failed to initialize AES-256-GCM cipher"))?;
+    Ok(Some(cipher))
+}
+
+fn is_valid_migrated_password_hash(hash: &str) -> bool {
+    let trimmed = hash.trim();
+    if trimmed.starts_with("$argon2") {
+        return trimmed.len() >= 32;
+    }
+    (trimmed.starts_with("$2a$") || trimmed.starts_with("$2b$") || trimmed.starts_with("$2y$"))
+        && trimmed.len() >= 59
+}
+
+fn derive_legacy_hostname_password(hostname: &str, runtime_salt: &str) -> Option<String> {
+    let clean_host = hostname
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    if clean_host.is_empty() || runtime_salt.is_empty() {
+        return None;
+    }
+    let input = format!("{clean_host}:{runtime_salt}");
+    let digest = Sha256::digest(input.as_bytes());
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut out = String::with_capacity(12);
+    out.push_str("Bv@");
+    for &b in &digest[..9] {
+        out.push(CHARS[(b as usize) % CHARS.len()] as char);
+    }
+    Some(out)
+}
+
+fn parse_legacy_permissions(raw: &str) -> Vec<Permission> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let tokens: Vec<String> = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_default()
+    } else {
+        trimmed.split(',').map(|s| s.trim().to_string()).collect()
+    };
+    let mut set = HashSet::<Permission>::new();
+    for tok in tokens {
+        let low = tok.trim().to_ascii_lowercase();
+        if low == "*" {
+            return Permission::all();
+        }
+        if let Some(p) = Permission::from_str_opt(&low) {
+            set.insert(p);
+            continue;
+        }
+        if let Some(prefix) = low.strip_suffix(":*") {
+            for candidate in Permission::all() {
+                if candidate.as_str().starts_with(prefix) {
+                    set.insert(candidate);
+                }
+            }
+        }
+    }
+    let mut out: Vec<Permission> = set.into_iter().collect();
+    out.sort_by_key(|p| p.as_str());
+    out
+}
+
+async fn ensure_legacy_custom_position(
+    tx: &mut Transaction<'_, Postgres>,
+    perms: &[Permission],
+) -> Result<Uuid> {
+    let wire_list: Vec<&str> = perms.iter().map(|p| p.as_str()).collect();
+    let perm_json = serde_json::to_value(&wire_list)?;
+    let digest = Sha256::digest(serde_json::to_string(&wire_list)?.as_bytes());
+    let suffix = hex::encode(&digest[..4]).to_ascii_uppercase();
+    let code = format!("LEGACY_PERM_{suffix}");
+    let pos_id = deterministic_legacy_uuid(&format!("position:{code}"));
+    sqlx::query(
+        r#"INSERT INTO positions (id, code, name, description, level, is_system, permissions, default_visibility_scope, default_visible_department_ids)
+           VALUES ($1, $2, $3, 'Auto-created by workspace-migrator from legacy user permissions', 60, FALSE, $4, 'all_hospital', '[]'::jsonb)
+           ON CONFLICT (code) DO UPDATE SET permissions = EXCLUDED.permissions"#,
+    )
+    .bind(pos_id)
+    .bind(&code)
+    .bind(format!("Quyền cũ Remote ({suffix})"))
+    .bind(&perm_json)
+    .execute(&mut **tx)
+    .await?;
+    let actual: Uuid = sqlx::query_scalar("SELECT id FROM positions WHERE code = $1")
+        .bind(&code)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(actual)
+}
+
+fn extract_ip_from_device_row(row: &serde_json::Value) -> String {
+    let direct = j_str(row, "ip_address").trim().to_string();
+    if direct.parse::<std::net::IpAddr>().is_ok() {
+        return direct;
+    }
+    let net = j_json_obj(row, "network_info");
+    for key in ["ip_address", "ip", "ipv4"] {
+        let candidate = j_str(&net, key).trim().to_string();
+        if candidate.parse::<std::net::IpAddr>().is_ok() {
+            return candidate;
+        }
+    }
+    String::new()
+}
 
 use shared_protocol::crypto::normalize_vietnamese;
 
@@ -228,6 +360,7 @@ pub async fn migrate_remote(
     src: &RemoteSourcePool,
     tx: &mut Transaction<'_, Postgres>,
     report: &mut MigrationReport,
+    opts: &RemoteMigrateOptions,
 ) -> Result<()> {
     let user_map = if src.table_exists("user").await? {
         migrate_legacy_users(src, tx, report).await?
@@ -236,7 +369,7 @@ pub async fn migrate_remote(
     };
 
     if src.table_exists("device").await? {
-        migrate_devices(src, tx, report).await?;
+        migrate_devices(src, tx, report, opts).await?;
     }
     if src.table_exists("device_group").await? {
         migrate_device_groups(src, tx, report, &user_map).await?;
@@ -353,21 +486,61 @@ async fn migrate_legacy_users(
                 }
             };
             let new_id = deterministic_legacy_uuid(&format!("user:{key_code}"));
-            let is_admin = j_bool(&row, "is_admin") || j_bool(&row, "is_super_admin");
+            let employee_code = username.trim().to_uppercase();
+            let raw_username_lower = username.trim().to_ascii_lowercase();
+            let is_admin = j_bool(&row, "is_admin")
+                || j_bool(&row, "is_super_admin")
+                || matches!(raw_username_lower.as_str(), "admin" | "root");
             let role = if is_admin { "admin" } else { "staff" };
-            let pos_id = if is_admin { POS_ADMIN_IT } else { POS_IT_TECH };
-            // Fail-closed: never migrate legacy password hashes; force IT reactivation.
+            let custom_perms = if is_admin {
+                Vec::new()
+            } else {
+                parse_legacy_permissions(&j_str(&row, "permissions"))
+            };
+            let pos_id = if is_admin {
+                POS_ADMIN_IT
+            } else if !custom_perms.is_empty() {
+                ensure_legacy_custom_position(tx, &custom_perms).await?
+            } else {
+                POS_IT_TECH
+            };
+
+            let raw_pw_hash = j_str(&row, "password").trim().to_string();
+            let valid_pw_hash = if is_valid_migrated_password_hash(&raw_pw_hash) {
+                Some(raw_pw_hash)
+            } else {
+                None
+            };
+            let legacy_status = row
+                .get("status")
+                .map(|v| match v {
+                    serde_json::Value::Number(n) => n.as_i64().unwrap_or(1),
+                    serde_json::Value::String(s) => s.trim().parse::<i64>().unwrap_or(1),
+                    _ => 1,
+                })
+                .unwrap_or(1);
+            let (target_status, must_change) = if legacy_status == 0 {
+                ("suspended", valid_pw_hash.is_none())
+            } else if valid_pw_hash.is_some() {
+                ("active", false)
+            } else {
+                ("pending_activation", true)
+            };
+
             sqlx::query(
                 r#"INSERT INTO users (id, employee_code, password_hash, full_name, full_name_normalized, title, department_id, role, status, totp_enabled, must_change_password, position_id)
-                   VALUES ($1, $2, NULL, $3, $4, 'KTV CNTT', $5, $6, 'pending_activation', FALSE, TRUE, $7)
+                   VALUES ($1, $2, $3, $4, $5, 'KTV CNTT', $6, $7, $8, FALSE, $9, $10)
                    ON CONFLICT (employee_code) DO NOTHING"#,
             )
             .bind(new_id)
-            .bind(&username)
+            .bind(&employee_code)
+            .bind(&valid_pw_hash)
             .bind(&name)
             .bind(&norm)
             .bind(dept_id)
             .bind(role)
+            .bind(target_status)
+            .bind(must_change)
             .bind(pos_id)
             .execute(&mut **tx)
             .await?;
@@ -407,7 +580,27 @@ async fn migrate_devices(
     src: &RemoteSourcePool,
     tx: &mut Transaction<'_, Postgres>,
     report: &mut MigrationReport,
+    opts: &RemoteMigrateOptions,
 ) -> Result<()> {
+    let cipher = build_envelope_cipher(opts.envelope_master_key_hex.as_deref())?;
+    let runtime_salt = opts
+        .legacy_hospital_salt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut peer_passwords = HashMap::<String, String>::new();
+    if src.table_exists("peer").await? {
+        let peer_rows = src.fetch_rows_json("SELECT * FROM peer").await?;
+        for prow in peer_rows {
+            let pcode = j_str(&prow, "device_code").trim().to_string();
+            let ppw = j_str(&prow, "password").trim().to_string();
+            if !pcode.is_empty() && !ppw.is_empty() && ppw != "Bvdkkh@2026" {
+                peer_passwords.entry(pcode).or_insert(ppw);
+            }
+        }
+    }
+
     let has_device_code = src.column_exists("device", "device_code").await?;
     let rows = src.fetch_rows_json("SELECT * FROM device").await?;
     let mut codes = Vec::new();
@@ -434,6 +627,7 @@ async fn migrate_devices(
         let memory = j_str(&row, "memory");
         let username = j_str(&row, "username");
         let version = j_str(&row, "version");
+        let ip_address = extract_ip_from_device_row(&row);
         let note = j_str(&row, "note");
         let disabled = j_bool(&row, "disabled");
         let is_online = j_bool(&row, "is_online");
@@ -444,11 +638,40 @@ async fn migrate_devices(
         let created_at = j_ts(&row, "created_at").unwrap_or_else(Utc::now);
         let updated_at = j_ts(&row, "updated_at").unwrap_or(created_at);
 
-        // Explicitly ignores legacy `allow_auto_password`.
+        let candidate_pw = peer_passwords
+            .get(&code)
+            .cloned()
+            .or_else(|| runtime_salt.and_then(|s| derive_legacy_hostname_password(&hostname, s)));
+        let (pw_ct, pw_nonce, pw_kv, pw_ts) = match (candidate_pw, cipher.as_ref()) {
+            (Some(pw), Some(c)) => {
+                let mut nonce_bytes = [0u8; 12];
+                rand::thread_rng().fill_bytes(&mut nonce_bytes);
+                let ct = c
+                    .encrypt(Nonce::from_slice(&nonce_bytes), pw.as_bytes())
+                    .map_err(|_| anyhow::anyhow!("envelope encrypt failed for device {code}"))?;
+                (
+                    Some(ct),
+                    Some(nonce_bytes.to_vec()),
+                    Some(opts.envelope_key_version.max(1) as i16),
+                    Some(Utc::now()),
+                )
+            }
+            _ => (None, None, None, None),
+        };
+
         sqlx::query(
-            r#"INSERT INTO devices (device_code, machine_guid, hostname, os, cpu, memory, username, agent_version, protocol_version, note, hardware_info, network_info, disabled, is_online, conns, is_vip, created_at, updated_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'v2-workspace',$9,$10,$11,$12,$13,$14,$15,$16,$17)
-               ON CONFLICT (device_code) DO NOTHING"#,
+            r#"INSERT INTO devices (
+                device_code, machine_guid, hostname, os, cpu, memory, username, agent_version, protocol_version,
+                ip_address, note, hardware_info, network_info, disabled, is_online, conns, is_vip,
+                managed_password_ciphertext, managed_password_nonce, managed_password_key_version, managed_password_updated_at,
+                created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'v2-workspace',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+               ON CONFLICT (device_code) DO UPDATE SET
+                   ip_address = COALESCE(NULLIF(devices.ip_address, ''), EXCLUDED.ip_address),
+                   managed_password_ciphertext = COALESCE(devices.managed_password_ciphertext, EXCLUDED.managed_password_ciphertext),
+                   managed_password_nonce = COALESCE(devices.managed_password_nonce, EXCLUDED.managed_password_nonce),
+                   managed_password_key_version = COALESCE(devices.managed_password_key_version, EXCLUDED.managed_password_key_version),
+                   managed_password_updated_at = COALESCE(devices.managed_password_updated_at, EXCLUDED.managed_password_updated_at)"#,
         )
         .bind(&code)
         .bind(&machine_guid)
@@ -458,6 +681,7 @@ async fn migrate_devices(
         .bind(&memory)
         .bind(&username)
         .bind(&version)
+        .bind(&ip_address)
         .bind(&note)
         .bind(&hw)
         .bind(&net)
@@ -465,6 +689,10 @@ async fn migrate_devices(
         .bind(is_online)
         .bind(conns)
         .bind(is_vip)
+        .bind(pw_ct)
+        .bind(pw_nonce)
+        .bind(pw_kv)
+        .bind(pw_ts)
         .bind(created_at)
         .bind(updated_at)
         .execute(&mut **tx)
@@ -1432,4 +1660,74 @@ async fn migrate_system_settings(
         .collect();
     push_check(report, "system_settings", src_hashes, skipped, dst_hashes);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_migrated_password_hash_accepts_bcrypt_and_argon2_only() {
+        assert!(is_valid_migrated_password_hash(
+            "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+        ));
+        assert!(is_valid_migrated_password_hash(
+            "$2a$12$abcdefghijklmnopqrstuvwxyz012345678901234567890123456"
+        ));
+        assert!(is_valid_migrated_password_hash(
+            "$2y$10$abcdefghijklmnopqrstuvwxyz012345678901234567890123456"
+        ));
+        assert!(is_valid_migrated_password_hash(
+            "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA"
+        ));
+        assert!(!is_valid_migrated_password_hash("plaintext"));
+        assert!(!is_valid_migrated_password_hash("$2b$10$short"));
+        assert!(!is_valid_migrated_password_hash(""));
+    }
+
+    #[test]
+    fn parse_legacy_permissions_handles_json_csv_and_wildcards() {
+        let json_perms = parse_legacy_permissions(r#"["devices:view","devices:control"]"#);
+        assert!(json_perms.contains(&Permission::DevicesView));
+        assert!(json_perms.contains(&Permission::DevicesControl));
+        assert_eq!(json_perms.len(), 2);
+
+        let csv_perms = parse_legacy_permissions("devices:view, audit:view");
+        assert!(csv_perms.contains(&Permission::DevicesView));
+
+        let wildcard_perms = parse_legacy_permissions(r#"["*"]"#);
+        assert_eq!(wildcard_perms.len(), Permission::all().len());
+
+        let prefix_perms = parse_legacy_permissions(r#"["devices:*"]"#);
+        assert!(prefix_perms.contains(&Permission::DevicesView));
+        assert!(prefix_perms.contains(&Permission::DevicesControl));
+    }
+
+    #[test]
+    fn derive_legacy_hostname_password_uses_runtime_salt() {
+        let p1 = derive_legacy_hostname_password("pc-cntt-01.hospital.local", "runtime-salt-a")
+            .unwrap();
+        let p2 = derive_legacy_hostname_password("PC-CNTT-01", "runtime-salt-a").unwrap();
+        let p3 = derive_legacy_hostname_password("PC-CNTT-01", "runtime-salt-b").unwrap();
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        assert!(p1.starts_with("Bv@"));
+        assert_eq!(p1.len(), 12);
+        assert!(derive_legacy_hostname_password("PC-CNTT-01", "").is_none());
+    }
+
+    #[test]
+    fn extract_ip_from_device_row_checks_direct_and_network_info() {
+        let r1 = serde_json::json!({ "ip_address": "10.0.1.160" });
+        assert_eq!(extract_ip_from_device_row(&r1), "10.0.1.160");
+
+        let r2 = serde_json::json!({
+            "ip_address": "",
+            "network_info": r#"{"ipv4":"172.16.3.45"}"#
+        });
+        assert_eq!(extract_ip_from_device_row(&r2), "172.16.3.45");
+
+        let r3 = serde_json::json!({ "ip_address": "not-an-ip" });
+        assert_eq!(extract_ip_from_device_row(&r3), "");
+    }
 }

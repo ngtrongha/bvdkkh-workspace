@@ -174,6 +174,36 @@ pub fn verify_technician_auth_proof(ephemeral_pub: &[u8; 32], proof_hex: &str) -
     verify_technician_auth_proof_with_secret(ephemeral_pub, proof_hex, secret.trim().as_bytes())
 }
 
+const DEVICE_PASSWORD_DOMAIN: &[u8] = b"bvdkkh-workspace-device-password-v1:";
+const DEVICE_PW_UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+const DEVICE_PW_LOWER: &[u8] = b"abcdefghijkmnpqrstuvwxyz";
+const DEVICE_PW_DIGIT: &[u8] = b"23456789";
+const DEVICE_PW_ALL: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+
+/// Derives a deterministic 12-character per-machine password using HMAC-SHA256 keyed by the
+/// workstation's private `machine_ed25519.key` seed (zero hardcoded salt or secret).
+pub fn derive_machine_password(
+    device_code: &str,
+    machine_guid: &str,
+    machine_secret_key: &[u8; 32],
+) -> String {
+    let mut mac = HmacSha256::new_from_slice(machine_secret_key).expect("HMAC accepts any key");
+    mac.update(DEVICE_PASSWORD_DOMAIN);
+    mac.update(device_code.trim().as_bytes());
+    mac.update(b":");
+    mac.update(machine_guid.trim().as_bytes());
+    let digest: [u8; 32] = mac.finalize().into_bytes().into();
+
+    let mut out = String::with_capacity(12);
+    out.push(DEVICE_PW_UPPER[(digest[0] as usize) % DEVICE_PW_UPPER.len()] as char);
+    out.push(DEVICE_PW_LOWER[(digest[1] as usize) % DEVICE_PW_LOWER.len()] as char);
+    out.push(DEVICE_PW_DIGIT[(digest[2] as usize) % DEVICE_PW_DIGIT.len()] as char);
+    for &b in &digest[3..12] {
+        out.push(DEVICE_PW_ALL[(b as usize) % DEVICE_PW_ALL.len()] as char);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +278,25 @@ mod tests {
             assert!(compute_technician_auth_proof(&pub_key).is_none());
             assert!(!verify_technician_auth_proof(&pub_key, &proof));
         }
+    }
+
+    #[test]
+    fn derive_machine_password_is_deterministic_unique_and_complex() {
+        let key_a = [0x11u8; 32];
+        let key_b = [0x22u8; 32];
+
+        let p1 = derive_machine_password("190313878", "GUID-A", &key_a);
+        let p2 = derive_machine_password("190313878", "GUID-A", &key_a);
+        let p3 = derive_machine_password("190313879", "GUID-A", &key_a);
+        let p4 = derive_machine_password("190313878", "GUID-A", &key_b);
+
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        assert_ne!(p1, p4);
+        assert_eq!(p1.len(), 12);
+        assert!(p1.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(p1.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(p1.chars().any(|c| c.is_ascii_digit()));
+        assert!(p1.bytes().all(|b| DEVICE_PW_ALL.contains(&b)));
     }
 }

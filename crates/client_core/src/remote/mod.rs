@@ -23,7 +23,8 @@ const DEFAULT_API_INTERNAL_URL: &str = "https://172.16.3.28";
 pub(crate) const OUTBOUND_QUEUE_CAP: usize = 128;
 pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(3);
 pub(crate) const DIRECT_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const DIRECT_AUTH_TIMEOUT: Duration = Duration::from_secs(35);
+pub(crate) const DIRECT_AUTH_PASSWORD_TIMEOUT: Duration = Duration::from_secs(12);
+pub(crate) const DIRECT_AUTH_CLICK_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
 pub(crate) const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +74,7 @@ pub struct RemoteStatus {
 #[derive(Debug, Clone)]
 pub struct ParsedConnect {
     pub session_token: String,
+    pub password: Option<String>,
     pub session_id: String,
     pub viewer_name: Option<String>,
     pub signal_ws_url: String,
@@ -194,6 +196,7 @@ pub fn init_config(config: RemoteConfig) {
 pub fn connect(
     target: String,
     session_token: Option<String>,
+    password: Option<String>,
     session_id: Option<String>,
     viewer_name: Option<String>,
     signal_ws_url: Option<String>,
@@ -221,6 +224,9 @@ pub fn connect(
     };
     let parsed = ParsedConnect {
         session_token: session_token.unwrap_or_default().trim().to_string(),
+        password: password
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty()),
         session_id: session_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Uuid::now_v7().to_string()),

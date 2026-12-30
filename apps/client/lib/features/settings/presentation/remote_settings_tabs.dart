@@ -665,31 +665,62 @@ class RemoteDisplayNetworkPrinterTab extends HookConsumerWidget {
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
               isExpanded: true,
-              initialValue: prefs.qualityPreset,
+              initialValue: RemoteClientPrefs.normalizeQualityPreset(
+                prefs.qualityPreset,
+              ),
               decoration: const InputDecoration(
                 isDense: true,
                 labelText: 'Chất lượng hình ảnh mặc định',
               ),
               items: const [
-                DropdownMenuItem(
-                  value: 'high',
-                  child: Text('Chất lượng cao (Sắc nét)'),
-                ),
+                DropdownMenuItem(value: 'best', child: Text('Sắc nét')),
                 DropdownMenuItem(value: 'balanced', child: Text('Cân bằng')),
+                DropdownMenuItem(value: 'low', child: Text('Tốc độ cao')),
                 DropdownMenuItem(
-                  value: 'fast',
-                  child: Text('Tối ưu tốc độ phản hồi'),
+                  value: 'saver',
+                  child: Text('Tiết kiệm mạng ngoài'),
                 ),
                 DropdownMenuItem(value: 'custom', child: Text('Tùy chỉnh')),
               ],
               onChanged: (v) {
-                if (v != null) prefsCtrl.update(qualityPreset: v);
+                if (v == null) return;
+                switch (v) {
+                  case 'best':
+                    prefsCtrl.update(
+                      qualityPreset: v,
+                      customFps: 60,
+                      maxWidth: 0,
+                    );
+                  case 'balanced':
+                    prefsCtrl.update(
+                      qualityPreset: v,
+                      customFps: 30,
+                      maxWidth: 0,
+                    );
+                  case 'low':
+                    prefsCtrl.update(
+                      qualityPreset: v,
+                      customFps: 15,
+                      maxWidth: 1280,
+                    );
+                  case 'saver':
+                    prefsCtrl.update(
+                      qualityPreset: v,
+                      customFps: 15,
+                      maxWidth: 960,
+                      adaptiveBitrate: true,
+                    );
+                  default:
+                    prefsCtrl.update(qualityPreset: v);
+                }
               },
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
               isExpanded: true,
-              initialValue: prefs.preferredCodec,
+              initialValue: RemoteClientPrefs.normalizeCodec(
+                prefs.preferredCodec,
+              ),
               decoration: const InputDecoration(
                 isDense: true,
                 labelText: 'Bộ giải mã mặc định (Codec)',
@@ -697,12 +728,151 @@ class RemoteDisplayNetworkPrinterTab extends HookConsumerWidget {
               items: const [
                 DropdownMenuItem(value: 'auto', child: Text('Tự động')),
                 DropdownMenuItem(value: 'h264', child: Text('H.264')),
+                DropdownMenuItem(value: 'h265', child: Text('H.265')),
                 DropdownMenuItem(value: 'vp9', child: Text('VP9')),
                 DropdownMenuItem(value: 'av1', child: Text('AV1')),
               ],
               onChanged: (v) {
                 if (v != null) prefsCtrl.update(preferredCodec: v);
               },
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<int>(
+              isExpanded: true,
+              initialValue: const {
+                0,
+                3840,
+                2560,
+                1920,
+                1600,
+                1280,
+                960,
+                720,
+                640,
+              }.contains(prefs.maxWidth)
+                  ? prefs.maxWidth
+                  : 0,
+              decoration: const InputDecoration(
+                isDense: true,
+                labelText: 'Giới hạn chiều rộng nén mặc định (chỉ nén giảm)',
+              ),
+              items: const [
+                DropdownMenuItem(value: 0, child: Text('Gốc (không nén giảm)')),
+                DropdownMenuItem(value: 3840, child: Text('4K (3840px)')),
+                DropdownMenuItem(value: 2560, child: Text('2K (2560px)')),
+                DropdownMenuItem(value: 1920, child: Text('1080p (1920px)')),
+                DropdownMenuItem(value: 1600, child: Text('900p (1600px)')),
+                DropdownMenuItem(value: 1280, child: Text('720p (1280px)')),
+                DropdownMenuItem(value: 960, child: Text('540p (960px)')),
+                DropdownMenuItem(value: 720, child: Text('SD (720px)')),
+                DropdownMenuItem(value: 640, child: Text('360p (640px)')),
+              ],
+              onChanged: (v) {
+                if (v != null) prefsCtrl.update(maxWidth: v);
+              },
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Độ nét hình ảnh mặc định',
+                  style: TextStyle(fontSize: 13),
+                ),
+                Text(
+                  '${prefs.customQuality}%',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              min: 10,
+              max: 100,
+              divisions: 18,
+              value: prefs.customQuality.toDouble().clamp(10, 100),
+              label: '${prefs.customQuality}%',
+              onChanged: (v) => prefsCtrl.update(
+                customQuality: v.round(),
+                qualityPreset: 'custom',
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Giới hạn khung hình (FPS)',
+                  style: TextStyle(fontSize: 13),
+                ),
+                Text(
+                  '${prefs.customFps} FPS',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              min: 5,
+              max: 120,
+              divisions: 23,
+              value: prefs.customFps.toDouble().clamp(5, 120),
+              label: '${prefs.customFps} FPS',
+              onChanged: (v) => prefsCtrl.update(customFps: v.round()),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [15, 30, 60].map((fps) {
+                return ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text('$fps FPS'),
+                  selected: prefs.customFps == fps,
+                  onSelected: (sel) {
+                    if (sel) prefsCtrl.update(customFps: fps);
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Tự động thích ứng mạng ngoài (ABR)'),
+              subtitle: const Text(
+                'Tự giảm bitrate, FPS và độ phân giải khi mạng yếu',
+              ),
+              value: prefs.adaptiveBitrate,
+              onChanged: (v) => prefsCtrl.update(adaptiveBitrate: v),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Tốc độ cuộn / trackpad',
+                  style: TextStyle(fontSize: 13),
+                ),
+                Text(
+                  '${prefs.trackpadSpeed}%',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              min: 50,
+              max: 200,
+              divisions: 15,
+              value: prefs.trackpadSpeed.toDouble().clamp(50, 200),
+              label: '${prefs.trackpadSpeed}%',
+              onChanged: (v) => prefsCtrl.update(trackpadSpeed: v.round()),
             ),
             const SizedBox(height: 8),
             SwitchListTile(

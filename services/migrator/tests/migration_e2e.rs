@@ -224,6 +224,9 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
         remote_pg_url: None,
         dry_run: true,
         apply_migrations: true,
+        envelope_master_key_hex: None,
+        envelope_key_version: 1,
+        legacy_hospital_salt: None,
     })
     .await?;
     assert!(dry_report.all_checksums_match);
@@ -247,6 +250,9 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
         remote_pg_url: None,
         dry_run: false,
         apply_migrations: true,
+        envelope_master_key_hex: None,
+        envelope_key_version: 1,
+        legacy_hospital_salt: None,
     })
     .await?;
     r1.print_summary();
@@ -268,12 +274,12 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
     assert_eq!(mapped_it_id, it001_id);
 
     let (leg_status, leg_pw): (String, Option<String>) = sqlx::query_as(
-        "SELECT status, password_hash FROM users WHERE employee_code = 'legacy_ops'",
+        "SELECT status, password_hash FROM users WHERE LOWER(employee_code) = 'legacy_ops'",
     )
     .fetch_one(&dst_pg)
     .await?;
     assert_eq!(leg_status, "pending_activation");
-    assert!(leg_pw.is_none(), "legacy password must never be migrated");
+    assert!(leg_pw.is_none(), "invalid legacy password hash must never be migrated");
 
     let wp_url: String = sqlx::query_scalar("SELECT image_url FROM wallpaper_configs WHERE id = 1")
         .fetch_one(&dst_pg)
@@ -317,6 +323,9 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
         remote_pg_url: None,
         dry_run: false,
         apply_migrations: true,
+        envelope_master_key_hex: None,
+        envelope_key_version: 1,
+        legacy_hospital_salt: None,
     })
     .await?;
     assert!(r2.all_checksums_match);

@@ -21,9 +21,9 @@ use shared_protocol::auth::{
     AuditCategory, AuditOutcome, AuditSeverity, Permission, can_control_device,
 };
 use shared_protocol::workspace_identity::{
-    MachineRegisterRequest, RemoteSessionIssuedResponse, RemoteSessionRequest, RemoteSessionTarget,
-    SignedDeviceBinding, UnbindDeviceRequest, device_binding_signing_bytes,
-    machine_register_signing_bytes,
+    DeviceCredentialRequest, DeviceCredentialResponse, MachineRegisterRequest,
+    RemoteSessionIssuedResponse, RemoteSessionRequest, RemoteSessionTarget, SignedDeviceBinding,
+    UnbindDeviceRequest, device_binding_signing_bytes, machine_register_signing_bytes,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -165,12 +165,115 @@ async fn load_device(
                 is_vip: r.get("is_vip"),
                 disabled: r.get("disabled"),
                 machine_public_key_b64: r.get("machine_public_key_b64"),
+                managed_password_envelope: None,
                 last_seen_at: r.get("last_seen_at"),
                 created_at: r.get("created_at"),
                 updated_at: r.get("updated_at"),
             }))
         }
     }
+}
+
+async fn load_device_by_ip(
+    store: &DataStore,
+    ip_address: &str,
+) -> Result<Option<ManagedDeviceRecord>, AppError> {
+    let clean_ip = ip_address.trim();
+    if clean_ip.is_empty() {
+        return Ok(None);
+    }
+    match store {
+        DataStore::Memory(mem) => Ok(mem.find_managed_device_by_ip(clean_ip).await),
+        DataStore::Postgres(pool) => {
+            let row = sqlx::query(
+                "SELECT device_code, machine_guid, hostname, os, cpu, memory, username, agent_version, protocol_version, ip_address, note, hardware_info, network_info, is_online, is_vip, disabled, machine_public_key_b64, COALESCE(last_seen_at, updated_at) AS last_seen_at, created_at, updated_at FROM devices WHERE ip_address = $1 ORDER BY is_online DESC, last_seen_at DESC NULLS LAST LIMIT 1",
+            )
+            .bind(clean_ip)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(row.map(|r| ManagedDeviceRecord {
+                device_code: r.get("device_code"),
+                machine_guid: r.get("machine_guid"),
+                hostname: r.get("hostname"),
+                os: r.get("os"),
+                cpu: r.get("cpu"),
+                memory: r.get("memory"),
+                username: r.get("username"),
+                agent_version: r.get("agent_version"),
+                protocol_version: r.get("protocol_version"),
+                ip_address: r.get("ip_address"),
+                note: r.get("note"),
+                hardware_info: r.get("hardware_info"),
+                network_info: r.get("network_info"),
+                is_online: r.get("is_online"),
+                is_vip: r.get("is_vip"),
+                disabled: r.get("disabled"),
+                machine_public_key_b64: r.get("machine_public_key_b64"),
+                managed_password_envelope: None,
+                last_seen_at: r.get("last_seen_at"),
+                created_at: r.get("created_at"),
+                updated_at: r.get("updated_at"),
+            }))
+        }
+    }
+}
+
+async fn decrypt_device_password(
+    state: &AppState,
+    device_code: &str,
+) -> Result<Option<String>, AppError> {
+    let envelope = match &state.store {
+        DataStore::Memory(mem) => mem
+            .get_managed_device(device_code)
+            .await
+            .and_then(|d| d.managed_password_envelope),
+        DataStore::Postgres(pool) => {
+            let row = sqlx::query(
+                "SELECT managed_password_ciphertext, managed_password_nonce, managed_password_key_version FROM devices WHERE device_code = $1",
+            )
+            .bind(device_code)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            row.and_then(|r| {
+                let ciphertext: Option<Vec<u8>> = r.get("managed_password_ciphertext");
+                let nonce: Option<Vec<u8>> = r.get("managed_password_nonce");
+                let key_version: Option<i16> = r.get("managed_password_key_version");
+                match (ciphertext, nonce, key_version) {
+                    (Some(ct), Some(n), Some(kv)) if !ct.is_empty() && n.len() == 12 && kv > 0 => {
+                        Some(shared_protocol::crypto::EnvelopePayload {
+                            key_version: kv as u16,
+                            nonce: n,
+                            ciphertext: ct,
+                        })
+                    }
+                    _ => None,
+                }
+            })
+        }
+    };
+    let Some(env) = envelope else {
+        return Ok(None);
+    };
+    let plain = state.security.envelope.decrypt(&env)?;
+    Ok(String::from_utf8(plain).ok().filter(|s| !s.is_empty()))
+}
+
+fn clean_register_ip(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() || s.len() > 64 {
+        return None;
+    }
+    s.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+fn clean_register_password(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.len() < 8 || s.len() > 64 {
+        return None;
+    }
+    Some(s.to_string())
 }
 
 async fn is_user_in_vip_allowlist(
@@ -261,6 +364,12 @@ pub async fn register_agent(
         ));
     }
 
+    let clean_ip = clean_register_ip(req.ip_address.as_deref());
+    let encrypted_pw = match clean_register_password(req.managed_password.as_deref()) {
+        Some(pw) => Some(state.security.envelope.encrypt(pw.as_bytes())?),
+        None => None,
+    };
+
     let device = match &state.store {
         DataStore::Memory(mem) => {
             match mem
@@ -274,7 +383,18 @@ pub async fn register_agent(
                 )
                 .await
             {
-                Ok(rec) => rec,
+                Ok(mut rec) => {
+                    mem.set_managed_device_credential(
+                        &device_code,
+                        clean_ip.as_deref(),
+                        encrypted_pw,
+                    )
+                    .await;
+                    if let Some(ref ip) = clean_ip {
+                        rec.ip_address = ip.clone();
+                    }
+                    rec
+                }
                 Err(AppError::Forbidden(msg)) => {
                     let _ = record_security_event(
                         &state.store,
@@ -321,18 +441,34 @@ pub async fn register_agent(
                 ));
             }
             let now_dt = Utc::now();
+            let (pw_ct, pw_nonce, pw_kv, pw_ts) = match encrypted_pw {
+                Some(ref env) => (
+                    Some(env.ciphertext.clone()),
+                    Some(env.nonce.clone()),
+                    Some(env.key_version as i16),
+                    Some(now_dt),
+                ),
+                None => (None, None, None, None),
+            };
             let row = sqlx::query(
                 r#"INSERT INTO devices (
                     device_code, machine_guid, hostname, os, agent_version, protocol_version,
-                    is_online, machine_public_key_b64, last_seen_at, updated_at
-                ) VALUES ($1, $2, $3, $4, $5, 'v2-workspace', TRUE, $6, $7, $7)
+                    ip_address, is_online, machine_public_key_b64,
+                    managed_password_ciphertext, managed_password_nonce, managed_password_key_version, managed_password_updated_at,
+                    last_seen_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, 'v2-workspace', COALESCE($6, ''), TRUE, $7, $8, $9, $10, $11, $12, $12)
                 ON CONFLICT (device_code) DO UPDATE SET
                     machine_guid = EXCLUDED.machine_guid,
                     hostname = EXCLUDED.hostname,
                     os = EXCLUDED.os,
                     agent_version = EXCLUDED.agent_version,
+                    ip_address = COALESCE(NULLIF($6, ''), devices.ip_address),
                     is_online = TRUE,
                     machine_public_key_b64 = COALESCE(devices.machine_public_key_b64, EXCLUDED.machine_public_key_b64),
+                    managed_password_ciphertext = COALESCE($8, devices.managed_password_ciphertext),
+                    managed_password_nonce = COALESCE($9, devices.managed_password_nonce),
+                    managed_password_key_version = COALESCE($10, devices.managed_password_key_version),
+                    managed_password_updated_at = COALESCE($11, devices.managed_password_updated_at),
                     last_seen_at = EXCLUDED.last_seen_at,
                     updated_at = EXCLUDED.updated_at
                 RETURNING is_vip"#,
@@ -342,7 +478,12 @@ pub async fn register_agent(
             .bind(req.hostname.trim())
             .bind(req.os_version.trim())
             .bind(req.agent_version.trim())
+            .bind(clean_ip.as_deref())
             .bind(req.machine_public_key_b64.trim())
+            .bind(pw_ct)
+            .bind(pw_nonce)
+            .bind(pw_kv)
+            .bind(pw_ts)
             .bind(now_dt)
             .fetch_one(pool)
             .await
@@ -357,7 +498,7 @@ pub async fn register_agent(
                 username: String::new(),
                 agent_version: req.agent_version.trim().to_string(),
                 protocol_version: "v2-workspace".to_string(),
-                ip_address: String::new(),
+                ip_address: clean_ip.unwrap_or_default(),
                 note: String::new(),
                 hardware_info: serde_json::json!({}),
                 network_info: serde_json::json!({}),
@@ -365,6 +506,7 @@ pub async fn register_agent(
                 is_vip: row.get("is_vip"),
                 disabled: false,
                 machine_public_key_b64: Some(req.machine_public_key_b64.trim().to_string()),
+                managed_password_envelope: encrypted_pw,
                 last_seen_at: now_dt,
                 created_at: now_dt,
                 updated_at: now_dt,
@@ -753,6 +895,8 @@ pub async fn issue_remote_session_token(
         }
     }
 
+    let device_password = decrypt_device_password(&state, &target_device_code).await?;
+
     let _ = record_audit_event_ex(
         &state.store,
         Some(claims.sub),
@@ -769,6 +913,7 @@ pub async fn issue_remote_session_token(
             "is_vip_target": device.is_vip,
             "mode": mode,
             "support_ticket_id": req.support_ticket_id,
+            "has_managed_password": device_password.is_some(),
         }),
     )
     .await;
@@ -781,6 +926,90 @@ pub async fn issue_remote_session_token(
         relay_ws_url: state.config.relay_ws_url.clone(),
         expires_in_seconds: RELAY_SESSION_TOKEN_TTL_SECS,
         is_vip_target: device.is_vip,
+        device_password,
+    }))
+}
+
+/// Returns the decrypted managed password for a target device to an authorized admin/technician.
+/// Strictly enforces RBAC (`devices:control`) and VIP allowlist, and NEVER logs plaintext passwords.
+pub async fn fetch_device_credential(
+    State(state): State<AppState>,
+    RequireAuth(claims): RequireAuth,
+    Json(req): Json<DeviceCredentialRequest>,
+) -> Result<Json<DeviceCredentialResponse>, AppError> {
+    let access = resolve_user_access(&state, claims.sub).await?;
+    let effective_perms = access.permissions_vec();
+
+    let device = if let Some(ref raw_code) = req.device_code
+        && !raw_code.trim().is_empty()
+    {
+        let code = validate_device_code(raw_code)?;
+        load_device(&state.store, &code).await?
+    } else if let Some(ref raw_ip) = req.ip_address
+        && !raw_ip.trim().is_empty()
+    {
+        let ip = clean_register_ip(Some(raw_ip))
+            .ok_or_else(|| AppError::BadRequest("invalid ip_address".to_string()))?;
+        load_device_by_ip(&state.store, &ip).await?
+    } else {
+        return Err(AppError::BadRequest(
+            "device_code or ip_address is required".to_string(),
+        ));
+    };
+
+    let device = device.ok_or_else(|| AppError::NotFound("target device not found".to_string()))?;
+    if device.disabled {
+        return Err(AppError::Forbidden("target device is disabled".to_string()));
+    }
+
+    let in_vip_allowlist =
+        is_user_in_vip_allowlist(&state.store, &device.device_code, claims.sub).await?;
+    if !can_control_device(&effective_perms, device.is_vip, in_vip_allowlist) {
+        let _ = record_security_event(
+            &state.store,
+            Some(claims.sub),
+            Some(claims.dev),
+            "security.remote_credential_denied",
+            AuditSeverity::Warning,
+            AuditOutcome::Denied,
+            "device",
+            None,
+            serde_json::json!({
+                "device_code": device.device_code,
+                "is_vip": device.is_vip,
+            }),
+        )
+        .await;
+        return Err(AppError::Forbidden(
+            "not authorized to retrieve device credential".to_string(),
+        ));
+    }
+
+    let password = decrypt_device_password(&state, &device.device_code).await?;
+    let _ = record_audit_event_ex(
+        &state.store,
+        Some(claims.sub),
+        Some(claims.dev),
+        "remote.credential_fetched",
+        AuditCategory::Remote,
+        AuditSeverity::Info,
+        AuditOutcome::Success,
+        "device",
+        None,
+        serde_json::json!({
+            "device_code": device.device_code,
+            "is_vip": device.is_vip,
+            "has_password": password.is_some(),
+        }),
+    )
+    .await;
+
+    Ok(Json(DeviceCredentialResponse {
+        device_code: device.device_code,
+        hostname: device.hostname,
+        ip_address: device.ip_address,
+        password,
+        is_vip: device.is_vip,
     }))
 }
 

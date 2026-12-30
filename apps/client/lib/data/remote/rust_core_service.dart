@@ -21,6 +21,9 @@ class RemoteStatusSnapshot {
     required this.fps,
     this.rttMs,
     this.lastError,
+    this.supportedCodecs = const [],
+    this.hwCodecs = const [],
+    this.peerCodecs = const [],
     this.activeCodec,
     this.codecHw = false,
   });
@@ -37,6 +40,9 @@ class RemoteStatusSnapshot {
   final double fps;
   final int? rttMs;
   final String? lastError;
+  final List<String> supportedCodecs;
+  final List<String> hwCodecs;
+  final List<String> peerCodecs;
   final String? activeCodec;
   final bool codecHw;
 }
@@ -129,6 +135,7 @@ abstract interface class RustCoreService {
   void remoteConnect({
     required String target,
     String? sessionToken,
+    String? password,
     String? sessionId,
     String? viewerName,
     String? signalWsUrl,
@@ -312,6 +319,7 @@ base class DartFallbackRustCoreService implements RustCoreService {
   void remoteConnect({
     required String target,
     String? sessionToken,
+    String? password,
     String? sessionId,
     String? viewerName,
     String? signalWsUrl,

@@ -64,6 +64,7 @@ pub fn remote_init(config: RemoteClientConfigDto) {
 pub fn remote_connect(
     target: String,
     session_token: Option<String>,
+    password: Option<String>,
     session_id: Option<String>,
     viewer_name: Option<String>,
     signal_ws_url: Option<String>,
@@ -74,6 +75,7 @@ pub fn remote_connect(
     remote::connect(
         target,
         session_token,
+        password,
         session_id,
         viewer_name,
         signal_ws_url,

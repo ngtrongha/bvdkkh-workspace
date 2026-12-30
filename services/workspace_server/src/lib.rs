@@ -221,8 +221,16 @@ pub fn build_router(state: AppState) -> Router {
             post(workspace_remote::issue_remote_session_token),
         )
         .route(
+            "/api/v1/remote/device-credential",
+            post(workspace_remote::fetch_device_credential),
+        )
+        .route(
             "/api/remote/session-token",
             post(workspace_remote::issue_remote_session_token),
+        )
+        .route(
+            "/api/remote/device-credential",
+            post(workspace_remote::fetch_device_credential),
         )
         .route(
             "/api/v1/admin/devices/{device_code}/vip",

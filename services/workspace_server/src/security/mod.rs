@@ -37,12 +37,25 @@ pub fn hash_password(password: &str) -> Result<String, AppError> {
         .map_err(|e| AppError::Internal(format!("argon2 hash failed: {e}")))
 }
 
+pub fn is_legacy_bcrypt_hash(password_hash: &str) -> bool {
+    let trimmed = password_hash.trim();
+    trimmed.starts_with("$2a$") || trimmed.starts_with("$2b$") || trimmed.starts_with("$2y$")
+}
+
 pub fn verify_password(password: &str, password_hash: &str) -> Result<bool, AppError> {
-    let parsed = PasswordHash::new(password_hash)
-        .map_err(|e| AppError::Internal(format!("invalid stored password hash: {e}")))?;
-    Ok(Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok())
+    let trimmed = password_hash.trim();
+    if trimmed.starts_with("$argon2") {
+        let parsed = PasswordHash::new(trimmed)
+            .map_err(|e| AppError::Internal(format!("invalid stored password hash: {e}")))?;
+        return Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok());
+    }
+    if is_legacy_bcrypt_hash(trimmed) {
+        return Ok(bcrypt::verify(password, trimmed).unwrap_or(false));
+    }
+    // Fail-closed: reject unknown or plaintext hash formats.
+    Ok(false)
 }
 
 pub async fn hash_password_async(password: String) -> Result<String, AppError> {

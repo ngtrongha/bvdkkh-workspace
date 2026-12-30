@@ -224,6 +224,8 @@ async fn register_machine(app: &axum::Router, seed: u8, device_code: &str) -> St
         machine_public_key_b64: pk_b64,
         timestamp_unix: ts,
         signature_b64: sig_b64,
+        ip_address: None,
+        managed_password: None,
     };
     let (st, body) = json_call(
         app,

@@ -97,6 +97,7 @@ pub fn derive_ws_endpoints_from_api(api_base: &str) -> (String, String) {
 
 /// Registers host with `workspace_server` `POST /api/v1/agent/register` using its
 /// Ed25519 Machine Principal keypair to obtain a 24h `device_token`.
+#[allow(clippy::too_many_arguments)]
 pub async fn register_agent_http(
     client: &reqwest::Client,
     api_base: &str,
@@ -105,6 +106,8 @@ pub async fn register_agent_http(
     hostname: &str,
     version: &str,
     machine_key: &ed25519_dalek::SigningKey,
+    ip_address: Option<&str>,
+    managed_password: Option<&str>,
 ) -> Result<AgentRegisterData, String> {
     let url = format!("{}/api/v1/agent/register", api_base.trim_end_matches('/'));
     let payload = crate::machine_key::build_signed_register_request(
@@ -114,6 +117,8 @@ pub async fn register_agent_http(
         hostname,
         std::env::consts::OS,
         version,
+        ip_address,
+        managed_password,
     );
 
     let resp = client
@@ -147,7 +152,7 @@ pub fn authorize_viewer_password(
 ) -> bool {
     matches!(
         verify_session_password(device_code, provided_password, policy),
-        PasswordVerifyResult::ValidCustom
+        PasswordVerifyResult::ValidCustom | PasswordVerifyResult::ValidManaged
     )
 }
 
@@ -414,7 +419,9 @@ async fn verify_auth_and_establish_e2ee(
                         &live_policy,
                         live_settings.password_mode,
                     ),
-                    PasswordVerifyResult::ValidCustom | PasswordVerifyResult::ValidOneTime
+                    PasswordVerifyResult::ValidCustom
+                    | PasswordVerifyResult::ValidManaged
+                    | PasswordVerifyResult::ValidOneTime
                 );
                 if ok {
                     is_priority = true;

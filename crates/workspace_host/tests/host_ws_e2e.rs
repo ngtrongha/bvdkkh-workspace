@@ -96,6 +96,7 @@ async fn host_ws_full_duplex_e2e_synthetic() {
         password_policy: PasswordPolicy {
             vip_locked: false,
             custom_password_sha256: Some(hash_password_sha256(pw)),
+            managed_password_hash: None,
         },
         expected_password: Some(pw.to_string()),
         use_synthetic: true,
@@ -239,6 +240,7 @@ async fn host_vip_lock_rejects_unauthorized_auto_auth() {
         password_policy: PasswordPolicy {
             vip_locked: true,
             custom_password_sha256: Some(hash_password_sha256("VipSecret")),
+            managed_password_hash: None,
         },
         expected_password: Some("VipSecret".to_string()),
         use_synthetic: true,
@@ -344,6 +346,7 @@ async fn host_vip_accepts_server_authorized_ed25519_auto_auth_without_popup() {
         PasswordPolicy {
             vip_locked: true,
             custom_password_sha256: None,
+            managed_password_hash: None,
         },
         Default::default(),
     ));
@@ -359,6 +362,7 @@ async fn host_vip_accepts_server_authorized_ed25519_auto_auth_without_popup() {
             password_policy: PasswordPolicy {
                 vip_locked: true,
                 custom_password_sha256: None,
+                managed_password_hash: None,
             },
             expected_password: None,
             use_synthetic: true,

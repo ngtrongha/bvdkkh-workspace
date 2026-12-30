@@ -102,6 +102,69 @@ final class RemoteTransferItem {
   );
 }
 
+final class RemoteDisplayMode {
+  const RemoteDisplayMode({required this.width, required this.height});
+
+  final int width;
+  final int height;
+
+  String get label => '${width}x$height';
+
+  factory RemoteDisplayMode.fromJson(Map<String, dynamic> json) =>
+      RemoteDisplayMode(
+        width: (json['width'] as num?)?.toInt() ?? 0,
+        height: (json['height'] as num?)?.toInt() ?? 0,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RemoteDisplayMode &&
+          width == other.width &&
+          height == other.height;
+
+  @override
+  int get hashCode => Object.hash(width, height);
+}
+
+final class RemoteDisplayInfo {
+  const RemoteDisplayInfo({
+    required this.index,
+    required this.width,
+    required this.height,
+    required this.name,
+    this.resolutions = const [],
+  });
+
+  final int index;
+  final int width;
+  final int height;
+  final String name;
+  final List<RemoteDisplayMode> resolutions;
+
+  factory RemoteDisplayInfo.fromJson(Map<String, dynamic> json) {
+    final rawRes = json['resolutions'];
+    final modes = rawRes is List
+        ? rawRes
+              .whereType<Map>()
+              .map(
+                (m) => RemoteDisplayMode.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .where((m) => m.width > 0 && m.height > 0)
+              .toList()
+        : const <RemoteDisplayMode>[];
+    return RemoteDisplayInfo(
+      index: (json['index'] as num?)?.toInt() ?? 0,
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      name: json['name'] as String? ?? '',
+      resolutions: modes,
+    );
+  }
+}
+
 final class RemoteSessionTabState {
   const RemoteSessionTabState({
     required this.targetDeviceCode,
@@ -116,7 +179,19 @@ final class RemoteSessionTabState {
     this.fps = 0,
     this.rttMs,
     this.lastError,
+    this.qualityPreset = 'balanced',
+    this.customQuality = 75,
+    this.targetFps = 30,
+    this.adaptiveBitrate = true,
+    this.maxWidth = 0,
+    this.preferredCodec = 'auto',
+    this.supportedCodecs = const [],
+    this.hwCodecs = const [],
+    this.peerCodecs = const [],
     this.activeCodec,
+    this.codecHw = false,
+    this.currentDisplay = 0,
+    this.displays = const [],
     this.rgba,
   });
 
@@ -132,8 +207,31 @@ final class RemoteSessionTabState {
   final double fps;
   final int? rttMs;
   final String? lastError;
+  final String qualityPreset;
+  final int customQuality;
+  final int targetFps;
+  final bool adaptiveBitrate;
+  final int maxWidth;
+  final String preferredCodec;
+  final List<String> supportedCodecs;
+  final List<String> hwCodecs;
+  final List<String> peerCodecs;
   final String? activeCodec;
+  final bool codecHw;
+  final int currentDisplay;
+  final List<RemoteDisplayInfo> displays;
   final Uint8List? rgba;
+
+  RemoteDisplayInfo? get activeDisplayInfo {
+    if (displays.isEmpty) return null;
+    for (final d in displays) {
+      if (d.index == currentDisplay) return d;
+    }
+    return displays.first;
+  }
+
+  List<RemoteDisplayMode> get activeDisplayResolutions =>
+      activeDisplayInfo?.resolutions ?? const [];
 
   RemoteSessionTabState copyWith({
     String? displayName,
@@ -148,7 +246,19 @@ final class RemoteSessionTabState {
     int? rttMs,
     String? lastError,
     bool clearError = false,
+    String? qualityPreset,
+    int? customQuality,
+    int? targetFps,
+    bool? adaptiveBitrate,
+    int? maxWidth,
+    String? preferredCodec,
+    List<String>? supportedCodecs,
+    List<String>? hwCodecs,
+    List<String>? peerCodecs,
     String? activeCodec,
+    bool? codecHw,
+    int? currentDisplay,
+    List<RemoteDisplayInfo>? displays,
     Uint8List? rgba,
   }) => RemoteSessionTabState(
     targetDeviceCode: targetDeviceCode,
@@ -163,7 +273,19 @@ final class RemoteSessionTabState {
     fps: fps ?? this.fps,
     rttMs: rttMs ?? this.rttMs,
     lastError: clearError ? null : (lastError ?? this.lastError),
+    qualityPreset: qualityPreset ?? this.qualityPreset,
+    customQuality: customQuality ?? this.customQuality,
+    targetFps: targetFps ?? this.targetFps,
+    adaptiveBitrate: adaptiveBitrate ?? this.adaptiveBitrate,
+    maxWidth: maxWidth ?? this.maxWidth,
+    preferredCodec: preferredCodec ?? this.preferredCodec,
+    supportedCodecs: supportedCodecs ?? this.supportedCodecs,
+    hwCodecs: hwCodecs ?? this.hwCodecs,
+    peerCodecs: peerCodecs ?? this.peerCodecs,
     activeCodec: activeCodec ?? this.activeCodec,
+    codecHw: codecHw ?? this.codecHw,
+    currentDisplay: currentDisplay ?? this.currentDisplay,
+    displays: displays ?? this.displays,
     rgba: rgba ?? this.rgba,
   );
 }

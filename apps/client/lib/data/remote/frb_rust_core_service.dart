@@ -132,6 +132,7 @@ final class FrbRustCoreService implements RustCoreService {
   void remoteConnect({
     required String target,
     String? sessionToken,
+    String? password,
     String? sessionId,
     String? viewerName,
     String? signalWsUrl,
@@ -141,6 +142,7 @@ final class FrbRustCoreService implements RustCoreService {
   }) => frb_remote.remoteConnect(
     target: target,
     sessionToken: sessionToken,
+    password: password,
     sessionId: sessionId,
     viewerName: viewerName,
     signalWsUrl: signalWsUrl,
@@ -172,6 +174,9 @@ final class FrbRustCoreService implements RustCoreService {
       fps: s.fps,
       rttMs: s.rttMs,
       lastError: s.lastError,
+      supportedCodecs: s.supportedCodecs,
+      hwCodecs: s.hwCodecs,
+      peerCodecs: s.peerCodecs,
       activeCodec: s.activeCodec,
       codecHw: s.codecHw,
     );

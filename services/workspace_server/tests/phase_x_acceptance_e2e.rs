@@ -321,6 +321,8 @@ async fn phase_x_full_acceptance_flow() {
                 machine_public_key_b64: pk_b64,
                 timestamp_unix: now,
                 signature_b64: reg_sig,
+                ip_address: None,
+                managed_password: None,
             })
             .unwrap(),
         ),

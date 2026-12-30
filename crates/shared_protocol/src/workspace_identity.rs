@@ -15,6 +15,10 @@ pub struct MachineRegisterRequest {
     pub machine_public_key_b64: String,
     pub timestamp_unix: i64,
     pub signature_b64: String,
+    #[serde(default)]
+    pub ip_address: Option<String>,
+    #[serde(default)]
+    pub managed_password: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +70,26 @@ pub struct RemoteSessionIssuedResponse {
     pub relay_ws_url: String,
     pub expires_in_seconds: i64,
     pub is_vip_target: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCredentialRequest {
+    #[serde(default)]
+    pub device_code: Option<String>,
+    #[serde(default)]
+    pub ip_address: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCredentialResponse {
+    pub device_code: String,
+    pub hostname: String,
+    pub ip_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    pub is_vip: bool,
 }
 
 /// Returns deterministic, length-delimited canonical bytes signed by the Machine Principal

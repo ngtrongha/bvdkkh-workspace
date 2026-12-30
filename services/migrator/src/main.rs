@@ -30,6 +30,15 @@ struct Cli {
 
     #[arg(long)]
     report_json: Option<PathBuf>,
+
+    #[arg(long, env = "ENVELOPE_MASTER_KEY_HEX")]
+    envelope_master_key_hex: Option<String>,
+
+    #[arg(long, env = "ENVELOPE_KEY_VERSION", default_value_t = 1)]
+    envelope_key_version: u16,
+
+    #[arg(long, env = "LEGACY_HOSPITAL_PASSWORD_SALT")]
+    legacy_hospital_salt: Option<String>,
 }
 
 #[tokio::main]
@@ -57,6 +66,9 @@ async fn main() -> Result<()> {
         remote_pg_url: cli.remote_pg_url,
         dry_run: cli.dry_run,
         apply_migrations: !cli.skip_migrations,
+        envelope_master_key_hex: cli.envelope_master_key_hex,
+        envelope_key_version: cli.envelope_key_version,
+        legacy_hospital_salt: cli.legacy_hospital_salt,
     })
     .await?;
 

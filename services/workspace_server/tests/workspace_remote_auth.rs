@@ -177,6 +177,8 @@ fn signed_register_req(
         machine_public_key_b64: pk_b64,
         timestamp_unix: ts,
         signature_b64: sig_b64,
+        ip_address: None,
+        managed_password: None,
     }
 }
 
@@ -629,4 +631,159 @@ async fn signed_device_binding_rbac_vip_and_live_ed25519_relay_e2e() {
     )
     .await;
     assert_eq!(s_gone, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn managed_device_password_encrypted_storage_and_rbac_fetch() {
+    let (app, _) = setup_app().await;
+    let admin = login_admin(&app).await;
+    let (s_dept, dept_json) = json_call(
+        &app,
+        "GET",
+        "/api/v1/org/departments",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(s_dept, StatusCode::OK, "departments failed: {dept_json}");
+    let depts: Vec<DepartmentDto> = serde_json::from_value(dept_json).unwrap();
+    let dept_id = depts[0].id;
+    let doctor = provision_and_activate(
+        &app,
+        &admin.access_token,
+        dept_id,
+        "BSCRED1",
+        "BS Test Cred",
+        UserRole::Doctor,
+        POS_DOCTOR,
+    )
+    .await;
+    let tech = provision_and_activate(
+        &app,
+        &admin.access_token,
+        dept_id,
+        "KTVCRED1",
+        "KTV Test Cred",
+        UserRole::Staff,
+        POS_IT_TECH,
+    )
+    .await;
+
+    let key = SigningKey::from_bytes(&[88u8; 32]);
+    let mut reg = signed_register_req(&key, "300000001", "GUID-CRED-1", Utc::now().timestamp());
+    reg.ip_address = Some("10.0.1.199".to_string());
+    let expected_pw = "Abc9Def2Ghi7";
+    reg.managed_password = Some(expected_pw.to_string());
+
+    let (s_reg, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/agent/register",
+        None,
+        Some(serde_json::to_value(reg).unwrap()),
+    )
+    .await;
+    assert_eq!(s_reg, StatusCode::OK);
+
+    // Doctor lacks devices:control -> 403
+    let (s_doc, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/remote/device-credential",
+        Some(&doctor.access_token),
+        Some(serde_json::json!({ "device_code": "300000001" })),
+    )
+    .await;
+    assert_eq!(s_doc, StatusCode::FORBIDDEN);
+
+    // Admin fetches by device_code
+    let (s_adm_code, adm_code_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/remote/device-credential",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "device_code": "300000001" })),
+    )
+    .await;
+    assert_eq!(s_adm_code, StatusCode::OK);
+    assert_eq!(adm_code_json["password"], expected_pw);
+
+    // IT Tech fetches by ip_address
+    let (s_tech_ip, tech_ip_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/remote/device-credential",
+        Some(&tech.access_token),
+        Some(serde_json::json!({ "ip_address": "10.0.1.199" })),
+    )
+    .await;
+    assert_eq!(s_tech_ip, StatusCode::OK);
+    assert_eq!(tech_ip_json["device_code"], "300000001");
+    assert_eq!(tech_ip_json["password"], expected_pw);
+
+    // Session token issuance also includes device_password
+    let (s_tok, tok_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/remote/session-token",
+        Some(&admin.access_token),
+        Some(
+            serde_json::to_value(RemoteSessionRequest {
+                target: RemoteSessionTarget::DeviceCode {
+                    device_code: "300000001".to_string(),
+                },
+                mode: "desktop".to_string(),
+                support_ticket_id: None,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_tok, StatusCode::OK);
+    assert_eq!(tok_json["device_password"], expected_pw);
+
+    // Audit log must NEVER contain plaintext password
+    let (s_audit, audit_json) = json_call(
+        &app,
+        "GET",
+        "/api/v1/admin/audit-logs",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(s_audit, StatusCode::OK);
+    assert!(
+        !audit_json.to_string().contains(expected_pw),
+        "audit log leaked plaintext device password!"
+    );
+
+    // Mark VIP -> non-allowlisted tech gets 403
+    let (s_vip, _) = json_call(
+        &app,
+        "PUT",
+        "/api/v1/admin/devices/300000001/vip",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "is_vip": true })),
+    )
+    .await;
+    assert_eq!(s_vip, StatusCode::OK);
+
+    let (s_vip_denied, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/remote/device-credential",
+        Some(&tech.access_token),
+        Some(serde_json::json!({ "device_code": "300000001" })),
+    )
+    .await;
+    assert_eq!(s_vip_denied, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn security_verify_password_accepts_legacy_bcrypt_and_rejects_plaintext() {
+    let hash = bcrypt::hash("LegacyPass#2026", 4).expect("bcrypt hash");
+    assert!(workspace_server::security::is_legacy_bcrypt_hash(&hash));
+    assert!(workspace_server::security::verify_password("LegacyPass#2026", &hash).unwrap());
+    assert!(!workspace_server::security::verify_password("WrongPass", &hash).unwrap());
+    assert!(!workspace_server::security::verify_password("plain", "plain").unwrap());
 }

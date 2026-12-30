@@ -30,7 +30,19 @@ async fn run_host_daemon(
     shutdown_tx: Option<watch::Sender<bool>>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
+    let machine_key = workspace_host::machine_key::load_or_create_machine_key(&args.data_dir)
+        .unwrap_or_else(|err| {
+            tracing::warn!(%err, "Falling back to ephemeral machine key");
+            ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng)
+        });
+    let managed_password = workspace_crypto::derive_machine_password(
+        &identity.device_code,
+        &identity.machine_guid,
+        &machine_key.to_bytes(),
+    );
+
     let mut policy = load_password_policy(&args.data_dir);
+    policy.managed_password_hash = Some(hash_password_sha256(&managed_password));
     if let Some(ref pw) = args.session_password {
         policy.custom_password_sha256 = Some(hash_password_sha256(pw));
     }
@@ -198,12 +210,6 @@ async fn run_host_daemon(
     let mut reg_backoff = Duration::from_secs(1);
     let mut shutdown_during_reg = false;
 
-    let machine_key = workspace_host::machine_key::load_or_create_machine_key(&args.data_dir)
-        .unwrap_or_else(|err| {
-            tracing::warn!(%err, "Falling back to ephemeral machine key");
-            ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng)
-        });
-
     // Retry endpoint resolution + /api/v1/agent/register until we obtain a valid
     // Ed25519 device_token (unless `--once` or `BVDKKH_DEVICE_TOKEN` is pre-supplied).
     loop {
@@ -221,6 +227,7 @@ async fn run_host_daemon(
         signal_endpoint = args.signal_url.clone().unwrap_or(default_sig_ws);
         relay_endpoint = args.relay_url.clone().unwrap_or(default_relay_ws);
         device_jwt = env_device_jwt.clone();
+        let local_ip = workspace_host::machine_key::detect_local_lan_ipv4();
 
         match register_agent_http(
             &http,
@@ -230,6 +237,8 @@ async fn run_host_daemon(
             &identity.hostname,
             env!("CARGO_PKG_VERSION"),
             &machine_key,
+            (!local_ip.is_empty()).then_some(local_ip.as_str()),
+            Some(&managed_password),
         )
         .await
         {
@@ -521,6 +530,7 @@ async fn run_host_daemon(
                     let picked = selector.resolve(None).await;
                     effective_api_base = picked.origin;
                 }
+                let local_ip = workspace_host::machine_key::detect_local_lan_ipv4();
                 if let Ok(data) = register_agent_http(
                     &http,
                     &effective_api_base,
@@ -529,6 +539,8 @@ async fn run_host_daemon(
                     &identity.hostname,
                     env!("CARGO_PKG_VERSION"),
                     &machine_key,
+                    (!local_ip.is_empty()).then_some(local_ip.as_str()),
+                    Some(&managed_password),
                 )
                 .await
                 {

@@ -31,6 +31,7 @@ fn test_identity_vip_lock_and_ghost_dedup() {
     let unlocked = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: Some(hash_password_sha256(custom_pw)),
+        managed_password_hash: None,
     };
     assert_eq!(
         verify_session_password(code, custom_pw, &unlocked),
@@ -44,6 +45,7 @@ fn test_identity_vip_lock_and_ghost_dedup() {
     let locked = PasswordPolicy {
         vip_locked: true,
         custom_password_sha256: Some(hash_password_sha256(custom_pw)),
+        managed_password_hash: None,
     };
     assert_eq!(
         verify_session_password(code, custom_pw, &locked),
@@ -415,6 +417,7 @@ fn test_password_policy_persistence() {
     let policy = PasswordPolicy {
         vip_locked: true,
         custom_password_sha256: Some(hash_password_sha256("Secret@123")),
+        managed_password_hash: None,
     };
     save_password_policy(&tmp, &policy).unwrap();
     let loaded = load_password_policy(&tmp);

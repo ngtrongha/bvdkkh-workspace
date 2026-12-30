@@ -1,7 +1,9 @@
 use crate::error::AppError;
 use crate::modules::access::{load_all_departments, resolve_user_access};
 use crate::modules::audit::{record_audit_event, record_security_event};
-use crate::security::{RequireAuth, hash_password_async, sha256_hex, verify_password_async};
+use crate::security::{
+    RequireAuth, hash_password_async, is_legacy_bcrypt_hash, sha256_hex, verify_password_async,
+};
 use crate::state::AppState;
 use crate::store::DataStore;
 use axum::{Json, extract::State};
@@ -163,7 +165,7 @@ pub async fn login(
                 r#"
                 SELECT id, employee_code, password_hash, full_name, role, status, must_change_password
                 FROM users
-                WHERE employee_code = $1
+                WHERE LOWER(employee_code) = LOWER($1)
                 "#,
             )
             .bind(&employee_code)
@@ -235,7 +237,7 @@ pub async fn login(
                     "Account requires activation first".to_string(),
                 ));
             };
-            if !verify_password_async(req.password.clone(), hash).await? {
+            if !verify_password_async(req.password.clone(), hash.clone()).await? {
                 let _ = record_security_event(
                     &state.store,
                     Some(user_id),
@@ -253,6 +255,17 @@ pub async fn login(
                 )
                 .await;
                 return Err(AppError::Unauthorized("Invalid credentials".to_string()));
+            }
+            if is_legacy_bcrypt_hash(&hash)
+                && let Ok(upgraded) = hash_password_async(req.password.clone()).await
+            {
+                let _ = sqlx::query(
+                    "UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
+                )
+                .bind(upgraded)
+                .bind(user_id)
+                .execute(pool)
+                .await;
             }
             let _full_name: String = row.get("full_name");
             let role = UserRole::from_db_str(&row.get::<String, _>("role"));

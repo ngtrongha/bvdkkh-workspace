@@ -158,6 +158,7 @@ async fn client_core_frb_remote_engine_and_ipc_binding_e2e() {
     client_core::api::remote_connect(
         code.to_string(),
         Some(viewer_tok),
+        None,
         Some("sess-frb-1".to_string()),
         Some("KTV FRB".to_string()),
         Some(signal_ws),

@@ -5,8 +5,9 @@ use crate::remote::file_client::{
     ActiveDownload, BridgeEvent, handle_inbound_file_frame, push_event,
 };
 use crate::remote::{
-    DIRECT_AUTH_TIMEOUT, DIRECT_DIAL_TIMEOUT, OUTBOUND_QUEUE_CAP, PING_INTERVAL, ParsedConnect,
-    RELAY_CONNECT_TIMEOUT, RemoteConfig, now_epoch_ms,
+    DIRECT_AUTH_CLICK_ACCEPT_TIMEOUT, DIRECT_AUTH_PASSWORD_TIMEOUT, DIRECT_DIAL_TIMEOUT,
+    OUTBOUND_QUEUE_CAP, PING_INTERVAL, ParsedConnect, RELAY_CONNECT_TIMEOUT, RemoteConfig,
+    now_epoch_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -228,8 +229,15 @@ pub async fn run_viewer_session(
             workspace_transport::lan_direct::LAN_DIRECT_PORT,
         ) {
         let addr_str = direct_addr.to_string();
-        let direct_password = (!params.session_token.trim().is_empty())
-            .then(|| params.session_token.trim().to_string());
+        let direct_password = params.password.clone().or_else(|| {
+            (!params.session_token.trim().is_empty())
+                .then(|| params.session_token.trim().to_string())
+        });
+        let direct_auth_timeout = if direct_password.is_some() {
+            DIRECT_AUTH_PASSWORD_TIMEOUT
+        } else {
+            DIRECT_AUTH_CLICK_ACCEPT_TIMEOUT
+        };
         let connect_fut = ViewerRelayClient::connect_direct_tcp_with_identity(
             &addr_str,
             direct_password,
@@ -237,7 +245,7 @@ pub async fn run_viewer_session(
             viewer_codecs.clone(),
             viewer_hw_codecs.clone(),
             DIRECT_DIAL_TIMEOUT,
-            DIRECT_AUTH_TIMEOUT,
+            direct_auth_timeout,
             viewer_meta.clone(),
         );
         let connect_res = tokio::select! {
@@ -287,7 +295,7 @@ pub async fn run_viewer_session(
                     target.clone(),
                     session_token,
                     params.mode,
-                    None,
+                    params.password.clone(),
                     true,
                     false,
                     viewer_codecs.clone(),

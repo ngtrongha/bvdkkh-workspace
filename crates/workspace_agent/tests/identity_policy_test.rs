@@ -28,6 +28,7 @@ fn temp_password_uses_unambiguous_alphabet_and_enforces_modes() {
     let policy = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: Some(hash_password_sha256(custom)),
+        managed_password_hash: None,
     };
 
     assert_eq!(
@@ -60,6 +61,7 @@ fn temp_password_uses_unambiguous_alphabet_and_enforces_modes() {
     let vip_policy = PasswordPolicy {
         vip_locked: true,
         custom_password_sha256: Some(hash_password_sha256(custom)),
+        managed_password_hash: None,
     };
     assert_eq!(
         verify_session_password_with_temp(code, &pw, Some(&pw), &vip_policy, PasswordMode::Both),
@@ -87,6 +89,7 @@ fn host_settings_roundtrip_and_portable_identity_peeks_system_dir() {
         &PasswordPolicy {
             vip_locked: false,
             custom_password_sha256: None,
+            managed_password_hash: None,
         },
     )
     .expect("save policy");

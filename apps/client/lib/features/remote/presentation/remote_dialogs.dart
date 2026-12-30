@@ -4,7 +4,9 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../domain/remote_models.dart';
 import '../providers/remote_client_prefs_provider.dart';
+import 'remote_stitch_colors.dart';
 
 class SetFixedPasswordDialog extends HookWidget {
   const SetFixedPasswordDialog({super.key, this.hasExisting = false});
@@ -324,121 +326,502 @@ class WakeOnLanDialog extends HookWidget {
   }
 }
 
-class RemoteQualityDialog extends ConsumerWidget {
-  const RemoteQualityDialog({super.key, required this.onApply});
+class RemoteQualitySelection {
+  const RemoteQualitySelection({
+    required this.quality,
+    required this.customQuality,
+    required this.fps,
+    required this.adaptiveBitrate,
+    required this.maxWidth,
+    required this.codec,
+    this.resolution,
+  });
 
-  final void Function(RemoteClientPrefs prefs) onApply;
+  final String quality;
+  final int customQuality;
+  final int fps;
+  final bool adaptiveBitrate;
+  final int maxWidth;
+  final String codec;
+  final RemoteDisplayMode? resolution;
+}
+
+class RemoteQualityDialog extends ConsumerStatefulWidget {
+  const RemoteQualityDialog({
+    super.key,
+    required this.initialQuality,
+    required this.initialCustomQuality,
+    required this.initialFps,
+    required this.initialAdaptiveBitrate,
+    required this.initialMaxWidth,
+    required this.initialCodec,
+    this.supportedCodecs = const [],
+    this.peerCodecs = const [],
+    this.activeCodec,
+    this.codecHw = false,
+    this.currentWidth = 0,
+    this.currentHeight = 0,
+    this.availableResolutions = const [],
+    this.canChangeResolution = true,
+    required this.onApplyQuality,
+    this.onChangeResolution,
+  });
+
+  final String initialQuality;
+  final int initialCustomQuality;
+  final int initialFps;
+  final bool initialAdaptiveBitrate;
+  final int initialMaxWidth;
+  final String initialCodec;
+  final List<String> supportedCodecs;
+  final List<String> peerCodecs;
+  final String? activeCodec;
+  final bool codecHw;
+  final int currentWidth;
+  final int currentHeight;
+  final List<RemoteDisplayMode> availableResolutions;
+  final bool canChangeResolution;
+  final void Function(RemoteQualitySelection selection) onApplyQuality;
+  final void Function(RemoteDisplayMode mode)? onChangeResolution;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final prefs = ref.watch(remoteClientPrefsProvider);
-    final ctrl = ref.read(remoteClientPrefsProvider.notifier);
+  ConsumerState<RemoteQualityDialog> createState() =>
+      _RemoteQualityDialogState();
+}
 
-    return AlertDialog(
-      title: const Text('Chất lượng & Hiển thị phiên'),
-      content: SizedBox(
-        width: 400,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: prefs.qualityPreset,
-                decoration: const InputDecoration(labelText: 'Mức chất lượng'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'high',
-                    child: Text('Chất lượng cao (Sắc nét)'),
+class _RemoteQualityDialogState extends ConsumerState<RemoteQualityDialog> {
+  static const List<(String id, String label)> _presets = [
+    ('best', 'Sắc nét'),
+    ('balanced', 'Cân bằng'),
+    ('low', 'Tốc độ cao'),
+    ('saver', 'Tiết kiệm mạng ngoài'),
+    ('custom', 'Tùy chỉnh'),
+  ];
+
+  static const List<(String id, String label)> _codecs = [
+    ('auto', 'Tự động'),
+    ('h264', 'H.264'),
+    ('h265', 'H.265'),
+    ('vp9', 'VP9'),
+    ('av1', 'AV1'),
+  ];
+
+  static const List<(int width, String label)> _maxWidthOptions = [
+    (0, 'Gốc'),
+    (3840, '4K (3840px)'),
+    (2560, '2K (2560px)'),
+    (1920, '1080p (1920px)'),
+    (1600, '900p (1600px)'),
+    (1280, '720p (1280px)'),
+    (960, '540p (960px)'),
+    (720, 'SD (720px)'),
+    (640, '360p (640px)'),
+  ];
+
+  late String _quality;
+  late double _customQuality;
+  late double _fps;
+  late bool _adaptiveBitrate;
+  late int _maxWidth;
+  late String _codec;
+  RemoteDisplayMode? _selectedResolution;
+
+  late String _viewMode;
+  late bool _showRemoteCursor;
+  late bool _showQualityHud;
+
+  @override
+  void initState() {
+    super.initState();
+    _quality = RemoteClientPrefs.normalizeQualityPreset(widget.initialQuality);
+    _customQuality = widget.initialCustomQuality.toDouble().clamp(10, 100);
+    _fps = widget.initialFps.toDouble().clamp(5, 120);
+    _adaptiveBitrate = widget.initialAdaptiveBitrate;
+    _maxWidth = widget.initialMaxWidth;
+    _codec = RemoteClientPrefs.normalizeCodec(widget.initialCodec);
+    if (widget.currentWidth > 0 && widget.currentHeight > 0) {
+      _selectedResolution = RemoteDisplayMode(
+        width: widget.currentWidth,
+        height: widget.currentHeight,
+      );
+    }
+
+    final prefs = ref.read(remoteClientPrefsProvider);
+    _viewMode = prefs.viewMode;
+    _showRemoteCursor = prefs.showRemoteCursor;
+    _showQualityHud = prefs.showQualityHud;
+  }
+
+  bool _isCodecSupported(String codecId) {
+    if (codecId == 'auto') return true;
+    final lower = codecId.toLowerCase();
+    if (widget.supportedCodecs.isNotEmpty) {
+      final hasLocal = widget.supportedCodecs.any(
+        (c) => c.toLowerCase() == lower,
+      );
+      if (!hasLocal) return false;
+    }
+    if (widget.peerCodecs.isNotEmpty) {
+      final hasPeer = widget.peerCodecs.any((c) => c.toLowerCase() == lower);
+      if (!hasPeer) return false;
+    }
+    return true;
+  }
+
+  void _selectPreset(String preset) {
+    setState(() {
+      _quality = preset;
+      switch (preset) {
+        case 'best':
+          _fps = 60;
+          _maxWidth = 0;
+        case 'balanced':
+          _fps = 30;
+          _maxWidth = 0;
+        case 'low':
+          _fps = 15;
+          _maxWidth = 1280;
+        case 'saver':
+          _fps = 15;
+          _maxWidth = 960;
+          _adaptiveBitrate = true;
+      }
+    });
+  }
+
+  List<RemoteDisplayMode> _sortedUniqueResolutions() {
+    final seen = <RemoteDisplayMode>{};
+    for (final mode in widget.availableResolutions) {
+      if (mode.width > 0 && mode.height > 0) {
+        seen.add(mode);
+      }
+    }
+    final list = seen.toList()
+      ..sort((a, b) {
+        final byWidth = b.width.compareTo(a.width);
+        return byWidth != 0 ? byWidth : b.height.compareTo(a.height);
+      });
+    return list;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final teal = RemoteStitchColors.clinicalTeal;
+    final resolutions = _sortedUniqueResolutions();
+    final effectiveNativeWidth =
+        _selectedResolution?.width ?? widget.currentWidth;
+    final activeCodecUpper = (widget.activeCodec ?? '').trim().toUpperCase();
+    final codecModeLabel = widget.codecHw ? 'Phần cứng (HW)' : 'Phần mềm (SW)';
+    final currentRes = (widget.currentWidth > 0 && widget.currentHeight > 0)
+        ? RemoteDisplayMode(
+            width: widget.currentWidth,
+            height: widget.currentHeight,
+          )
+        : null;
+
+    return Theme(
+      data: Theme.of(context).copyWith(
+        colorScheme: Theme.of(context).colorScheme.copyWith(primary: teal),
+        switchTheme: RemoteStitchColors.switchTheme(context),
+      ),
+      child: AlertDialog(
+        title: const Text('Chất lượng & Hiển thị phiên'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: SizedBox(
+            width: 500,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Mức chất lượng',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                   ),
-                  DropdownMenuItem(value: 'balanced', child: Text('Cân bằng')),
-                  DropdownMenuItem(
-                    value: 'fast',
-                    child: Text('Tối ưu tốc độ phản hồi'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _presets.map((entry) {
+                      final (id, label) = entry;
+                      return ChoiceChip(
+                        label: Text(label),
+                        selected: _quality == id,
+                        onSelected: (sel) {
+                          if (sel) _selectPreset(id);
+                        },
+                      );
+                    }).toList(),
                   ),
-                  DropdownMenuItem(value: 'custom', child: Text('Tùy chỉnh')),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Bộ mã hóa video (Codec)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _codecs.map((entry) {
+                      final (id, label) = entry;
+                      final supported = _isCodecSupported(id);
+                      return ChoiceChip(
+                        label: Text(label),
+                        selected: _codec == id,
+                        onSelected: supported
+                            ? (sel) {
+                                if (sel) setState(() => _codec = id);
+                              }
+                            : null,
+                      );
+                    }).toList(),
+                  ),
+                  if (activeCodecUpper.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Đang dùng: $activeCodecUpper ($codecModeLabel)',
+                      style: TextStyle(fontSize: 12, color: p.inkSecondary),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Độ nét hình ảnh',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '${_customQuality.round()}%',
+                        style: AppTheme.tabular(
+                          TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: teal,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    min: 10,
+                    max: 100,
+                    divisions: 18,
+                    value: _customQuality.clamp(10, 100),
+                    label: '${_customQuality.round()}%',
+                    onChanged: (v) {
+                      setState(() {
+                        _customQuality = v;
+                        _quality = 'custom';
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Giới hạn khung hình',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '${_fps.round()} FPS',
+                        style: AppTheme.tabular(
+                          TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: teal,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    min: 5,
+                    max: 120,
+                    divisions: 23,
+                    value: _fps.clamp(5, 120),
+                    label: '${_fps.round()} FPS',
+                    onChanged: (v) => setState(() => _fps = v),
+                  ),
+                  if (resolutions.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Độ phân giải màn hình máy từ xa',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: resolutions.map((mode) {
+                        final selected = _selectedResolution == mode;
+                        return ChoiceChip(
+                          label: Text(mode.label),
+                          selected: selected,
+                          onSelected: widget.canChangeResolution
+                              ? (sel) {
+                                  if (sel) {
+                                    setState(() => _selectedResolution = mode);
+                                  }
+                                }
+                              : null,
+                        );
+                      }).toList(),
+                    ),
+                    if (!widget.canChangeResolution) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Đang ở chế độ Chỉ xem — không thể đổi độ phân giải',
+                        style: TextStyle(fontSize: 11.5, color: p.inkSecondary),
+                      ),
+                    ],
+                  ],
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Giới hạn chiều rộng nén (chỉ nén giảm)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _maxWidthOptions.map((entry) {
+                      final (w, label) = entry;
+                      final enabled =
+                          w == 0 ||
+                          effectiveNativeWidth <= 0 ||
+                          w < effectiveNativeWidth;
+                      return ChoiceChip(
+                        label: Text(label),
+                        selected: _maxWidth == w,
+                        onSelected: enabled
+                            ? (sel) {
+                                if (sel) setState(() => _maxWidth = w);
+                              }
+                            : null,
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Tự động thích ứng mạng ngoài (ABR)'),
+                    subtitle: const Text(
+                      'Tự giảm bitrate, FPS và độ phân giải khi mạng yếu',
+                    ),
+                    value: _adaptiveBitrate,
+                    onChanged: (v) => setState(() => _adaptiveBitrate = v),
+                  ),
+                  const Divider(height: 20),
+                  const Text(
+                    'Hiển thị cục bộ',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: _viewMode,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: 'Kiểu hiển thị',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'fit',
+                        child: Text('Tự động vừa khung hình'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'original',
+                        child: Text('Tỷ lệ gốc 1:1'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _viewMode = v);
+                    },
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Hiển thị con trỏ chuột từ xa'),
+                    value: _showRemoteCursor,
+                    onChanged: (v) => setState(() => _showRemoteCursor = v),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Hiển thị thông số (FPS / Ping)'),
+                    value: _showQualityHud,
+                    onChanged: (v) => setState(() => _showQualityHud = v),
+                  ),
                 ],
-                onChanged: (v) {
-                  if (v != null) ctrl.update(qualityPreset: v);
-                },
               ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: prefs.preferredCodec,
-                decoration: const InputDecoration(labelText: 'Bộ giải mã (Codec)'),
-                items: const [
-                  DropdownMenuItem(value: 'auto', child: Text('Tự động')),
-                  DropdownMenuItem(value: 'h264', child: Text('H.264')),
-                  DropdownMenuItem(value: 'vp9', child: Text('VP9')),
-                  DropdownMenuItem(value: 'av1', child: Text('AV1')),
-                ],
-                onChanged: (v) {
-                  if (v != null) ctrl.update(preferredCodec: v);
-                },
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: prefs.viewMode,
-                decoration: const InputDecoration(labelText: 'Kiểu hiển thị'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'fit',
-                    child: Text('Tự động vừa khung hình'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'original',
-                    child: Text('Tỷ lệ gốc 1:1'),
-                  ),
-                ],
-                onChanged: (v) {
-                  if (v != null) ctrl.update(viewMode: v);
-                },
-              ),
-              if (prefs.qualityPreset == 'custom') ...[
-                const SizedBox(height: 12),
-                Text('FPS mục tiêu: ${prefs.customFps}'),
-                Slider(
-                  min: 10,
-                  max: 60,
-                  divisions: 10,
-                  value: prefs.customFps.toDouble().clamp(10, 60),
-                  onChanged: (v) => ctrl.update(customFps: v.round()),
-                ),
-              ],
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Hiển thị con trỏ chuột từ xa'),
-                value: prefs.showRemoteCursor,
-                onChanged: (v) => ctrl.update(showRemoteCursor: v),
-              ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Hiển thị thông số (FPS / Ping)'),
-                value: prefs.showQualityHud,
-                onChanged: (v) => ctrl.update(showQualityHud: v),
-              ),
-            ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final nextQuality = RemoteClientPrefs.normalizeQualityPreset(
+                _quality,
+              );
+              final nextQualityVal = _customQuality.round().clamp(10, 100);
+              final nextFps = _fps.round().clamp(5, 120);
+              final nextCodec = RemoteClientPrefs.normalizeCodec(_codec);
+              final resChanged =
+                  widget.canChangeResolution &&
+                  _selectedResolution != null &&
+                  _selectedResolution != currentRes;
+
+              ref
+                  .read(remoteClientPrefsProvider.notifier)
+                  .update(
+                    qualityPreset: nextQuality,
+                    customQuality: nextQualityVal,
+                    customFps: nextFps,
+                    adaptiveBitrate: _adaptiveBitrate,
+                    maxWidth: _maxWidth,
+                    preferredCodec: nextCodec,
+                    viewMode: _viewMode,
+                    showRemoteCursor: _showRemoteCursor,
+                    showQualityHud: _showQualityHud,
+                  );
+
+              final selection = RemoteQualitySelection(
+                quality: nextQuality,
+                customQuality: nextQualityVal,
+                fps: nextFps,
+                adaptiveBitrate: _adaptiveBitrate,
+                maxWidth: _maxWidth,
+                codec: nextCodec,
+                resolution: resChanged ? _selectedResolution : null,
+              );
+              widget.onApplyQuality(selection);
+              if (resChanged && widget.onChangeResolution != null) {
+                widget.onChangeResolution!(_selectedResolution!);
+              }
+              Navigator.of(context).pop();
+            },
+            child: const Text('Áp dụng'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Đóng'),
-        ),
-        FilledButton(
-          onPressed: () {
-            onApply(ref.read(remoteClientPrefsProvider));
-            Navigator.of(context).pop();
-          },
-          child: const Text('Áp dụng'),
-        ),
-      ],
     );
   }
 }

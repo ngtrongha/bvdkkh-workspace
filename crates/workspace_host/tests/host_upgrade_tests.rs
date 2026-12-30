@@ -135,6 +135,7 @@ fn test_vip_lock_policy() {
     let policy_unlocked = PasswordPolicy {
         vip_locked: false,
         custom_password_sha256: Some(hash_password_sha256(pw)),
+        managed_password_hash: None,
     };
     assert!(authorize_viewer_password(code, pw, &policy_unlocked));
     assert!(!authorize_viewer_password(
@@ -143,6 +144,7 @@ fn test_vip_lock_policy() {
         &PasswordPolicy {
             vip_locked: true,
             custom_password_sha256: policy_unlocked.custom_password_sha256.clone(),
+            managed_password_hash: None,
         }
     ));
 }

@@ -8,8 +8,10 @@ import 'package:bvdkkh_workspace/domain/models/staff_user.dart';
 import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
 import 'package:bvdkkh_workspace/features/chat/presentation/chat_shell_screen.dart';
 import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
+import 'package:bvdkkh_workspace/features/remote/domain/remote_models.dart';
 import 'package:bvdkkh_workspace/features/remote/presentation/remote_dialogs.dart';
 import 'package:bvdkkh_workspace/features/remote/presentation/support_ticket_dialog.dart';
+import 'package:bvdkkh_workspace/features/remote/providers/remote_client_prefs_provider.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_directory_provider.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_file_transfer_provider.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_session_provider.dart';
@@ -32,8 +34,11 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   final List<String> connectedTargets = [];
   final List<String> disconnectedTargets = [];
   final List<String> ipcCommands = [];
+  final List<Map<String, dynamic>> controlPayloads = [];
+  final List<RemoteEventSnapshot> pendingEvents = [];
   final List<({String? signalWsUrl, String? relayWsUrl})> connectUrls = [];
   String? lastSessionToken;
+  String? lastPassword;
   Map<String, dynamic> hostSettings = {
     'ui_locked': false,
     'allow_keyboard': true,
@@ -61,6 +66,7 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   void remoteConnect({
     required String target,
     String? sessionToken,
+    String? password,
     String? sessionId,
     String? viewerName,
     String? signalWsUrl,
@@ -71,11 +77,24 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
     connectedTargets.add(target);
     connectUrls.add((signalWsUrl: signalWsUrl, relayWsUrl: relayWsUrl));
     lastSessionToken = sessionToken;
+    lastPassword = password;
   }
 
   @override
   void remoteDisconnect({String? target}) {
     if (target != null) disconnectedTargets.add(target);
+  }
+
+  @override
+  List<RemoteEventSnapshot> remotePollEvents() {
+    final copy = List<RemoteEventSnapshot>.from(pendingEvents);
+    pendingEvents.clear();
+    return copy;
+  }
+
+  @override
+  void remoteSendControlJson({String? target, required String controlJson}) {
+    controlPayloads.add(jsonDecode(controlJson) as Map<String, dynamic>);
   }
 
   @override
@@ -346,7 +365,8 @@ void main() {
     expect(ok, isTrue);
     expect(apiCalled, isFalse);
     expect(fakeRust.connectedTargets, ['10.0.1.160']);
-    expect(fakeRust.lastSessionToken, '839 204');
+    expect(fakeRust.lastSessionToken, isNull);
+    expect(fakeRust.lastPassword, '839 204');
 
     final docContainer = ProviderContainer(
       overrides: [
@@ -756,5 +776,359 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
+  });
+
+  test('RemoteClientPrefs normalizes legacy presets and round-trips JSON', () {
+    expect(RemoteClientPrefs.normalizeQualityPreset('high'), 'best');
+    expect(RemoteClientPrefs.normalizeQualityPreset('fast'), 'low');
+    expect(RemoteClientPrefs.normalizeQualityPreset('saver'), 'saver');
+    expect(RemoteClientPrefs.normalizeQualityPreset('unknown'), 'balanced');
+    expect(RemoteClientPrefs.normalizeCodec('hevc'), 'h265');
+
+    final fromLegacy = RemoteClientPrefs.fromJson({
+      'quality_preset': 'high',
+      'preferred_codec': 'hevc',
+      'custom_quality': 90,
+      'custom_fps': 120,
+      'adaptive_bitrate': false,
+      'max_width': 1280,
+      'trackpad_speed': 150,
+    });
+    expect(fromLegacy.qualityPreset, 'best');
+    expect(fromLegacy.preferredCodec, 'h265');
+    expect(fromLegacy.customQuality, 90);
+    expect(fromLegacy.customFps, 120);
+    expect(fromLegacy.adaptiveBitrate, isFalse);
+    expect(fromLegacy.maxWidth, 1280);
+    expect(fromLegacy.trackpadSpeed, 150);
+
+    final roundTrip = RemoteClientPrefs.fromJson(fromLegacy.toJson());
+    expect(roundTrip.toJson(), fromLegacy.toJson());
+  });
+
+  test('RemoteSessionController sends ControlMsg JSON with type tags and parses peer_info/displays_updated', () async {
+    final fakeRust = _FakeRustCore();
+    final container = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(
+              role: UserRole.staff,
+              perms: const [AppPermission.devicesControl],
+            ),
+            accessToken: 'tok-tech',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final ctrl = container.read(remoteSessionProvider.notifier);
+    final ok = await ctrl.connectByDeviceCode('10.0.1.160');
+    expect(ok, isTrue);
+
+    // Emit peer_info event with displays & resolutions
+    fakeRust.pendingEvents.add(
+      RemoteEventSnapshot(
+        target: '10.0.1.160',
+        kind: 'peer_info',
+        dataJson: jsonEncode({
+          'device_code': '10.0.1.160',
+          'username': 'admin',
+          'hostname': 'PC-160',
+          'platform': 'windows',
+          'version': '1.0.0',
+          'current_display': 0,
+          'displays': [
+            {
+              'index': 0,
+              'x': 0,
+              'y': 0,
+              'width': 1920,
+              'height': 1080,
+              'name': 'Display 1',
+              'scale': 100,
+              'resolutions': [
+                {'width': 1920, 'height': 1080},
+                {'width': 1280, 'height': 720},
+              ],
+            },
+          ],
+          'capabilities': {
+            'supported_codecs': ['h264', 'vp9'],
+          },
+          'active_codec': 'h264',
+        }),
+      ),
+    );
+
+    // Allow the 33ms poll timer to drain pending events.
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final tabAfterPeer = container.read(remoteSessionProvider).sessions['10.0.1.160']!;
+    expect(tabAfterPeer.displays.length, 1);
+    expect(tabAfterPeer.activeDisplayResolutions.length, 2);
+    expect(tabAfterPeer.peerCodecs, ['h264', 'vp9']);
+
+    // Emit displays_updated
+    fakeRust.pendingEvents.add(
+      RemoteEventSnapshot(
+        target: '10.0.1.160',
+        kind: 'displays_updated',
+        dataJson: jsonEncode({
+          'current_display': 1,
+          'displays': [
+            {
+              'index': 0,
+              'width': 1920,
+              'height': 1080,
+              'name': 'D1',
+              'resolutions': [
+                {'width': 1920, 'height': 1080},
+              ],
+            },
+            {
+              'index': 1,
+              'width': 1600,
+              'height': 900,
+              'name': 'D2',
+              'resolutions': [
+                {'width': 1600, 'height': 900},
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final tabAfterDisp = container.read(remoteSessionProvider).sessions['10.0.1.160']!;
+    expect(tabAfterDisp.currentDisplay, 1);
+    expect(tabAfterDisp.displays.length, 2);
+    expect(tabAfterDisp.activeDisplayResolutions.single.label, '1600x900');
+
+    // ControlMsg payloads must use snake_case `type` tags matching control.rs
+    ctrl.setQuality(
+      '10.0.1.160',
+      quality: 'high',
+      customQuality: 85,
+      fps: 60,
+      adaptiveBitrate: false,
+      maxWidth: 1280,
+      codec: 'h265',
+    );
+    ctrl.changeResolution('10.0.1.160', width: 1280, height: 720, displayIndex: 0);
+    ctrl.switchDisplay('10.0.1.160', 0);
+    ctrl.toggleOption('10.0.1.160', name: 'privacy_mode', value: true);
+    ctrl.sendSystemAction('10.0.1.160', 'restart');
+
+    expect(fakeRust.controlPayloads[0], {
+      'type': 'set_quality',
+      'quality': 'best',
+      'custom_quality': 85,
+      'fps': 60,
+      'adaptive_bitrate': false,
+      'max_width': 1280,
+      'codec': 'h265',
+    });
+    expect(fakeRust.controlPayloads[1], {
+      'type': 'change_resolution',
+      'width': 1280,
+      'height': 720,
+      'display_index': 0,
+    });
+    expect(fakeRust.controlPayloads[2], {
+      'type': 'switch_display',
+      'display_index': 0,
+    });
+    expect(fakeRust.controlPayloads[3], {
+      'type': 'toggle_option',
+      'name': 'privacy_mode',
+      'value': true,
+    });
+    expect(fakeRust.controlPayloads[4], {
+      'type': 'system_action',
+      'action': 'restart_device',
+    });
+
+    ctrl.disconnectSession('10.0.1.160');
+  });
+
+  testWidgets('RemoteQualityDialog renders full quality parity controls and applies selections', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    RemoteQualitySelection? applied;
+    RemoteDisplayMode? appliedRes;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  showDialog<void>(
+                    context: context,
+                    builder: (_) => RemoteQualityDialog(
+                      initialQuality: 'balanced',
+                      initialCustomQuality: 75,
+                      initialFps: 30,
+                      initialAdaptiveBitrate: true,
+                      initialMaxWidth: 0,
+                      initialCodec: 'auto',
+                      supportedCodecs: const ['h264', 'h265', 'vp9'],
+                      peerCodecs: const ['h264', 'vp9'],
+                      activeCodec: 'h264',
+                      codecHw: true,
+                      currentWidth: 1920,
+                      currentHeight: 1080,
+                      availableResolutions: const [
+                        RemoteDisplayMode(width: 1920, height: 1080),
+                        RemoteDisplayMode(width: 1280, height: 720),
+                      ],
+                      onApplyQuality: (s) => applied = s,
+                      onChangeResolution: (m) => appliedRes = m,
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    // All 5 presets
+    for (final label in [
+      'Sắc nét',
+      'Cân bằng',
+      'Tốc độ cao',
+      'Tiết kiệm mạng ngoài',
+      'Tùy chỉnh',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    // All 5 codecs + active status line
+    for (final label in ['Tự động', 'H.264', 'H.265', 'VP9', 'AV1']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('Đang dùng: H264 (Phần cứng (HW))'), findsOneWidget);
+
+    // Unsupported codecs disabled (H.265 not in peerCodecs, AV1 not in either)
+    final h265Chip = tester.widget<ChoiceChip>(
+      find.widgetWithText(ChoiceChip, 'H.265'),
+    );
+    expect(h265Chip.onSelected, isNull);
+    final av1Chip = tester.widget<ChoiceChip>(
+      find.widgetWithText(ChoiceChip, 'AV1'),
+    );
+    expect(av1Chip.onSelected, isNull);
+
+    // Sharpness, FPS, ABR, Resolutions, Max Width
+    expect(find.text('Độ nét hình ảnh'), findsOneWidget);
+    expect(find.text('Giới hạn khung hình'), findsOneWidget);
+    expect(find.text('Tự động thích ứng mạng ngoài (ABR)'), findsOneWidget);
+    expect(find.text('1920x1080'), findsOneWidget);
+    expect(find.text('1280x720'), findsOneWidget);
+    expect(find.text('Gốc'), findsOneWidget);
+    expect(find.text('720p (1280px)'), findsOneWidget);
+
+    // 1920px maxWidth should be disabled when native width is 1920
+    final w1920Chip = tester.widget<ChoiceChip>(
+      find.widgetWithText(ChoiceChip, '1080p (1920px)'),
+    );
+    expect(w1920Chip.onSelected, isNull);
+
+    // Select Saver preset, VP9 codec, 1280x720 resolution, and apply
+    await tester.tap(find.text('Tiết kiệm mạng ngoài'));
+    await tester.tap(find.text('VP9'));
+    await tester.ensureVisible(find.text('1280x720'));
+    await tester.tap(find.text('1280x720'));
+    await tester.tap(find.text('Áp dụng'));
+    await tester.pumpAndSettle();
+
+    expect(applied, isNotNull);
+    expect(applied!.quality, 'saver');
+    expect(applied!.fps, 15);
+    expect(applied!.maxWidth, 960);
+    expect(applied!.adaptiveBitrate, isTrue);
+    expect(applied!.codec, 'vp9');
+    expect(appliedRes, const RemoteDisplayMode(width: 1280, height: 720));
+  });
+
+  test('RemoteSessionController forwards device_password and auto-fetches Direct LAN credential', () async {
+    final fakeRust = _FakeRustCore(
+      httpHandler: (method, url, bearer, body) async {
+        if (url.endsWith('/api/v1/remote/session-token')) {
+          return LanHttpResult(
+            statusCode: 200,
+            body: jsonEncode({
+              'session_id': 'sess-pw-1',
+              'relay_token': 'jwt-relay-pw',
+              'relay_ws_url': 'wss://10.0.2.251:8443/ws/bvdkkh',
+              'target_device_code': '200002',
+              'is_vip_target': false,
+              'device_password': 'ServerFormulaPassword1',
+            }),
+          );
+        }
+        if (url.endsWith('/api/v1/remote/device-credential')) {
+          final parsed = jsonDecode(body ?? '{}') as Map<String, dynamic>;
+          if (parsed['ip_address'] == '10.0.1.180') {
+            return LanHttpResult(
+              statusCode: 200,
+              body: jsonEncode({
+                'device_code': '200002',
+                'hostname': 'PC-180',
+                'ip_address': '10.0.1.180',
+                'password': 'AutoFetchedPassword9',
+                'is_vip': false,
+              }),
+            );
+          }
+          return const LanHttpResult(statusCode: 404, body: '{"error":"not found"}');
+        }
+        return const LanHttpResult(statusCode: 404, body: '{}');
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(role: UserRole.admin),
+            accessToken: 'tok-admin',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final ctrl = container.read(remoteSessionProvider.notifier);
+
+    // Relay path forwards device_password separately from relay_token
+    final okRelay = await ctrl.connectByDeviceCode('200002');
+    expect(okRelay, isTrue);
+    expect(fakeRust.lastSessionToken, 'jwt-relay-pw');
+    expect(fakeRust.lastPassword, 'ServerFormulaPassword1');
+
+    // Direct LAN lookup finds password automatically, returns null on 404
+    final found = await ctrl.lookupServerDevicePassword(ipAddress: '10.0.1.180');
+    expect(found, 'AutoFetchedPassword9');
+    final missing = await ctrl.lookupServerDevicePassword(ipAddress: '10.0.1.199');
+    expect(missing, isNull);
   });
 }

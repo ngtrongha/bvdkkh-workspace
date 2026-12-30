@@ -28,7 +28,7 @@
 // Section: imports
 
 use flutter_rust_bridge::for_generated::byteorder::{NativeEndian, ReadBytesExt, WriteBytesExt};
-use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
+use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
 use flutter_rust_bridge::{Handler, IntoIntoDart};
 
 // Section: boilerplate
@@ -588,6 +588,7 @@ fn wire__crate__api__remote__remote_connect_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_target = <String>::sse_decode(&mut deserializer);
             let api_session_token = <Option<String>>::sse_decode(&mut deserializer);
+            let api_password = <Option<String>>::sse_decode(&mut deserializer);
             let api_session_id = <Option<String>>::sse_decode(&mut deserializer);
             let api_viewer_name = <Option<String>>::sse_decode(&mut deserializer);
             let api_signal_ws_url = <Option<String>>::sse_decode(&mut deserializer);
@@ -599,6 +600,7 @@ fn wire__crate__api__remote__remote_connect_impl(
                 let output_ok = crate::api::remote::remote_connect(
                     api_target,
                     api_session_token,
+                    api_password,
                     api_session_id,
                     api_viewer_name,
                     api_signal_ws_url,
@@ -2081,7 +2083,7 @@ mod io {
     use flutter_rust_bridge::for_generated::byteorder::{
         NativeEndian, ReadBytesExt, WriteBytesExt,
     };
-    use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
+    use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
     use flutter_rust_bridge::{Handler, IntoIntoDart};
 
     // Section: boilerplate

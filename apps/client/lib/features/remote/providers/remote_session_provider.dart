@@ -7,6 +7,7 @@ import '../../../domain/models/staff_user.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../../chat/providers/chat_providers.dart';
 import '../domain/remote_models.dart';
+import 'remote_client_prefs_provider.dart';
 import 'remote_file_transfer_provider.dart';
 
 bool isDirectLanIpTarget(String raw) {
@@ -134,6 +135,18 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     });
   }
 
+  List<RemoteDisplayInfo> _parseDisplays(dynamic rawDisplays) {
+    if (rawDisplays is! List) return const [];
+    return rawDisplays
+        .whereType<Map>()
+        .map(
+          (m) => RemoteDisplayInfo.fromJson(
+            m.map((k, v) => MapEntry(k.toString(), v)),
+          ),
+        )
+        .toList();
+  }
+
   void _pollOnce() {
     final rust = ref.read(rustCoreServiceProvider);
     for (final ev in rust.remotePollEvents()) {
@@ -156,6 +169,58 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
           );
           state = state.copyWith(sessions: next);
         }
+      } else if (ev.kind == 'peer_info') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is! Map) continue;
+          final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+          final displays = _parseDisplays(map['displays']);
+          final curDisplay =
+              (map['current_display'] as num?)?.toInt() ?? prev.currentDisplay;
+          final activeCodec = map['active_codec'] as String?;
+          final caps = map['capabilities'];
+          List<String>? peerCodecs;
+          if (caps is Map) {
+            final rawCodecs = caps['supported_codecs'];
+            if (rawCodecs is List) {
+              final list = rawCodecs
+                  .whereType<String>()
+                  .map((c) => c.trim().toLowerCase())
+                  .where((c) => c.isNotEmpty)
+                  .toList();
+              if (list.isNotEmpty) peerCodecs = list;
+            }
+          }
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          next[ev.target] = prev.copyWith(
+            displays: displays.isNotEmpty ? displays : prev.displays,
+            currentDisplay: curDisplay,
+            activeCodec: (activeCodec != null && activeCodec.isNotEmpty)
+                ? activeCodec
+                : prev.activeCodec,
+            peerCodecs: peerCodecs ?? prev.peerCodecs,
+          );
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
+      } else if (ev.kind == 'displays_updated') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is! Map) continue;
+          final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+          final displays = _parseDisplays(map['displays']);
+          final curDisplay =
+              (map['current_display'] as num?)?.toInt() ?? prev.currentDisplay;
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          next[ev.target] = prev.copyWith(
+            displays: displays.isNotEmpty ? displays : prev.displays,
+            currentDisplay: curDisplay,
+          );
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
       }
     }
 
@@ -171,7 +236,13 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
       connecting: st.connecting,
       fps: st.fps,
       rttMs: st.rttMs,
+      supportedCodecs: st.supportedCodecs.isNotEmpty
+          ? st.supportedCodecs
+          : prev.supportedCodecs,
+      hwCodecs: st.hwCodecs.isNotEmpty ? st.hwCodecs : prev.hwCodecs,
+      peerCodecs: st.peerCodecs.isNotEmpty ? st.peerCodecs : prev.peerCodecs,
       activeCodec: st.activeCodec,
+      codecHw: st.codecHw,
       lastError: st.lastError,
       clearError: st.lastError == null,
       frameSeq: frame?.frameSeq ?? prev.frameSeq,
@@ -218,6 +289,33 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     );
   }
 
+  Future<String?> lookupServerDevicePassword({
+    String? deviceCode,
+    String? ipAddress,
+  }) async {
+    final auth = ref.read(authControllerProvider);
+    final token = auth.accessToken;
+    if (token == null ||
+        token.isEmpty ||
+        !(auth.user?.canControlRemoteDevices ?? false)) {
+      return null;
+    }
+    try {
+      final prefs = ref.read(appPreferencesProvider);
+      final api = ref.read(hospitalApiClientProvider);
+      final cred = await api.fetchDeviceCredential(
+        baseUrl: prefs.lanServerUrl,
+        accessToken: token,
+        deviceCode: deviceCode,
+        ipAddress: ipAddress,
+      );
+      final pw = cred?.password?.trim();
+      return (pw != null && pw.isNotEmpty) ? pw : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> _connectDirectLanIp(
     String ipTarget, {
     String displayName = '',
@@ -235,11 +333,22 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     state = state.copyWith(clearError: true);
     try {
       final prefs = ref.read(appPreferencesProvider);
+      final clientPrefs = ref.read(remoteClientPrefsProvider);
       final next = Map<String, RemoteSessionTabState>.from(state.sessions);
       next[ipTarget] = RemoteSessionTabState(
         targetDeviceCode: ipTarget,
         displayName: displayName.isNotEmpty ? displayName : ipTarget,
         connecting: true,
+        qualityPreset: RemoteClientPrefs.normalizeQualityPreset(
+          clientPrefs.qualityPreset,
+        ),
+        customQuality: clientPrefs.customQuality,
+        targetFps: clientPrefs.customFps,
+        adaptiveBitrate: clientPrefs.adaptiveBitrate,
+        maxWidth: clientPrefs.maxWidth,
+        preferredCodec: RemoteClientPrefs.normalizeCodec(
+          clientPrefs.preferredCodec,
+        ),
       );
       state = state.copyWith(
         sessions: next,
@@ -256,7 +365,7 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
       final trimmedPassword = password?.trim();
       rust.remoteConnect(
         target: ipTarget,
-        sessionToken: (trimmedPassword != null && trimmedPassword.isNotEmpty)
+        password: (trimmedPassword != null && trimmedPassword.isNotEmpty)
             ? trimmedPassword
             : null,
         viewerName: auth.user?.fullName,
@@ -311,12 +420,23 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
       );
       if (!ref.mounted) return false;
       final target = issued.targetDeviceCode;
+      final clientPrefs = ref.read(remoteClientPrefsProvider);
       final next = Map<String, RemoteSessionTabState>.from(state.sessions);
       next[target] = RemoteSessionTabState(
         targetDeviceCode: target,
         displayName: displayName.isNotEmpty ? displayName : target,
         connecting: true,
         isVip: issued.isVipTarget,
+        qualityPreset: RemoteClientPrefs.normalizeQualityPreset(
+          clientPrefs.qualityPreset,
+        ),
+        customQuality: clientPrefs.customQuality,
+        targetFps: clientPrefs.customFps,
+        adaptiveBitrate: clientPrefs.adaptiveBitrate,
+        maxWidth: clientPrefs.maxWidth,
+        preferredCodec: RemoteClientPrefs.normalizeCodec(
+          clientPrefs.preferredCodec,
+        ),
       );
       state = state.copyWith(
         sessions: next,
@@ -337,6 +457,7 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
       rust.remoteConnect(
         target: target,
         sessionToken: issued.relayToken,
+        password: issued.devicePassword,
         sessionId: issued.sessionId,
         viewerName: auth.user?.fullName,
         signalWsUrl: sigUrl,
@@ -400,16 +521,101 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
         );
   }
 
+  void setQuality(
+    String targetDeviceCode, {
+    required String quality,
+    int? customQuality,
+    int? fps,
+    bool? adaptiveBitrate,
+    int? maxWidth,
+    String? codec,
+  }) {
+    final prev = state.sessions[targetDeviceCode];
+    final normalizedQuality = RemoteClientPrefs.normalizeQualityPreset(quality);
+    final normalizedCodec = RemoteClientPrefs.normalizeCodec(
+      codec ?? prev?.preferredCodec,
+    );
+    final clampedQuality = (customQuality ?? prev?.customQuality ?? 75).clamp(
+      10,
+      100,
+    );
+    final clampedFps = (fps ?? prev?.targetFps ?? 30).clamp(5, 120);
+    final nextAbr = adaptiveBitrate ?? prev?.adaptiveBitrate ?? true;
+    final nextMaxWidth = (maxWidth ?? prev?.maxWidth ?? 0).clamp(0, 7680);
+
+    sendControlPayload(targetDeviceCode, {
+      'type': 'set_quality',
+      'quality': normalizedQuality,
+      'custom_quality': clampedQuality,
+      'fps': clampedFps,
+      'adaptive_bitrate': nextAbr,
+      'max_width': nextMaxWidth,
+      'codec': normalizedCodec,
+    });
+
+    if (prev != null) {
+      final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+      next[targetDeviceCode] = prev.copyWith(
+        qualityPreset: normalizedQuality,
+        customQuality: clampedQuality,
+        targetFps: clampedFps,
+        adaptiveBitrate: nextAbr,
+        maxWidth: nextMaxWidth,
+        preferredCodec: normalizedCodec,
+      );
+      state = state.copyWith(sessions: next);
+    }
+  }
+
+  void changeResolution(
+    String targetDeviceCode, {
+    required int width,
+    required int height,
+    int? displayIndex,
+  }) {
+    sendControlPayload(targetDeviceCode, {
+      'type': 'change_resolution',
+      'width': width,
+      'height': height,
+      'display_index': ?displayIndex,
+    });
+  }
+
+  void switchDisplay(String targetDeviceCode, int displayIndex) {
+    sendControlPayload(targetDeviceCode, {
+      'type': 'switch_display',
+      'display_index': displayIndex,
+    });
+    final prev = state.sessions[targetDeviceCode];
+    if (prev != null) {
+      final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+      next[targetDeviceCode] = prev.copyWith(currentDisplay: displayIndex);
+      state = state.copyWith(sessions: next);
+    }
+  }
+
+  void toggleOption(
+    String targetDeviceCode, {
+    required String name,
+    required bool value,
+  }) {
+    sendControlPayload(targetDeviceCode, {
+      'type': 'toggle_option',
+      'name': name,
+      'value': value,
+    });
+  }
+
   void sendSystemAction(String targetDeviceCode, String action) {
-    ref
-        .read(rustCoreServiceProvider)
-        .remoteSendControlJson(
-          target: targetDeviceCode,
-          controlJson: jsonEncode({
-            'kind': 'system_action',
-            'action': action,
-          }),
-        );
+    final mapped = switch (action) {
+      'restart' => 'restart_device',
+      'shutdown' => 'shutdown_device',
+      _ => action,
+    };
+    sendControlPayload(targetDeviceCode, {
+      'type': 'system_action',
+      'action': mapped,
+    });
   }
 
   void sendKeyEvent({
