@@ -199,6 +199,7 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     String displayName = '',
     String mode = 'desktop',
     int? supportTicketId,
+    String? password,
   }) {
     final clean = deviceCode.trim();
     if (isDirectLanIpTarget(clean)) {
@@ -206,6 +207,7 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
         clean,
         displayName: displayName,
         mode: mode,
+        password: password,
       );
     }
     return _connectIssued(
@@ -220,6 +222,7 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
     String ipTarget, {
     String displayName = '',
     String mode = 'desktop',
+    String? password,
   }) async {
     final auth = ref.read(authControllerProvider);
     if (!(auth.user?.canControlRemoteDevices ?? false)) {
@@ -250,8 +253,12 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
         apiInternalUrl: prefs.lanServerUrl,
         apiAuthToken: auth.accessToken ?? '',
       );
+      final trimmedPassword = password?.trim();
       rust.remoteConnect(
         target: ipTarget,
+        sessionToken: (trimmedPassword != null && trimmedPassword.isNotEmpty)
+            ? trimmedPassword
+            : null,
         viewerName: auth.user?.fullName,
         mode: mode,
       );

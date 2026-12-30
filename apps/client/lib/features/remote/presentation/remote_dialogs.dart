@@ -442,3 +442,100 @@ class RemoteQualityDialog extends ConsumerWidget {
     );
   }
 }
+
+class DirectLanPasswordDialog extends HookWidget {
+  const DirectLanPasswordDialog({
+    super.key,
+    required this.target,
+    this.displayName = '',
+    this.errorHint,
+  });
+
+  final String target;
+  final String displayName;
+  final String? errorHint;
+
+  @override
+  Widget build(BuildContext context) {
+    final pwCtrl = useTextEditingController();
+    final obscure = useState(true);
+    final p = context.palette;
+    final label = displayName.isNotEmpty ? '$displayName ($target)' : target;
+
+    return AlertDialog(
+      title: const Text('Xác thực kết nối trực tiếp LAN'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Máy đích: $label',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: p.inkPrimary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Nhập mật khẩu phiên (1 lần hoặc cố định) của máy đích, '
+              'hoặc bấm "Yêu cầu chấp nhận" để chờ người dùng máy đích bấm Đồng ý.',
+              style: TextStyle(fontSize: 12, color: p.inkSecondary),
+            ),
+            if (errorHint != null && errorHint!.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: p.crimsonSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: p.crimsonDot),
+                ),
+                child: Text(
+                  errorHint!,
+                  style: TextStyle(fontSize: 12, color: p.crimsonInk),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('direct_lan_password_field'),
+              controller: pwCtrl,
+              autofocus: true,
+              obscureText: obscure.value,
+              onSubmitted: (_) => Navigator.of(context).pop(pwCtrl.text.trim()),
+              decoration: InputDecoration(
+                labelText: 'Mật khẩu phiên máy đích',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    obscure.value
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 18,
+                  ),
+                  onPressed: () => obscure.value = !obscure.value,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          child: const Text('Hủy'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.of(context).pop(''),
+          child: const Text('Yêu cầu chấp nhận'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(pwCtrl.text.trim()),
+          child: const Text('Kết nối'),
+        ),
+      ],
+    );
+  }
+}

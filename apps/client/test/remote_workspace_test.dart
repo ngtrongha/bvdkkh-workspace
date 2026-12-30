@@ -8,6 +8,7 @@ import 'package:bvdkkh_workspace/domain/models/staff_user.dart';
 import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
 import 'package:bvdkkh_workspace/features/chat/presentation/chat_shell_screen.dart';
 import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
+import 'package:bvdkkh_workspace/features/remote/presentation/remote_dialogs.dart';
 import 'package:bvdkkh_workspace/features/remote/presentation/support_ticket_dialog.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_directory_provider.dart';
 import 'package:bvdkkh_workspace/features/remote/providers/remote_file_transfer_provider.dart';
@@ -32,6 +33,7 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   final List<String> disconnectedTargets = [];
   final List<String> ipcCommands = [];
   final List<({String? signalWsUrl, String? relayWsUrl})> connectUrls = [];
+  String? lastSessionToken;
   Map<String, dynamic> hostSettings = {
     'ui_locked': false,
     'allow_keyboard': true,
@@ -68,6 +70,7 @@ final class _FakeRustCore extends DartFallbackRustCoreService {
   }) {
     connectedTargets.add(target);
     connectUrls.add((signalWsUrl: signalWsUrl, relayWsUrl: relayWsUrl));
+    lastSessionToken = sessionToken;
   }
 
   @override
@@ -339,10 +342,11 @@ void main() {
 
     final ok = await techContainer
         .read(remoteSessionProvider.notifier)
-        .connectByDeviceCode('10.0.1.160');
+        .connectByDeviceCode('10.0.1.160', password: '839 204');
     expect(ok, isTrue);
     expect(apiCalled, isFalse);
     expect(fakeRust.connectedTargets, ['10.0.1.160']);
+    expect(fakeRust.lastSessionToken, '839 204');
 
     final docContainer = ProviderContainer(
       overrides: [
@@ -394,6 +398,49 @@ void main() {
             .having((e) => e.message, 'message', contains('missing field')),
       ),
     );
+  });
+
+  testWidgets(
+      'DirectLanPasswordDialog returns typed password or empty string for click-accept',
+      (tester) async {
+    String? dialogResult = 'UNSET';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () async {
+                dialogResult = await showDialog<String>(
+                  context: ctx,
+                  builder: (_) => const DirectLanPasswordDialog(
+                    target: '10.0.1.160',
+                    displayName: 'PC-TEST',
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('direct_lan_password_field')),
+      '123456',
+    );
+    await tester.tap(find.text('Kết nối'));
+    await tester.pumpAndSettle();
+    expect(dialogResult, '123456');
+
+    dialogResult = 'UNSET';
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Yêu cầu chấp nhận'));
+    await tester.pumpAndSettle();
+    expect(dialogResult, '');
   });
 
   test('RemoteFileTransferController handles dir_list, progress, done and error', () {

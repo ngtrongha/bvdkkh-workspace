@@ -109,13 +109,34 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
       String rawCode, {
       String displayName = '',
       String? modeOverride,
+      String? passwordOverride,
+      bool skipPasswordPrompt = false,
     }) async {
       final code = rawCode.trim();
       if (code.isEmpty || !canControl) return;
+      String? effectivePassword = passwordOverride;
+      if (isDirectLanIpTarget(code) &&
+          !skipPasswordPrompt &&
+          effectivePassword == null) {
+        final picked = await showDialog<String>(
+          context: context,
+          builder: (_) => DirectLanPasswordDialog(
+            target: code,
+            displayName: displayName,
+          ),
+        );
+        if (picked == null || !context.mounted) return;
+        effectivePassword = picked.isEmpty ? null : picked;
+      }
       final mode = modeOverride ?? connectMode.value;
       final ok = await ref
           .read(remoteSessionProvider.notifier)
-          .connectByDeviceCode(code, displayName: displayName, mode: mode);
+          .connectByDeviceCode(
+            code,
+            displayName: displayName,
+            mode: mode,
+            password: effectivePassword,
+          );
       if (ok) {
         clientPrefsCtrl.recordRecent(code, hostname: displayName);
         showingHome.value = false;
@@ -2360,24 +2381,89 @@ class _RemoteCanvasView extends HookConsumerWidget {
     }, [session.frameSeq]);
 
     if (decoded.value == null) {
+      final ctrl = ref.read(remoteSessionProvider.notifier);
+      final isDirect = isDirectLanIpTarget(session.targetDeviceCode);
+      final hasError = session.lastError != null && !session.connecting;
       return ColoredBox(
         color: Colors.black,
         child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(
-                color: RemoteStitchColors.clinicalTeal,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                session.lastError ??
-                    (session.connecting
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasError) ...[
+                  const Icon(
+                    Icons.lock_outline,
+                    size: 40,
+                    color: Colors.amberAccent,
+                  ),
+                  const SizedBox(height: 12),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Text(
+                      session.lastError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      if (isDirect)
+                        FilledButton.icon(
+                          onPressed: () async {
+                            final picked = await showDialog<String>(
+                              context: context,
+                              builder: (_) => DirectLanPasswordDialog(
+                                target: session.targetDeviceCode,
+                                displayName: session.displayName,
+                                errorHint: session.lastError,
+                              ),
+                            );
+                            if (picked == null) return;
+                            await ctrl.connectByDeviceCode(
+                              session.targetDeviceCode,
+                              displayName: session.displayName,
+                              password: picked.isEmpty ? null : picked,
+                            );
+                          },
+                          icon: const Icon(Icons.key_outlined, size: 16),
+                          label: const Text('Nhập mật khẩu & Thử lại'),
+                        )
+                      else
+                        FilledButton.icon(
+                          onPressed: () => ctrl.connectByDeviceCode(
+                            session.targetDeviceCode,
+                            displayName: session.displayName,
+                          ),
+                          icon: const Icon(Icons.refresh_outlined, size: 16),
+                          label: const Text('Thử kết nối lại'),
+                        ),
+                      OutlinedButton(
+                        onPressed: () =>
+                            ctrl.disconnectSession(session.targetDeviceCode),
+                        child: const Text('Đóng phiên'),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  const CircularProgressIndicator(
+                    color: RemoteStitchColors.clinicalTeal,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    session.connecting
                         ? 'Đang kết nối E2EE tới ${session.targetDeviceCode}...'
-                        : 'Đang chờ khung hình từ ${session.targetDeviceCode}...'),
-                style: const TextStyle(color: Colors.white70),
-              ),
-            ],
+                        : 'Đang chờ khung hình từ ${session.targetDeviceCode}...',
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       );

@@ -228,9 +228,11 @@ pub async fn run_viewer_session(
             workspace_transport::lan_direct::LAN_DIRECT_PORT,
         ) {
         let addr_str = direct_addr.to_string();
+        let direct_password = (!params.session_token.trim().is_empty())
+            .then(|| params.session_token.trim().to_string());
         let connect_fut = ViewerRelayClient::connect_direct_tcp_with_identity(
             &addr_str,
-            None,
+            direct_password,
             false,
             viewer_codecs.clone(),
             viewer_hw_codecs.clone(),

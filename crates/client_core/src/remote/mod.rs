@@ -23,7 +23,7 @@ const DEFAULT_API_INTERNAL_URL: &str = "https://172.16.3.28";
 pub(crate) const OUTBOUND_QUEUE_CAP: usize = 128;
 pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(3);
 pub(crate) const DIRECT_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const DIRECT_AUTH_TIMEOUT: Duration = Duration::from_secs(12);
+pub(crate) const DIRECT_AUTH_TIMEOUT: Duration = Duration::from_secs(35);
 pub(crate) const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
