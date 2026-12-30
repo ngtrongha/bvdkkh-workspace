@@ -826,24 +826,53 @@ class _RemoteQualityDialogState extends ConsumerState<RemoteQualityDialog> {
   }
 }
 
+class DirectLanPasswordResult {
+  const DirectLanPasswordResult({
+    required this.password,
+    this.savePassword = false,
+    this.clearSaved = false,
+  });
+
+  final String password;
+  final bool savePassword;
+  final bool clearSaved;
+}
+
 class DirectLanPasswordDialog extends HookWidget {
   const DirectLanPasswordDialog({
     super.key,
     required this.target,
     this.displayName = '',
     this.errorHint,
+    this.initialPassword = '',
+    this.hasSavedPassword = false,
   });
 
   final String target;
   final String displayName;
   final String? errorHint;
+  final String initialPassword;
+  final bool hasSavedPassword;
 
   @override
   Widget build(BuildContext context) {
-    final pwCtrl = useTextEditingController();
+    final pwCtrl = useTextEditingController(text: initialPassword);
     final obscure = useState(true);
+    final savePw = useState(hasSavedPassword);
+    final cleared = useState(false);
     final p = context.palette;
     final label = displayName.isNotEmpty ? '$displayName ($target)' : target;
+
+    void submit() {
+      final pw = pwCtrl.text.trim();
+      Navigator.of(context).pop(
+        DirectLanPasswordResult(
+          password: pw,
+          savePassword: savePw.value && pw.isNotEmpty,
+          clearSaved: cleared.value || (hasSavedPassword && !savePw.value),
+        ),
+      );
+    }
 
     return AlertDialog(
       title: const Text('Xác thực kết nối trực tiếp LAN'),
@@ -888,7 +917,7 @@ class DirectLanPasswordDialog extends HookWidget {
               controller: pwCtrl,
               autofocus: true,
               obscureText: obscure.value,
-              onSubmitted: (_) => Navigator.of(context).pop(pwCtrl.text.trim()),
+              onSubmitted: (_) => submit(),
               decoration: InputDecoration(
                 labelText: 'Mật khẩu phiên máy đích',
                 suffixIcon: IconButton(
@@ -902,6 +931,42 @@ class DirectLanPasswordDialog extends HookWidget {
                 ),
               ),
             ),
+            const SizedBox(height: 4),
+            CheckboxListTile(
+              key: const Key('direct_lan_save_password_checkbox'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text(
+                'Lưu mật khẩu cho máy này',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+              ),
+              subtitle: const Text(
+                'Mã hóa AES-256 cục bộ để tự động kết nối lần sau',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: savePw.value,
+              onChanged: (v) {
+                savePw.value = v ?? false;
+                if (savePw.value) cleared.value = false;
+              },
+            ),
+            if (hasSavedPassword)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () {
+                    pwCtrl.clear();
+                    savePw.value = false;
+                    cleared.value = true;
+                  },
+                  icon: const Icon(Icons.delete_outline, size: 15),
+                  label: const Text(
+                    'Xóa mật khẩu đã lưu',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -911,13 +976,16 @@ class DirectLanPasswordDialog extends HookWidget {
           child: const Text('Hủy'),
         ),
         OutlinedButton(
-          onPressed: () => Navigator.of(context).pop(''),
+          onPressed: () => Navigator.of(context).pop(
+            DirectLanPasswordResult(
+              password: '',
+              savePassword: false,
+              clearSaved: cleared.value,
+            ),
+          ),
           child: const Text('Yêu cầu chấp nhận'),
         ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(pwCtrl.text.trim()),
-          child: const Text('Kết nối'),
-        ),
+        FilledButton(onPressed: submit, child: const Text('Kết nối')),
       ],
     );
   }

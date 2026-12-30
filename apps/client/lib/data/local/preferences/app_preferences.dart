@@ -75,6 +75,11 @@ class AppPreferences {
   static const String _savedSessionIsLiveKey = 'saved_session_is_live';
   static const String _savedSessionUserJsonKey = 'saved_session_user_json';
 
+  // Remote client preferences & saved direct LAN passwords (passwords AES-256 encrypted only)
+  static const String _remoteClientPrefsJsonKey = 'remote_client_prefs_json';
+  static const String _remoteSavedPasswordsJsonKey =
+      'remote_saved_passwords_json';
+
   static const Set<String> _preservedOnResetKeys = {
     _lanServerUrlKey,
     _deviceIdKey,
@@ -86,12 +91,14 @@ class AppPreferences {
     _savedRefreshTokenKey,
     _savedSessionIsLiveKey,
     _savedSessionUserJsonKey,
+    _remoteSavedPasswordsJsonKey,
   };
 
   final Box<dynamic> _box;
   final bool isEncrypted;
   String _ephemeralAccessToken = '';
   String _ephemeralRefreshToken = '';
+  Map<String, String> _ephemeralRemotePasswords = {};
   Uint8List? _cachedPinnedCaPem;
 
   Future<Uint8List?> loadPinnedCaPem() async {
@@ -162,6 +169,7 @@ class AppPreferences {
       await box.delete(_savedPasswordKey);
       await box.delete(_savedAccessTokenKey);
       await box.delete(_savedRefreshTokenKey);
+      await box.delete(_remoteSavedPasswordsJsonKey);
       final prefs = AppPreferences(box, isEncrypted: false);
       await prefs.loadPinnedCaPem();
       return prefs;
@@ -530,6 +538,79 @@ class AppPreferences {
     await _box.delete(_savedSessionUserJsonKey);
   }
 
+  // Remote client preferences & saved per-device passwords
+  String get remoteClientPrefsJson =>
+      _box.get(_remoteClientPrefsJsonKey, defaultValue: '') as String;
+
+  Future<void> setRemoteClientPrefsJson(String json) =>
+      _box.put(_remoteClientPrefsJsonKey, json);
+
+  Map<String, String> get savedRemotePasswords {
+    if (!isEncrypted) {
+      return Map<String, String>.unmodifiable(_ephemeralRemotePasswords);
+    }
+    final raw =
+        _box.get(_remoteSavedPasswordsJsonKey, defaultValue: '') as String;
+    if (raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final out = <String, String>{};
+        decoded.forEach((k, v) {
+          final key = k.toString().trim();
+          final val = v?.toString() ?? '';
+          if (key.isNotEmpty && val.isNotEmpty) {
+            out[key] = val;
+          }
+        });
+        return Map<String, String>.unmodifiable(out);
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  String? getSavedRemotePassword(String target) {
+    final key = target.trim();
+    if (key.isEmpty) return null;
+    final val = savedRemotePasswords[key];
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  Future<void> saveRemotePassword(String target, String password) async {
+    final key = target.trim();
+    final pw = password.trim();
+    if (key.isEmpty || pw.isEmpty) return;
+    if (!isEncrypted) {
+      // Fail-closed: never write passwords into an unencrypted box.
+      _ephemeralRemotePasswords = {..._ephemeralRemotePasswords, key: pw};
+      return;
+    }
+    final next = Map<String, String>.from(savedRemotePasswords)..[key] = pw;
+    await _box.put(_remoteSavedPasswordsJsonKey, jsonEncode(next));
+  }
+
+  Future<void> removeRemotePassword(String target) async {
+    final key = target.trim();
+    if (key.isEmpty) return;
+    if (!isEncrypted) {
+      _ephemeralRemotePasswords = Map<String, String>.from(
+        _ephemeralRemotePasswords,
+      )..remove(key);
+      return;
+    }
+    final next = Map<String, String>.from(savedRemotePasswords)..remove(key);
+    if (next.isEmpty) {
+      await _box.delete(_remoteSavedPasswordsJsonKey);
+    } else {
+      await _box.put(_remoteSavedPasswordsJsonKey, jsonEncode(next));
+    }
+  }
+
+  Future<void> clearSavedRemotePasswords() async {
+    _ephemeralRemotePasswords = {};
+    await _box.delete(_remoteSavedPasswordsJsonKey);
+  }
+
   // Drafts & maintenance
   bool isConversationMuted(String conversationId) =>
       _box.get('$_mutedConvPrefix$conversationId', defaultValue: false) as bool;
@@ -587,6 +668,7 @@ class AppPreferences {
   /// `lan_server_url`, `device_id`, `keep_signed_in`, and remembered
   /// credentials (when the user opted in).
   Future<void> clearAllForShiftLogout() async {
+    _ephemeralRemotePasswords = {};
     final preserveCredentials = rememberCredentials;
     final keysToDelete = _box.keys.whereType<String>().where((k) {
       if (k == _lanServerUrlKey ||
@@ -596,7 +678,8 @@ class AppPreferences {
           k == _autoCheckUpdatesKey ||
           k == _updateSourceKey ||
           k == _keepSignedInKey ||
-          k == _rememberCredentialsKey) {
+          k == _rememberCredentialsKey ||
+          k == _remoteClientPrefsJsonKey) {
         return false;
       }
       if (preserveCredentials &&
@@ -626,6 +709,9 @@ class MemoryAppPreferences implements AppPreferences {
 
   @override
   String _ephemeralRefreshToken = '';
+
+  @override
+  Map<String, String> _ephemeralRemotePasswords = {};
 
   @override
   Uint8List? _cachedPinnedCaPem;
@@ -1037,6 +1123,71 @@ class MemoryAppPreferences implements AppPreferences {
   }
 
   @override
+  String get remoteClientPrefsJson =>
+      (_data['remote_client_prefs_json'] as String?) ?? '';
+
+  @override
+  Future<void> setRemoteClientPrefsJson(String json) async {
+    _data['remote_client_prefs_json'] = json;
+  }
+
+  @override
+  Map<String, String> get savedRemotePasswords {
+    final raw = (_data['remote_saved_passwords_json'] as String?) ?? '';
+    if (raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final out = <String, String>{};
+        decoded.forEach((k, v) {
+          final key = k.toString().trim();
+          final val = v?.toString() ?? '';
+          if (key.isNotEmpty && val.isNotEmpty) {
+            out[key] = val;
+          }
+        });
+        return Map<String, String>.unmodifiable(out);
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  @override
+  String? getSavedRemotePassword(String target) {
+    final key = target.trim();
+    if (key.isEmpty) return null;
+    final val = savedRemotePasswords[key];
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  @override
+  Future<void> saveRemotePassword(String target, String password) async {
+    final key = target.trim();
+    final pw = password.trim();
+    if (key.isEmpty || pw.isEmpty) return;
+    final next = Map<String, String>.from(savedRemotePasswords)..[key] = pw;
+    _data['remote_saved_passwords_json'] = jsonEncode(next);
+  }
+
+  @override
+  Future<void> removeRemotePassword(String target) async {
+    final key = target.trim();
+    if (key.isEmpty) return;
+    final next = Map<String, String>.from(savedRemotePasswords)..remove(key);
+    if (next.isEmpty) {
+      _data.remove('remote_saved_passwords_json');
+    } else {
+      _data['remote_saved_passwords_json'] = jsonEncode(next);
+    }
+  }
+
+  @override
+  Future<void> clearSavedRemotePasswords() async {
+    _ephemeralRemotePasswords = {};
+    _data.remove('remote_saved_passwords_json');
+  }
+
+  @override
   bool isConversationMuted(String conversationId) =>
       (_data['muted_conv_$conversationId'] as bool?) ?? false;
 
@@ -1099,7 +1250,8 @@ class MemoryAppPreferences implements AppPreferences {
           k == 'auto_check_updates' ||
           k == 'update_source' ||
           k == 'keep_signed_in' ||
-          k == 'remember_credentials') {
+          k == 'remember_credentials' ||
+          k == 'remote_client_prefs_json') {
         return false;
       }
       if (preserveCredentials &&

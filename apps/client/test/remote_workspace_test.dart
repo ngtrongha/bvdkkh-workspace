@@ -423,16 +423,16 @@ void main() {
   });
 
   testWidgets(
-      'DirectLanPasswordDialog returns typed password or empty string for click-accept',
+      'DirectLanPasswordDialog returns typed password, save flag, or empty string for click-accept',
       (tester) async {
-    String? dialogResult = 'UNSET';
+    DirectLanPasswordResult? dialogResult;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: Builder(
             builder: (ctx) => ElevatedButton(
               onPressed: () async {
-                dialogResult = await showDialog<String>(
+                dialogResult = await showDialog<DirectLanPasswordResult>(
                   context: ctx,
                   builder: (_) => const DirectLanPasswordDialog(
                     target: '10.0.1.160',
@@ -453,16 +453,20 @@ void main() {
       find.byKey(const Key('direct_lan_password_field')),
       '123456',
     );
+    await tester.tap(find.byKey(const Key('direct_lan_save_password_checkbox')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Kết nối'));
     await tester.pumpAndSettle();
-    expect(dialogResult, '123456');
+    expect(dialogResult?.password, '123456');
+    expect(dialogResult?.savePassword, isTrue);
 
-    dialogResult = 'UNSET';
+    dialogResult = null;
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Yêu cầu chấp nhận'));
     await tester.pumpAndSettle();
-    expect(dialogResult, '');
+    expect(dialogResult?.password, '');
+    expect(dialogResult?.savePassword, isFalse);
   });
 
   test('RemoteFileTransferController handles dir_list, progress, done and error', () {
@@ -911,6 +915,9 @@ void main() {
     expect(tabAfterDisp.displays.length, 2);
     expect(tabAfterDisp.activeDisplayResolutions.single.label, '1600x900');
 
+    // Clear the automatic initial set_quality dispatched on peer_info before testing explicit calls.
+    fakeRust.controlPayloads.clear();
+
     // ControlMsg payloads must use snake_case `type` tags matching control.rs
     ctrl.setQuality(
       '10.0.1.160',
@@ -971,6 +978,9 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        ],
         child: MaterialApp(
           home: Scaffold(
             body: Builder(
@@ -1236,5 +1246,138 @@ void main() {
       'unicode': 'a',
       'modifiers': <String>[],
     });
+  });
+
+  test('RemoteClientPrefsController persists settings & saved passwords across restart and auto-applies on peer_info', () async {
+    final sharedPrefs = MemoryAppPreferences();
+
+    // First app session: change quality/display/favorites/recents and save a Direct LAN password.
+    final c1 = ProviderContainer(
+      overrides: [
+        appPreferencesProvider.overrideWithValue(sharedPrefs),
+        rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+      ],
+    );
+    final p1 = c1.read(remoteClientPrefsProvider.notifier);
+    p1.update(
+      qualityPreset: 'saver',
+      customQuality: 60,
+      customFps: 15,
+      adaptiveBitrate: false,
+      maxWidth: 960,
+      preferredCodec: 'vp9',
+      viewMode: 'original',
+      showRemoteCursor: false,
+      showQualityHud: false,
+      muteAudioOnConnect: true,
+      blockInputOnConnect: true,
+      privacyCurtainOnConnect: true,
+      trackpadSpeed: 140,
+    );
+    p1.toggleFavorite('190313878');
+    p1.recordRecent('10.0.1.160', hostname: 'PC-160', ipAddress: '10.0.1.160');
+    await p1.saveDevicePassword('10.0.1.160', 'SavedLanPw#1');
+    c1.dispose();
+
+    // Simulated restart: fresh ProviderContainer reading from the same AppPreferences store.
+    final fakeRust = _FakeRustCore();
+    final c2 = ProviderContainer(
+      overrides: [
+        appPreferencesProvider.overrideWithValue(sharedPrefs),
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(
+              role: UserRole.staff,
+              perms: const [AppPermission.devicesControl],
+            ),
+            accessToken: 'tok-tech',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(c2.dispose);
+
+    final restored = c2.read(remoteClientPrefsProvider);
+    expect(restored.qualityPreset, 'saver');
+    expect(restored.customQuality, 60);
+    expect(restored.customFps, 15);
+    expect(restored.adaptiveBitrate, isFalse);
+    expect(restored.maxWidth, 960);
+    expect(restored.preferredCodec, 'vp9');
+    expect(restored.viewMode, 'original');
+    expect(restored.showRemoteCursor, isFalse);
+    expect(restored.showQualityHud, isFalse);
+    expect(restored.muteAudioOnConnect, isTrue);
+    expect(restored.blockInputOnConnect, isTrue);
+    expect(restored.privacyCurtainOnConnect, isTrue);
+    expect(restored.trackpadSpeed, 140);
+    expect(restored.favoriteCodes, {'190313878'});
+    expect(restored.recentPeers.single.deviceCode, '10.0.1.160');
+    expect(restored.savedPasswordTargets, {'10.0.1.160'});
+    expect(
+      c2.read(remoteClientPrefsProvider.notifier).getSavedPassword('10.0.1.160'),
+      'SavedLanPw#1',
+    );
+
+    // Connect and emit peer_info -> controller must auto-apply saved quality + options.
+    final sessionCtrl = c2.read(remoteSessionProvider.notifier);
+    await sessionCtrl.connectByDeviceCode('10.0.1.160', password: 'SavedLanPw#1');
+    fakeRust.pendingEvents.add(
+      RemoteEventSnapshot(
+        target: '10.0.1.160',
+        kind: 'peer_info',
+        dataJson: jsonEncode({
+          'device_code': '10.0.1.160',
+          'displays': [
+            {
+              'index': 0,
+              'width': 1920,
+              'height': 1080,
+              'name': 'D1',
+              'resolutions': [],
+            },
+          ],
+        }),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(
+      fakeRust.controlPayloads.any(
+        (p) =>
+            p['type'] == 'set_quality' &&
+            p['quality'] == 'saver' &&
+            p['custom_quality'] == 60 &&
+            p['fps'] == 15 &&
+            p['adaptive_bitrate'] == false &&
+            p['max_width'] == 960 &&
+            p['codec'] == 'vp9',
+      ),
+      isTrue,
+    );
+    expect(
+      fakeRust.controlPayloads.any(
+        (p) => p['type'] == 'toggle_option' && p['name'] == 'block_input' && p['value'] == true,
+      ),
+      isTrue,
+    );
+    expect(
+      fakeRust.controlPayloads.any(
+        (p) => p['type'] == 'toggle_option' && p['name'] == 'privacy_mode' && p['value'] == true,
+      ),
+      isTrue,
+    );
+    sessionCtrl.disconnectSession('10.0.1.160');
+
+    // Remove saved password cleans it out immediately.
+    await c2.read(remoteClientPrefsProvider.notifier).removeDevicePassword('10.0.1.160');
+    expect(c2.read(remoteClientPrefsProvider).savedPasswordTargets, isEmpty);
+    expect(
+      c2.read(remoteClientPrefsProvider.notifier).getSavedPassword('10.0.1.160'),
+      isNull,
+    );
   });
 }

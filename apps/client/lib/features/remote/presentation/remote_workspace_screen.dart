@@ -68,7 +68,7 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
     final showingHome = useState(true);
     final connectMode = useState('desktop');
     final viewOnlyActive = useState(false);
-    final privacyActive = useState(false);
+    final privacyActive = useState(clientPrefs.privacyCurtainOnConnect);
     final quickCtrl = useTextEditingController();
 
     useEffect(() {
@@ -126,15 +126,26 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
         if (serverPw != null && serverPw.isNotEmpty) {
           effectivePassword = serverPw;
         } else {
-          final picked = await showDialog<String>(
-            context: context,
-            builder: (_) => DirectLanPasswordDialog(
-              target: code,
-              displayName: displayName,
-            ),
-          );
-          if (picked == null || !context.mounted) return;
-          effectivePassword = picked.isEmpty ? null : picked;
+          final savedPw = clientPrefsCtrl.getSavedPassword(code);
+          if (savedPw != null && savedPw.isNotEmpty) {
+            effectivePassword = savedPw;
+          } else {
+            final res = await showDialog<DirectLanPasswordResult>(
+              context: context,
+              builder: (_) => DirectLanPasswordDialog(
+                target: code,
+                displayName: displayName,
+              ),
+            );
+            if (res == null || !context.mounted) return;
+            if (res.savePassword && res.password.isNotEmpty) {
+              await clientPrefsCtrl.saveDevicePassword(code, res.password);
+            } else if (res.clearSaved) {
+              await clientPrefsCtrl.removeDevicePassword(code);
+            }
+            if (!context.mounted) return;
+            effectivePassword = res.password.isEmpty ? null : res.password;
+          }
         }
       }
       final mode = modeOverride ?? connectMode.value;
@@ -1453,6 +1464,22 @@ class _StitchDirectoryCards extends HookConsumerWidget {
         case 'copy_ip':
           copyText(item.ipAddress, 'địa chỉ IP ${item.ipAddress}');
           break;
+        case 'clear_saved_pw':
+          if (item.ipAddress.isNotEmpty) {
+            prefsCtrl.removeDevicePassword(item.ipAddress);
+          }
+          prefsCtrl.removeDevicePassword(item.deviceCode);
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Đã xóa mật khẩu đã lưu cho ${item.displayName}.',
+                ),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          break;
       }
     }
 
@@ -2153,7 +2180,7 @@ class _WorkstationPeerRow extends StatelessWidget {
   }
 }
 
-class _PeerContextMenu extends StatelessWidget {
+class _PeerContextMenu extends ConsumerWidget {
   const _PeerContextMenu({
     required this.item,
     required this.isFav,
@@ -2167,7 +2194,13 @@ class _PeerContextMenu extends StatelessWidget {
   final ValueChanged<String> onAction;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final savedTargets = ref.watch(
+      remoteClientPrefsProvider.select((p) => p.savedPasswordTargets),
+    );
+    final hasSavedPw =
+        savedTargets.contains(item.deviceCode) ||
+        (item.ipAddress.isNotEmpty && savedTargets.contains(item.ipAddress));
     return PopupMenuButton<String>(
       tooltip: 'Tùy chọn thiết bị',
       padding: EdgeInsets.zero,
@@ -2197,6 +2230,11 @@ class _PeerContextMenu extends StatelessWidget {
         const PopupMenuItem(value: 'copy_id', child: Text('Sao chép ID')),
         if (item.ipAddress.isNotEmpty)
           const PopupMenuItem(value: 'copy_ip', child: Text('Sao chép IP')),
+        if (hasSavedPw)
+          const PopupMenuItem(
+            value: 'clear_saved_pw',
+            child: Text('Xóa mật khẩu đã lưu'),
+          ),
       ],
     );
   }
@@ -2490,19 +2528,42 @@ class _RemoteCanvasView extends HookConsumerWidget {
                       if (isDirect)
                         FilledButton.icon(
                           onPressed: () async {
-                            final picked = await showDialog<String>(
-                              context: context,
-                              builder: (_) => DirectLanPasswordDialog(
-                                target: session.targetDeviceCode,
-                                displayName: session.displayName,
-                                errorHint: session.lastError,
-                              ),
+                            final prefsCtrl = ref.read(
+                              remoteClientPrefsProvider.notifier,
                             );
-                            if (picked == null) return;
+                            final savedPw =
+                                prefsCtrl.getSavedPassword(
+                                  session.targetDeviceCode,
+                                ) ??
+                                '';
+                            final res =
+                                await showDialog<DirectLanPasswordResult>(
+                                  context: context,
+                                  builder: (_) => DirectLanPasswordDialog(
+                                    target: session.targetDeviceCode,
+                                    displayName: session.displayName,
+                                    errorHint: session.lastError,
+                                    initialPassword: savedPw,
+                                    hasSavedPassword: savedPw.isNotEmpty,
+                                  ),
+                                );
+                            if (res == null) return;
+                            if (res.savePassword && res.password.isNotEmpty) {
+                              await prefsCtrl.saveDevicePassword(
+                                session.targetDeviceCode,
+                                res.password,
+                              );
+                            } else if (res.clearSaved) {
+                              await prefsCtrl.removeDevicePassword(
+                                session.targetDeviceCode,
+                              );
+                            }
                             await ctrl.connectByDeviceCode(
                               session.targetDeviceCode,
                               displayName: session.displayName,
-                              password: picked.isEmpty ? null : picked,
+                              password: res.password.isEmpty
+                                  ? null
+                                  : res.password,
                             );
                           },
                           icon: const Icon(Icons.key_outlined, size: 16),

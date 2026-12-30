@@ -194,6 +194,7 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
             }
           }
           final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          final clientPrefs = ref.read(remoteClientPrefsProvider);
           next[ev.target] = prev.copyWith(
             displays: displays.isNotEmpty ? displays : prev.displays,
             currentDisplay: curDisplay,
@@ -201,8 +202,31 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
                 ? activeCodec
                 : prev.activeCodec,
             peerCodecs: peerCodecs ?? prev.peerCodecs,
+            audioMuted: clientPrefs.muteAudioOnConnect || prev.audioMuted,
           );
           state = state.copyWith(sessions: next);
+
+          // Auto-apply saved Remote quality & session options on handshake.
+          try {
+            setQuality(
+              ev.target,
+              quality: clientPrefs.qualityPreset,
+              customQuality: clientPrefs.customQuality,
+              fps: clientPrefs.customFps,
+              adaptiveBitrate: clientPrefs.adaptiveBitrate,
+              maxWidth: clientPrefs.maxWidth,
+              codec: clientPrefs.preferredCodec,
+            );
+            if (clientPrefs.muteAudioOnConnect) {
+              rust.remoteSetAudioMuted(target: ev.target, muted: true);
+            }
+            if (clientPrefs.blockInputOnConnect) {
+              toggleOption(ev.target, name: 'block_input', value: true);
+            }
+            if (clientPrefs.privacyCurtainOnConnect) {
+              toggleOption(ev.target, name: 'privacy_mode', value: true);
+            }
+          } catch (_) {}
         } catch (_) {}
       } else if (ev.kind == 'displays_updated') {
         final prev = state.sessions[ev.target];

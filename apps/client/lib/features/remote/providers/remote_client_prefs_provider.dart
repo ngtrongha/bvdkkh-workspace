@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -16,6 +17,21 @@ final class RecentRemotePeer {
   final String hostname;
   final String ipAddress;
   final int connectedAtMs;
+
+  Map<String, dynamic> toJson() => {
+    'device_code': deviceCode,
+    'hostname': hostname,
+    'ip_address': ipAddress,
+    'connected_at_ms': connectedAtMs,
+  };
+
+  factory RecentRemotePeer.fromJson(Map<String, dynamic> json) =>
+      RecentRemotePeer(
+        deviceCode: json['device_code'] as String? ?? '',
+        hostname: json['hostname'] as String? ?? '',
+        ipAddress: json['ip_address'] as String? ?? '',
+        connectedAtMs: (json['connected_at_ms'] as num?)?.toInt() ?? 0,
+      );
 }
 
 final class LanDiscoveredPeer {
@@ -74,6 +90,7 @@ final class RemoteClientPrefs {
     this.autoPrintWithoutDialog = false,
     this.favoriteCodes = const {},
     this.recentPeers = const [],
+    this.savedPasswordTargets = const {},
     this.lanPeers = const [],
     this.isScanningLan = false,
     this.gridView = true,
@@ -138,6 +155,7 @@ final class RemoteClientPrefs {
 
   final Set<String> favoriteCodes;
   final List<RecentRemotePeer> recentPeers;
+  final Set<String> savedPasswordTargets;
   final List<LanDiscoveredPeer> lanPeers;
   final bool isScanningLan;
   final bool gridView;
@@ -165,6 +183,8 @@ final class RemoteClientPrefs {
     'preferred_printer_name': preferredPrinterName,
     'auto_print_without_dialog': autoPrintWithoutDialog,
     'grid_view': gridView,
+    'favorite_codes': favoriteCodes.toList(),
+    'recent_peers': recentPeers.map((p) => p.toJson()).toList(),
   };
 
   factory RemoteClientPrefs.fromJson(Map<String, dynamic> json) =>
@@ -209,6 +229,25 @@ final class RemoteClientPrefs {
         autoPrintWithoutDialog:
             json['auto_print_without_dialog'] as bool? ?? false,
         gridView: json['grid_view'] as bool? ?? true,
+        favoriteCodes: (json['favorite_codes'] is List)
+            ? (json['favorite_codes'] as List)
+                  .whereType<String>()
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty)
+                  .toSet()
+            : const {},
+        recentPeers: (json['recent_peers'] is List)
+            ? (json['recent_peers'] as List)
+                  .whereType<Map>()
+                  .map(
+                    (m) => RecentRemotePeer.fromJson(
+                      m.map((k, v) => MapEntry(k.toString(), v)),
+                    ),
+                  )
+                  .where((p) => p.deviceCode.isNotEmpty)
+                  .take(20)
+                  .toList()
+            : const [],
       );
 
   RemoteClientPrefs copyWith({
@@ -235,6 +274,7 @@ final class RemoteClientPrefs {
     bool? autoPrintWithoutDialog,
     Set<String>? favoriteCodes,
     List<RecentRemotePeer>? recentPeers,
+    Set<String>? savedPasswordTargets,
     List<LanDiscoveredPeer>? lanPeers,
     bool? isScanningLan,
     bool? gridView,
@@ -269,6 +309,7 @@ final class RemoteClientPrefs {
         autoPrintWithoutDialog ?? this.autoPrintWithoutDialog,
     favoriteCodes: favoriteCodes ?? this.favoriteCodes,
     recentPeers: recentPeers ?? this.recentPeers,
+    savedPasswordTargets: savedPasswordTargets ?? this.savedPasswordTargets,
     lanPeers: lanPeers ?? this.lanPeers,
     isScanningLan: isScanningLan ?? this.isScanningLan,
     gridView: gridView ?? this.gridView,
@@ -277,7 +318,64 @@ final class RemoteClientPrefs {
 
 class RemoteClientPrefsController extends Notifier<RemoteClientPrefs> {
   @override
-  RemoteClientPrefs build() => const RemoteClientPrefs();
+  RemoteClientPrefs build() {
+    final prefs = ref.read(appPreferencesProvider);
+    RemoteClientPrefs loaded = const RemoteClientPrefs();
+    final raw = prefs.remoteClientPrefsJson;
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          loaded = RemoteClientPrefs.fromJson(
+            decoded.map((k, v) => MapEntry(k.toString(), v)),
+          );
+        }
+      } catch (_) {}
+    }
+    return loaded.copyWith(
+      savedPasswordTargets: prefs.savedRemotePasswords.keys.toSet(),
+    );
+  }
+
+  void _persistPrefs(RemoteClientPrefs next) {
+    unawaited(
+      ref
+          .read(appPreferencesProvider)
+          .setRemoteClientPrefsJson(jsonEncode(next.toJson())),
+    );
+  }
+
+  String? getSavedPassword(String target) =>
+      ref.read(appPreferencesProvider).getSavedRemotePassword(target);
+
+  Future<void> saveDevicePassword(String target, String password) async {
+    final clean = target.trim();
+    final pw = password.trim();
+    if (clean.isEmpty || pw.isEmpty) return;
+    await ref.read(appPreferencesProvider).saveRemotePassword(clean, pw);
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      savedPasswordTargets: ref
+          .read(appPreferencesProvider)
+          .savedRemotePasswords
+          .keys
+          .toSet(),
+    );
+  }
+
+  Future<void> removeDevicePassword(String target) async {
+    final clean = target.trim();
+    if (clean.isEmpty) return;
+    await ref.read(appPreferencesProvider).removeRemotePassword(clean);
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      savedPasswordTargets: ref
+          .read(appPreferencesProvider)
+          .savedRemotePasswords
+          .keys
+          .toSet(),
+    );
+  }
 
   void update({
     String? viewMode,
@@ -327,6 +425,7 @@ class RemoteClientPrefsController extends Notifier<RemoteClientPrefs> {
       autoPrintWithoutDialog: autoPrintWithoutDialog,
       gridView: gridView,
     );
+    _persistPrefs(state);
   }
 
   void toggleFavorite(String deviceCode) {
@@ -337,6 +436,7 @@ class RemoteClientPrefsController extends Notifier<RemoteClientPrefs> {
       next.add(code);
     }
     state = state.copyWith(favoriteCodes: next);
+    _persistPrefs(state);
   }
 
   void recordRecent(
@@ -356,6 +456,7 @@ class RemoteClientPrefsController extends Notifier<RemoteClientPrefs> {
       ...state.recentPeers.where((p) => p.deviceCode != code),
     ];
     state = state.copyWith(recentPeers: next.take(20).toList());
+    _persistPrefs(state);
   }
 
   Future<void> scanLanPeers() async {
