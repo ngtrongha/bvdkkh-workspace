@@ -1,0 +1,11 @@
+[package]
+name = "workspace-input"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+workspace-proto = { path = "../workspace_proto" }
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

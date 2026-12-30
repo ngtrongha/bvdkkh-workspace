@@ -1,0 +1,12 @@
+[package]
+name = "workspace-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+workspace-proto = { path = "../workspace_proto" }
+bytes.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

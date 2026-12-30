@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="BVDKKH Workspace Admin - Cổng quản trị CNTT nội viện (Air-Gapped LAN)">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="BVDKKH Workspace Admin">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png?v=20260825">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png?v=20260825"/>
+
+  <title>BVDKKH Workspace Admin</title>
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #141517;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      background-color: #141517;
+      opacity: 1;
+      transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    #loading.fade-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .logo-wrapper {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 20px;
+    }
+
+    .logo-container {
+      width: 72px;
+      height: 72px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      border: 1px solid rgba(237, 238, 240, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .logo-container img {
+      width: 60px;
+      height: 60px;
+      object-fit: contain;
+    }
+
+    .splash-text {
+      text-align: center;
+    }
+
+    .splash-title {
+      font-size: 16px;
+      font-weight: 500;
+      color: #EDEEF0;
+      letter-spacing: 0;
+      margin: 0 0 4px;
+    }
+
+    .splash-subtitle {
+      font-size: 13px;
+      font-weight: 400;
+      color: #A5ABB4;
+      margin: 0;
+    }
+
+    .loading-track {
+      width: 140px;
+      height: 2px;
+      border-radius: 2px;
+      background: rgba(237, 238, 240, 0.08);
+      overflow: hidden;
+      margin-top: 24px;
+    }
+
+    .loading-bar {
+      width: 48px;
+      height: 100%;
+      border-radius: 2px;
+      background: #2AB5A3;
+      animation: bar-slide 1.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    @keyframes bar-slide {
+      0%   { transform: translateX(-48px); }
+      100% { transform: translateX(140px); }
+    }
+  </style>
+</head>
+<body>
+  <!-- Branded loading screen -->
+  <div id="loading">
+    <div class="logo-wrapper">
+      <div class="logo-container">
+        <img src="icons/Icon-192.png?v=20260825" alt="BVĐK Khánh Hòa">
+      </div>
+    </div>
+    <div class="splash-text">
+      <p class="splash-title">Bệnh viện Đa khoa Khánh Hòa</p>
+      <p class="splash-subtitle">Cổng điều phối CNTT nội viện</p>
+    </div>
+    <div class="loading-track">
+      <div class="loading-bar"></div>
+    </div>
+  </div>
+
+  <script src="bootstrap_cleanup.js" defer></script>
+  <script src="flutter_bootstrap.js?v=20260825_1805" async></script>
+</body>
+</html>
+

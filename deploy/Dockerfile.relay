@@ -1,0 +1,26 @@
+# Multi-stage build for BVDKKH Workspace Relay (Rust Edition 2024, Ed25519 JWT verifier)
+FROM rust:1-bookworm AS builder
+
+WORKDIR /src
+
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates crates
+COPY services services
+
+RUN cargo build --release --locked --package workspace-relay
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --create-home --uid 10001 appuser
+
+WORKDIR /app
+COPY --from=builder /src/target/release/workspace-relay /app/workspace-relay
+RUN chown -R appuser:appuser /app
+USER appuser
+
+EXPOSE 21126 21127 21128 21129
+
+ENTRYPOINT ["/app/workspace-relay"]

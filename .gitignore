@@ -1,0 +1,24 @@
+# Build artifacts & caches
+target/
+dist/
+**/build/
+**/.dart_tool/
+**/.flutter-plugins-dependencies
+**/pubspec.lock.bak
+AutoInstallerTests.exe
+*.log
+
+# Runtime secrets & generated certificates (NEVER commit!)
+deploy/.env
+deploy/certs/*.key
+deploy/certs/*.srl
+deploy/certs/*.crt
+deploy/certs/*.sha256
+deploy/releases/*
+!deploy/releases/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,161 @@
+name: BVDKKH Workspace CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  forensic-security-guard:
+    name: Forensic Air-Gapped Security Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Enforce zero Go, zero Win7, zero public Internet refs
+        run: |
+          set -euo pipefail
+          if find . -name '*.go' -not -path './.git/*' | grep -q .; then
+            echo "ERROR: Go files are forbidden in BVDKKH Workspace"
+            exit 1
+          fi
+          if grep -RInE 'danhba\.bvkhanhhoa\.cloud|turnstile|cloudflared|api\.telegram\.org|i686-pc-windows-msvc|bvdkkh-host-win7' \
+            crates services apps/client/lib apps/web_admin/lib apps/web_admin/web deploy tools packaging .github/workflows/release.yml; then
+            echo "ERROR: Forbidden legacy/public reference detected"
+            exit 1
+          fi
+          echo "Forensic guard passed."
+
+  rust-workspace:
+    name: Rust Workspace (fmt, clippy, test, audit)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: bvdkkh
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: bvdkkh_workspace_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U bvdkkh -d bvdkkh_workspace_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://bvdkkh:ci_test_password@127.0.0.1:5432/bvdkkh_workspace_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: cargo-audit
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy strict check
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run cargo audit
+        run: cargo audit
+
+  windows-host-and-installer:
+    name: Windows 10/11 x64 Host & Auto-Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Build workspace-host release (x64)
+        run: cargo build --release --locked -p workspace-host
+
+      - name: Build Auto-Installer & run C# unit tests
+        shell: pwsh
+        run: |
+          cmd /c tools\auto-installer\build.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /target:exe /platform:x64 /main:BVDKKH.Workspace.AutoInstaller.AutoInstallerTests `
+            /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+            /r:System.ServiceProcess.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll `
+            /out:AutoInstallerTests.exe `
+            tools/auto-installer/Program.cs tools/auto-installer/DeviceIdentity.cs `
+            tools/auto-installer/InstalledServices.cs tools/auto-installer/tests/AutoInstallerTests.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\AutoInstallerTests.exe
+          $rc = $LASTEXITCODE
+          Remove-Item .\AutoInstallerTests.exe -ErrorAction SilentlyContinue
+          exit $rc
+
+      - name: Syntax-check packaging script
+        shell: pwsh
+        run: |
+          $errs = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\packaging\windows\package-release.ps1", [ref]$null, [ref]$errs) | Out-Null
+          if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }
+
+  flutter-client:
+    name: Flutter Unified Client (analyze & test)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install Flutter stable
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.47.7"
+          cache: true
+
+      - name: Analyze & test apps/client
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --timeout 30s -j 1
+
+  flutter-web-admin:
+    name: Flutter WebAdmin (analyze, test, build web)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Flutter stable
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.47.7"
+          cache: true
+
+      - name: Analyze, test & build apps/web_admin
+        working-directory: apps/web_admin
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --timeout 30s -j 1
+          flutter build web --release

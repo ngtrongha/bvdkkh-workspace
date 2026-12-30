@@ -1,0 +1,270 @@
+# BVDKKH Workspace — Unified Air-Gapped Linux Docker Stack
+# Zero public internet dependencies. All secrets must be supplied via deploy/.env
+# (copy from deploy/.env.example and generate strong values offline).
+
+name: bvdkkh-workspace
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+    compress: "true"
+
+networks:
+  hospital_internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  valkey_data:
+  minio_data:
+  caddy_data:
+  caddy_config:
+  caddy_logs:
+  server_logs:
+  workspace_packages:
+  workspace_wallpaper:
+  workspace_tasks:
+  clamav_db:
+
+services:
+  caddy:
+    image: caddy:2.9.1-alpine
+    container_name: bvdkkh-workspace-caddy
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    ports:
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/etc/caddy/certs:ro
+      - ../apps/web_admin/build/web:/srv/web_admin:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - caddy_logs:/var/log/caddy
+    environment:
+      HOSPITAL_DOMAIN: ${HOSPITAL_DOMAIN:-workspace.bvdkkh.local}
+    depends_on:
+      workspace_server:
+        condition: service_healthy
+      workspace_relay:
+        condition: service_started
+      livekit:
+        condition: service_started
+    networks:
+      - hospital_internal
+
+  workspace_server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: bvdkkh/workspace-server:1.0.0
+    container_name: bvdkkh-workspace-server
+    restart: unless-stopped
+    mem_limit: 2g
+    logging: *default-logging
+    environment:
+      APP_ENV: production
+      BIND_ADDR: 0.0.0.0:8080
+      RUST_LOG: info,tower_http=warn,sqlx=warn
+      LOG_DIR: /var/log/bvdkkh
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-30}
+      LOG_MAX_FILE_MB: ${LOG_MAX_FILE_MB:-50}
+      DATABASE_URL: postgres://${POSTGRES_USER:-bvdkkh}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-bvdkkh_workspace}
+      DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-50}
+      GC_INTERVAL_SECONDS: ${GC_INTERVAL_SECONDS:-3600}
+      VALKEY_URL: redis://:${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}@valkey:6379/0
+      ENVELOPE_MASTER_KEY_HEX: ${ENVELOPE_MASTER_KEY_HEX:?ENVELOPE_MASTER_KEY_HEX is required}
+      ENVELOPE_KEY_VERSION: ${ENVELOPE_KEY_VERSION:-1}
+      ENVELOPE_PREVIOUS_KEYS: ${ENVELOPE_PREVIOUS_KEYS:-}
+      JWT_ED25519_PRIVATE_KEY_B64: ${JWT_ED25519_PRIVATE_KEY_B64:?JWT_ED25519_PRIVATE_KEY_B64 is required}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+      RELAY_WS_URL: wss://${HOSPITAL_DOMAIN:-workspace.bvdkkh.local}/ws/bvdkkh
+      RELAY_INTERNAL_URL: http://workspace_relay:21129
+      BVDKKH_RELAY_INTERNAL_SECRET: ${BVDKKH_RELAY_INTERNAL_SECRET:?BVDKKH_RELAY_INTERNAL_SECRET is required}
+      LIVEKIT_URL: wss://${HOSPITAL_DOMAIN:-workspace.bvdkkh.local}/livekit
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      TURN_URL: turn:${HOSPITAL_DOMAIN:-workspace.bvdkkh.local}:3478
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?TURN_SHARED_SECRET is required}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-bvdkkh-minio}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      MINIO_BUCKET: ${MINIO_BUCKET:-bvdkkh-workspace-media}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      CLAMAV_ADDR: clamav:3310
+      CLAMAV_REQUIRED: ${CLAMAV_REQUIRED:-false}
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      RELEASES_DIR: /app/releases
+      PACKAGES_DIR: /app/data/packages
+      WALLPAPER_DIR: /app/data/wallpaper
+      TASK_ATTACHMENTS_DIR: /app/data/task_attachments
+    volumes:
+      - ./releases:/app/releases:ro
+      - server_logs:/var/log/bvdkkh
+      - workspace_packages:/app/data/packages
+      - workspace_wallpaper:/app/data/wallpaper
+      - workspace_tasks:/app/data/task_attachments
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - hospital_internal
+
+  workspace_relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.relay
+    image: bvdkkh/workspace-relay:1.0.0
+    container_name: bvdkkh-workspace-relay
+    restart: unless-stopped
+    mem_limit: 1g
+    logging: *default-logging
+    ports:
+      - "21126:21126/tcp"
+      - "21127:21127/tcp"
+    environment:
+      RUST_LOG: workspace_relay=info
+      BVDKKH_RELAY_WS_ADDR: 0.0.0.0:21128
+      BVDKKH_RELAY_TCP_SIGNAL_ADDR: 0.0.0.0:21126
+      BVDKKH_RELAY_TCP_MEDIA_ADDR: 0.0.0.0:21127
+      BVDKKH_RELAY_INTERNAL_ADDR: 0.0.0.0:21129
+      WORKSPACE_RELAY_ED25519_PUBLIC_KEY_B64: ${WORKSPACE_RELAY_ED25519_PUBLIC_KEY_B64:?WORKSPACE_RELAY_ED25519_PUBLIC_KEY_B64 is required}
+      BVDKKH_RELAY_INTERNAL_SECRET: ${BVDKKH_RELAY_INTERNAL_SECRET:?BVDKKH_RELAY_INTERNAL_SECRET is required}
+      BVDKKH_RELAY_MAX_QUEUE_FRAMES: ${BVDKKH_RELAY_MAX_QUEUE_FRAMES:-256}
+      BVDKKH_RELAY_SESSION_IDLE_SECS: ${BVDKKH_RELAY_SESSION_IDLE_SECS:-120}
+      BVDKKH_RELAY_HOST_TIMEOUT_SECS: ${BVDKKH_RELAY_HOST_TIMEOUT_SECS:-60}
+    networks:
+      - hospital_internal
+
+  postgres:
+    image: postgres:17.4-alpine
+    container_name: bvdkkh-workspace-postgres
+    restart: unless-stopped
+    mem_limit: 2g
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "work_mem=8MB", "-c", "maintenance_work_mem=128MB"]
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bvdkkh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-bvdkkh_workspace}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bvdkkh} -d ${POSTGRES_DB:-bvdkkh_workspace}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - hospital_internal
+
+  valkey:
+    image: valkey/valkey:8.0.2-alpine
+    container_name: bvdkkh-workspace-valkey
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}"]
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - hospital_internal
+
+  minio:
+    image: pgsty/minio:RELEASE.2025-02-18T16-25-55Z
+    container_name: bvdkkh-workspace-minio
+    restart: unless-stopped
+    mem_limit: 1g
+    logging: *default-logging
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-bvdkkh-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - hospital_internal
+
+  livekit:
+    image: livekit/livekit-server:v1.8.4
+    container_name: bvdkkh-workspace-livekit
+    restart: unless-stopped
+    mem_limit: 1g
+    logging: *default-logging
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7881:7881/tcp"
+      - "50000-50200:50000-50200/udp"
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}"
+    networks:
+      - hospital_internal
+
+  coturn:
+    image: coturn/coturn:4.6.3-r0-alpine
+    container_name: bvdkkh-workspace-coturn
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    network_mode: host
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command:
+      - -c
+      - /etc/coturn/turnserver.conf
+      - --static-auth-secret=${TURN_SHARED_SECRET:?TURN_SHARED_SECRET is required}
+      - --listening-ip=${HOSPITAL_LAN_IP:-172.16.3.28}
+      - --relay-ip=${HOSPITAL_LAN_IP:-172.16.3.28}
+
+  clamav:
+    profiles: ["clamav"]
+    image: clamav/clamav:1.4.2
+    container_name: bvdkkh-workspace-clamav
+    restart: unless-stopped
+    mem_limit: 2g
+    logging: *default-logging
+    environment:
+      CLAMAV_NO_FRESHCLAMD: "true"
+      CLAMAV_NO_MILTERD: "true"
+    volumes:
+      - clamav_db:/var/lib/clamav
+    networks:
+      - hospital_internal
+
+  senocr-worker:
+    profiles: ["ocr"]
+    image: bvdkkh/senocr-worker:1.0.0
+    container_name: bvdkkh-workspace-senocr
+    restart: unless-stopped
+    mem_limit: 2g
+    logging: *default-logging
+    environment:
+      AIRGAPPED: "true"
+      BIND_ADDR: 0.0.0.0:8090
+    networks:
+      - hospital_internal

@@ -1,0 +1,24 @@
+[package]
+name = "workspace-transport"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+workspace-crypto = { path = "../workspace_crypto" }
+workspace-proto = { path = "../workspace_proto" }
+bytes.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+workspace-capture = { path = "../workspace_capture" }
+workspace-codec = { path = "../workspace_codec" }
+workspace-relay = { path = "../workspace_relay" }

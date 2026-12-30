@@ -1,0 +1,122 @@
+name: BVDKKH Workspace Release (Win10/11 x64, WebAdmin, Android, Docker)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    name: Build Windows 10/11 x64 Package
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install Flutter stable
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.47.7"
+          cache: true
+
+      - name: Build workspace-host.exe (x64)
+        run: cargo build --release --locked -p workspace-host
+
+      - name: Build Flutter client Windows x64 release
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Build Auto-Installer (x64)
+        shell: cmd
+        run: tools\auto-installer\build.bat
+
+      - name: Package Windows x64 LAN release & SHA256SUMS
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq 'main') { $ver = '1.0.0' }
+          .\packaging\windows\package-release.ps1 -Version $ver -BuildNumber "${{ github.run_number }}"
+
+      - name: Upload Windows x64 artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bvdkkh-workspace-windows-x64
+          path: dist/windows-x64/*
+
+  build-web-admin:
+    name: Build WebAdmin Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Flutter stable
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.47.7"
+          cache: true
+
+      - name: Build WebAdmin
+        working-directory: apps/web_admin
+        run: |
+          flutter pub get
+          flutter build web --release
+
+      - name: Upload WebAdmin artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bvdkkh-workspace-web-admin
+          path: apps/web_admin/build/web
+
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install Flutter stable
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.47.7"
+          cache: true
+
+      - name: Build Android APK release
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bvdkkh-workspace-android-apk
+          path: apps/client/build/app/outputs/flutter-apk/app-release.apk
+
+  validate-docker-images:
+    name: Validate Docker Server & Relay Builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build workspace-server image
+        run: docker build -f deploy/Dockerfile.server -t bvdkkh/workspace-server:ci .
+
+      - name: Build workspace-relay image
+        run: docker build -f deploy/Dockerfile.relay -t bvdkkh/workspace-relay:ci .

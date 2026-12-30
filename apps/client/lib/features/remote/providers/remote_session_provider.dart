@@ -1,0 +1,302 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+import '../../auth/providers/auth_providers.dart';
+import '../../chat/providers/chat_providers.dart';
+import '../domain/remote_models.dart';
+import 'remote_file_transfer_provider.dart';
+
+final class RemoteWorkspaceState {
+  const RemoteWorkspaceState({
+    this.sessions = const {},
+    this.activeTarget,
+    this.showFileTransfer = false,
+    this.lastError,
+  });
+
+  final Map<String, RemoteSessionTabState> sessions;
+  final String? activeTarget;
+  final bool showFileTransfer;
+  final String? lastError;
+
+  RemoteSessionTabState? get activeSession =>
+      activeTarget == null ? null : sessions[activeTarget!];
+
+  RemoteWorkspaceState copyWith({
+    Map<String, RemoteSessionTabState>? sessions,
+    String? activeTarget,
+    bool clearActive = false,
+    bool? showFileTransfer,
+    String? lastError,
+    bool clearError = false,
+  }) => RemoteWorkspaceState(
+    sessions: sessions ?? this.sessions,
+    activeTarget: clearActive ? null : (activeTarget ?? this.activeTarget),
+    showFileTransfer: showFileTransfer ?? this.showFileTransfer,
+    lastError: clearError ? null : (lastError ?? this.lastError),
+  );
+}
+
+/// Replaces legacy `ClientBloc` with a Riverpod 3 `Notifier`.
+class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
+  Timer? _pollTimer;
+
+  @override
+  RemoteWorkspaceState build() {
+    ref.onDispose(() {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    });
+    return const RemoteWorkspaceState();
+  }
+
+  void _ensurePolling() {
+    if (_pollTimer != null) return;
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+      if (!ref.mounted || state.sessions.isEmpty) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        return;
+      }
+      _pollOnce();
+    });
+  }
+
+  void _pollOnce() {
+    final rust = ref.read(rustCoreServiceProvider);
+    for (final ev in rust.remotePollEvents()) {
+      if (ev.kind.startsWith('file_')) {
+        ref
+            .read(remoteFileTransferProvider.notifier)
+            .handleBridgeEvent(ev.kind, ev.dataJson);
+      } else if (ev.kind == 'session_closed') {
+        final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+        final prev = next[ev.target];
+        if (prev != null) {
+          final decoded = jsonDecode(ev.dataJson);
+          final err = decoded is Map<String, dynamic>
+              ? decoded['error'] as String?
+              : null;
+          next[ev.target] = prev.copyWith(
+            connected: false,
+            connecting: false,
+            lastError: err,
+          );
+          state = state.copyWith(sessions: next);
+        }
+      }
+    }
+
+    final active = state.activeTarget;
+    if (active == null) return;
+    final st = rust.remoteStatus(target: active);
+    final frame = rust.remotePollFrame(target: active);
+    final prev = state.sessions[active];
+    if (prev == null) return;
+
+    final updated = prev.copyWith(
+      connected: st.connected,
+      connecting: st.connecting,
+      fps: st.fps,
+      rttMs: st.rttMs,
+      activeCodec: st.activeCodec,
+      lastError: st.lastError,
+      clearError: st.lastError == null,
+      frameSeq: frame?.frameSeq ?? prev.frameSeq,
+      width: frame?.width ?? prev.width,
+      height: frame?.height ?? prev.height,
+      rgba: frame?.rgba ?? prev.rgba,
+    );
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[active] = updated;
+    state = state.copyWith(sessions: next);
+  }
+
+  void selectSession(String targetDeviceCode) {
+    if (state.sessions.containsKey(targetDeviceCode)) {
+      state = state.copyWith(activeTarget: targetDeviceCode);
+    }
+  }
+
+  void toggleFileTransfer() {
+    state = state.copyWith(showFileTransfer: !state.showFileTransfer);
+  }
+
+  Future<bool> connectByDeviceCode(
+    String deviceCode, {
+    String displayName = '',
+    String mode = 'desktop',
+    int? supportTicketId,
+  }) => _connectIssued(
+    deviceCode: deviceCode.trim(),
+    displayName: displayName,
+    mode: mode,
+    supportTicketId: supportTicketId,
+  );
+
+  /// 1-click remote control by staff `user_id` directly from Chat or Support Ticket.
+  Future<bool> connectToUser(
+    String userId, {
+    String displayName = '',
+    String mode = 'desktop',
+    int? supportTicketId,
+  }) => _connectIssued(
+    userId: userId.trim(),
+    displayName: displayName,
+    mode: mode,
+    supportTicketId: supportTicketId,
+  );
+
+  Future<bool> _connectIssued({
+    String? deviceCode,
+    String? userId,
+    String displayName = '',
+    String mode = 'desktop',
+    int? supportTicketId,
+  }) async {
+    final auth = ref.read(authControllerProvider);
+    final token = auth.accessToken;
+    if (token == null || token.isEmpty) {
+      state = state.copyWith(lastError: 'Vui lòng đăng nhập lại máy chủ LAN.');
+      return false;
+    }
+    state = state.copyWith(clearError: true);
+    try {
+      final prefs = ref.read(appPreferencesProvider);
+      final api = ref.read(hospitalApiClientProvider);
+      final issued = await api.requestRemoteSessionToken(
+        baseUrl: prefs.lanServerUrl,
+        accessToken: token,
+        deviceCode: deviceCode,
+        userId: userId,
+        mode: mode,
+        supportTicketId: supportTicketId,
+      );
+      if (!ref.mounted) return false;
+      final target = issued.targetDeviceCode;
+      final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+      next[target] = RemoteSessionTabState(
+        targetDeviceCode: target,
+        displayName: displayName.isNotEmpty ? displayName : target,
+        connecting: true,
+        isVip: issued.isVipTarget,
+      );
+      state = state.copyWith(
+        sessions: next,
+        activeTarget: target,
+        clearError: true,
+      );
+
+      final rust = ref.read(rustCoreServiceProvider);
+      final sigUrl = issued.relayWsUrl.replaceFirst(
+        '/ws/bvdkkh/relay',
+        '/ws/bvdkkh/signal',
+      );
+      final relUrl = sigUrl.replaceFirst(
+        '/ws/bvdkkh/signal',
+        '/ws/bvdkkh/relay',
+      );
+      rust.remoteInit(
+        deviceCode: ref.read(boundDeviceCodeProvider) ?? '',
+        relayWsUrl: sigUrl,
+        apiInternalUrl: prefs.lanServerUrl,
+        apiAuthToken: token,
+      );
+      rust.remoteConnect(
+        target: target,
+        sessionToken: issued.relayToken,
+        sessionId: issued.sessionId,
+        viewerName: auth.user?.fullName,
+        signalWsUrl: sigUrl,
+        relayWsUrl: relUrl,
+        mode: mode,
+      );
+      _ensurePolling();
+      return true;
+    } catch (err) {
+      if (!ref.mounted) return false;
+      state = state.copyWith(lastError: err.toString());
+      return false;
+    }
+  }
+
+  void disconnectSession(String targetDeviceCode) {
+    ref.read(rustCoreServiceProvider).remoteDisconnect(target: targetDeviceCode);
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions)
+      ..remove(targetDeviceCode);
+    state = state.copyWith(
+      sessions: next,
+      activeTarget: next.isEmpty ? null : next.keys.first,
+      clearActive: next.isEmpty,
+    );
+  }
+
+  void disconnectAll() {
+    ref.read(rustCoreServiceProvider).remoteDisconnectAll();
+    state = const RemoteWorkspaceState();
+  }
+
+  void toggleMute(String targetDeviceCode) {
+    final cur = state.sessions[targetDeviceCode];
+    if (cur == null) return;
+    final muted = !cur.audioMuted;
+    ref
+        .read(rustCoreServiceProvider)
+        .remoteSetAudioMuted(target: targetDeviceCode, muted: muted);
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = cur.copyWith(audioMuted: muted);
+    state = state.copyWith(sessions: next);
+  }
+
+  void sendMouseEvent({
+    required String targetDeviceCode,
+    required int mask,
+    required int x,
+    required int y,
+  }) {
+    ref
+        .read(rustCoreServiceProvider)
+        .remoteSendInputJson(
+          target: targetDeviceCode,
+          inputJson: jsonEncode({
+            'kind': 'mouse',
+            'mask': mask,
+            'x': x,
+            'y': y,
+            'modifiers': const <String>[],
+          }),
+        );
+  }
+
+  void sendSystemAction(String targetDeviceCode, String action) {
+    ref
+        .read(rustCoreServiceProvider)
+        .remoteSendControlJson(
+          target: targetDeviceCode,
+          controlJson: jsonEncode({
+            'kind': 'system_action',
+            'action': action,
+          }),
+        );
+  }
+}
+
+final remoteSessionProvider =
+    NotifierProvider<RemoteSessionController, RemoteWorkspaceState>(
+      RemoteSessionController.new,
+    );
+
+/// Stores the workstation `device_code` cryptographically bound via IPC after login.
+class BoundDeviceCodeNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void setCode(String? code) => state = code;
+}
+
+final boundDeviceCodeProvider =
+    NotifierProvider<BoundDeviceCodeNotifier, String?>(
+      BoundDeviceCodeNotifier.new,
+    );

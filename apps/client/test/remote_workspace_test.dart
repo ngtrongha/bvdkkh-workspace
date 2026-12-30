@@ -1,0 +1,386 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:bvdkkh_workspace/data/local/db/app_database.dart';
+import 'package:bvdkkh_workspace/data/local/preferences/app_preferences.dart';
+import 'package:bvdkkh_workspace/data/remote/rust_core_service.dart';
+import 'package:bvdkkh_workspace/domain/models/staff_user.dart';
+import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
+import 'package:bvdkkh_workspace/features/chat/presentation/chat_shell_screen.dart';
+import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
+import 'package:bvdkkh_workspace/features/remote/presentation/support_ticket_dialog.dart';
+import 'package:bvdkkh_workspace/features/remote/providers/remote_directory_provider.dart';
+import 'package:bvdkkh_workspace/features/remote/providers/remote_file_transfer_provider.dart';
+import 'package:bvdkkh_workspace/features/remote/providers/remote_session_provider.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+final class _FakeRustCore extends DartFallbackRustCoreService {
+  _FakeRustCore({this.httpHandler});
+
+  final Future<LanHttpResult> Function(
+    String method,
+    String url,
+    String? bearerToken,
+    String? bodyJson,
+  )? httpHandler;
+
+  final List<String> connectedTargets = [];
+  final List<String> disconnectedTargets = [];
+
+  @override
+  Future<LanHttpResult> lanHttpRequest({
+    required String method,
+    required String url,
+    String? bearerToken,
+    String? bodyJson,
+    Uint8List? pinnedCaPem,
+  }) async {
+    if (httpHandler != null) {
+      return httpHandler!(method, url, bearerToken, bodyJson);
+    }
+    return const LanHttpResult(statusCode: 200, body: '{}');
+  }
+
+  @override
+  void remoteConnect({
+    required String target,
+    String? sessionToken,
+    String? sessionId,
+    String? viewerName,
+    String? signalWsUrl,
+    String? relayWsUrl,
+    String? mode,
+    bool stopOthers = false,
+  }) {
+    connectedTargets.add(target);
+  }
+
+  @override
+  void remoteDisconnect({String? target}) {
+    if (target != null) disconnectedTargets.add(target);
+  }
+
+  @override
+  String hostIpcCommand({String? dataDir, required String reqJson}) =>
+      '{"ok":true,"device_code":"102938475"}';
+}
+
+StaffUser _makeUser({
+  required UserRole role,
+  List<AppPermission> perms = const [],
+  String code = 'NV001',
+  String name = 'Nhan vien Test',
+}) => StaffUser(
+  id: '00000000-0000-4000-8000-000000000099',
+  employeeCode: code,
+  fullName: name,
+  title: 'Test',
+  departmentId: '00000000-0000-4000-8000-000000000010',
+  role: role,
+  permissions: perms,
+);
+
+void main() {
+  test('AppPermission wire round-trip and RBAC matrix for Remote', () {
+    for (final perm in AppPermission.values) {
+      expect(AppPermissionX.fromWire(perm.wireValue), perm);
+    }
+    expect(AppPermission.values.length, 22);
+
+    final doctor = _makeUser(
+      role: UserRole.doctor,
+      perms: const [AppPermission.createGroupChat, AppPermission.sendUrgentAlert],
+    );
+    expect(doctor.canControlRemoteDevices, isFalse);
+    expect(doctor.canViewDevices, isFalse);
+
+    final tech = _makeUser(
+      role: UserRole.staff,
+      perms: const [AppPermission.devicesView, AppPermission.devicesControl],
+    );
+    expect(tech.canControlRemoteDevices, isTrue);
+    expect(tech.canViewDevices, isTrue);
+
+    final admin = _makeUser(role: UserRole.admin);
+    expect(admin.canControlRemoteDevices, isTrue);
+  });
+
+  test('RemoteDirectoryController loads and filters managed devices', () async {
+    final fakeRust = _FakeRustCore(
+      httpHandler: (method, url, _, _) async {
+        expect(url, contains('/admin/devices/list'));
+        return LanHttpResult(
+          statusCode: 200,
+          body: jsonEncode({
+            'code': 200,
+            'data': {
+              'list': [
+                {
+                  'device_code': '100001',
+                  'hostname': 'PC-KHOA-NOI',
+                  'ip_address': '172.16.3.10',
+                  'is_online': true,
+                  'is_vip': false,
+                },
+                {
+                  'device_code': '100099',
+                  'hostname': 'PC-GIAM-DOC',
+                  'ip_address': '172.16.3.99',
+                  'is_online': false,
+                  'is_vip': true,
+                },
+              ],
+            },
+          }),
+        );
+      },
+    );
+    final prefs = MemoryAppPreferences();
+    final container = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        appPreferencesProvider.overrideWithValue(prefs),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(
+              role: UserRole.staff,
+              perms: const [AppPermission.devicesView],
+            ),
+            accessToken: 'tok-tech',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(remoteDirectoryProvider.notifier).refreshDevices();
+    expect(container.read(remoteDirectoryProvider).devices.length, 2);
+
+    container.read(remoteDirectoryProvider.notifier).setQuery('giam-doc');
+    expect(container.read(remoteDirectoryProvider).filtered.length, 1);
+    expect(
+      container.read(remoteDirectoryProvider).filtered.first.deviceCode,
+      '100099',
+    );
+
+    container.read(remoteDirectoryProvider.notifier).setOnlineOnly(true);
+    expect(container.read(remoteDirectoryProvider).filtered, isEmpty);
+  });
+
+  test('RemoteSessionController connects by device_code and by user_id', () async {
+    final calls = <String>[];
+    final fakeRust = _FakeRustCore(
+      httpHandler: (method, url, bearer, body) async {
+        calls.add('$method $url $body');
+        return LanHttpResult(
+          statusCode: 200,
+          body: jsonEncode({
+            'session_id': 'sess-1',
+            'relay_token': 'jwt-relay-1',
+            'relay_ws_url': 'wss://172.16.3.28/ws/bvdkkh/signal',
+            'target_device_code': '200001',
+            'is_vip_target': false,
+          }),
+        );
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+        appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        initialAuthSessionProvider.overrideWithValue(
+          AuthSession(
+            user: _makeUser(
+              role: UserRole.staff,
+              perms: const [AppPermission.devicesControl],
+            ),
+            accessToken: 'tok-tech',
+            isLiveServerMode: false,
+            isLocked: false,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final okUser = await container
+        .read(remoteSessionProvider.notifier)
+        .connectToUser('u-bs-1', displayName: 'BS. An');
+    expect(okUser, isTrue);
+    expect(calls.first, contains('"user_id":"u-bs-1"'));
+    expect(fakeRust.connectedTargets, ['200001']);
+    expect(container.read(remoteSessionProvider).activeTarget, '200001');
+
+    container.read(remoteSessionProvider.notifier).disconnectSession('200001');
+    expect(fakeRust.disconnectedTargets, ['200001']);
+    expect(container.read(remoteSessionProvider).sessions, isEmpty);
+  });
+
+  test('RemoteFileTransferController handles dir_list, progress, done and error', () {
+    final container = ProviderContainer(
+      overrides: [
+        rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final ctrl = container.read(remoteFileTransferProvider.notifier);
+
+    ctrl.handleBridgeEvent(
+      'file_dir_list',
+      jsonEncode({
+        'path': 'C:\\',
+        'entries': [
+          {'name': 'report.pdf', 'entry_type': 'file', 'size': 4096, 'modified_time': 0},
+        ],
+      }),
+    );
+    expect(container.read(remoteFileTransferProvider).entries.length, 1);
+
+    ctrl.handleBridgeEvent(
+      'file_progress',
+      jsonEncode({'transfer_id': 7, 'direction': 'upload', 'transferred': 50, 'total': 100}),
+    );
+    expect(container.read(remoteFileTransferProvider).transfers[7]?.progress, 0.5);
+
+    ctrl.handleBridgeEvent(
+      'file_done',
+      jsonEncode({'transfer_id': 7, 'total_bytes': 100}),
+    );
+    expect(container.read(remoteFileTransferProvider).transfers[7]?.done, isTrue);
+
+    ctrl.handleBridgeEvent(
+      'file_error',
+      jsonEncode({'transfer_id': 7, 'message': 'disk full'}),
+    );
+    expect(container.read(remoteFileTransferProvider).error, 'disk full');
+  });
+
+  testWidgets('SupportTicketDialog auto-fills staff & device_code and submits', (tester) async {
+    String? postedBody;
+    final fakeRust = _FakeRustCore(
+      httpHandler: (method, url, _, body) async {
+        if (url.contains('/api/support/ticket')) postedBody = body;
+        return const LanHttpResult(statusCode: 200, body: '{"code":200,"data":{"id":1}}');
+      },
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(fakeRust),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          initialAuthSessionProvider.overrideWithValue(
+            AuthSession(
+              user: _makeUser(
+                role: UserRole.doctor,
+                code: 'BS007',
+                name: 'BS. Minh',
+              ),
+              accessToken: 'tok-doc',
+              isLiveServerMode: false,
+              isLocked: false,
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: SupportTicketDialog()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('BS. Minh (BS007)'), findsOneWidget);
+    final devField = tester.widget<TextField>(find.byKey(const Key('f8_device_code')));
+    expect(devField.controller?.text, '102938475');
+
+    await tester.enterText(find.byKey(const Key('f8_description')), 'Khong in duoc');
+    await tester.tap(find.byKey(const Key('f8_submit')));
+    await tester.pumpAndSettle();
+
+    expect(postedBody, contains('102938475'));
+    expect(postedBody, contains('Khong in duoc'));
+  });
+
+  testWidgets('ChatShellScreen hides Remote nav icon for Doctor', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          appDatabaseProvider.overrideWithValue(db),
+          initialAuthSessionProvider.overrideWithValue(
+            AuthSession(
+              user: _makeUser(role: UserRole.doctor, code: 'BS001'),
+              accessToken: 'tok',
+              isLiveServerMode: false,
+              isLocked: false,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: ChatShellScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Điều khiển từ xa'), findsNothing);
+    expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets('ChatShellScreen shows Remote nav icon for IT Tech', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          appDatabaseProvider.overrideWithValue(db),
+          initialAuthSessionProvider.overrideWithValue(
+            AuthSession(
+              user: _makeUser(
+                role: UserRole.staff,
+                code: 'IT001',
+                perms: const [AppPermission.devicesControl],
+              ),
+              accessToken: 'tok',
+              isLiveServerMode: false,
+              isLocked: false,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: ChatShellScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Điều khiển từ xa'), findsOneWidget);
+    expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+}

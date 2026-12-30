@@ -1,0 +1,13 @@
+[package]
+name = "workspace-codec"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+workspace-proto = { path = "../workspace_proto" }
+openh264.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

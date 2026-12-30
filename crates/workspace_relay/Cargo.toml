@@ -1,0 +1,28 @@
+[package]
+name = "workspace-relay"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+workspace-crypto = { path = "../workspace_crypto" }
+workspace-proto = { path = "../workspace_proto" }
+bytes.workspace = true
+dashmap.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tokio-tungstenite.workspace = true

@@ -1,0 +1,36 @@
+[package]
+name = "workspace-host"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+workspace-proto = { path = "../workspace_proto" }
+workspace-crypto = { path = "../workspace_crypto" }
+workspace-capture = { path = "../workspace_capture" }
+workspace-codec = { path = "../workspace_codec" }
+workspace-input = { path = "../workspace_input" }
+workspace-audio = { path = "../workspace_audio" }
+workspace-transport = { path = "../workspace_transport" }
+workspace-agent = { path = "../workspace_agent" }
+shared_protocol.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+bytes.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+rand.workspace = true
+subtle.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+workspace-relay = { path = "../workspace_relay" }
