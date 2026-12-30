@@ -295,17 +295,25 @@ class AuthController extends Notifier<AuthSession> {
     if (hydrated.hasPermission(AppPermission.manageDepartments) ||
         hydrated.hasPermission(AppPermission.manageUsers) ||
         hydrated.hasPermission(AppPermission.managePositions)) {
-      await ref.read(adminDepartmentsProvider.notifier).refreshFromServer();
+      try {
+        await ref.read(adminDepartmentsProvider.notifier).refreshFromServer();
+      } catch (_) {}
     }
     if (hydrated.hasPermission(AppPermission.managePositions) ||
         hydrated.hasPermission(AppPermission.manageUsers)) {
-      await ref.read(adminPositionsProvider.notifier).refreshFromServer();
+      try {
+        await ref.read(adminPositionsProvider.notifier).refreshFromServer();
+      } catch (_) {}
     }
     if (hydrated.hasPermission(AppPermission.manageUsers)) {
-      await ref.read(adminUsersProvider.notifier).refreshFromServer();
+      try {
+        await ref.read(adminUsersProvider.notifier).refreshFromServer();
+      } catch (_) {}
     }
     if (hydrated.hasPermission(AppPermission.viewAuditLogs)) {
-      await ref.read(auditLogsProvider.notifier).refreshFromServer();
+      try {
+        await ref.read(auditLogsProvider.notifier).refreshFromServer();
+      } catch (_) {}
     }
     try {
       await ref.read(callHistoryProvider.notifier).refreshFromServer();
@@ -419,53 +427,16 @@ class AuthController extends Notifier<AuthSession> {
       }
     }
 
-    // Offline local preview mode when no LAN server is currently running
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // Fail-closed: never fabricate an offline admin/staff session when the LAN server is unreachable.
     if (!ref.mounted) return false;
-
-    final isAdmin = code.startsWith('ADMIN');
-    final localUser = StaffUser(
-      id: 'local-$code',
-      employeeCode: code,
-      fullName: isAdmin ? 'Quản trị viên CNTT' : 'BS. Nguyễn Minh Hải',
-      title: isAdmin ? 'Trưởng phòng CNTT' : 'Bác sĩ điều trị',
-      departmentId: isAdmin ? 'dept-cntt' : 'dept-cc',
-      role: isAdmin ? UserRole.admin : UserRole.doctor,
-      presence: PresenceStatus.onDuty,
-      positionId: isAdmin
-          ? '00000000-0000-4000-8000-000000000001'
-          : '00000000-0000-4000-8000-000000000006',
-      positionName: isAdmin ? 'Quản trị viên CNTT' : 'Bác sĩ',
-      permissions: isAdmin
-          ? AppPermission.values
-          : const [
-              AppPermission.createGroupChat,
-              AppPermission.sendUrgentAlert,
-            ],
-      effectiveVisibilityScope: isAdmin
-          ? VisibilityScope.allHospital
-          : VisibilityScope.sameDepartment,
-    );
-    if (effectiveRemember) {
-      await prefs.saveCredentials(employeeCode: code, password: password);
-    } else {
-      await prefs.clearSavedCredentials();
-    }
-    if (effectiveKeepSignedIn) {
-      await prefs.saveAuthSession(
-        user: localUser,
-        isLiveServerMode: false,
-      );
-    } else {
-      await prefs.clearSavedSession();
-    }
-    if (!ref.mounted) return true;
     state = AuthSession(
-      user: localUser,
-      isLiveServerMode: false,
+      user: null,
       isLocked: false,
+      errorMessage:
+          'Không thể kết nối máy chủ LAN (${prefs.lanServerUrl}). '
+          'Vui lòng kiểm tra địa chỉ máy chủ hoặc kết nối mạng nội bộ.',
     );
-    return true;
+    return false;
   }
 
   Future<bool> activateProvisionedAccount({
@@ -545,12 +516,16 @@ class AuthController extends Notifier<AuthSession> {
       }
     }
 
-    return signInWithEmployeeCode(
-      employeeCode: code,
-      password: newPassword,
-      keepSignedIn: effectiveKeepSignedIn,
-      rememberCredentials: effectiveRemember,
+    // Fail-closed: account activation requires a live LAN server.
+    if (!ref.mounted) return false;
+    state = AuthSession(
+      user: null,
+      isLocked: false,
+      errorMessage:
+          'Không thể kết nối máy chủ LAN (${prefs.lanServerUrl}). '
+          'Vui lòng kiểm tra địa chỉ máy chủ hoặc kết nối mạng nội bộ.',
     );
+    return false;
   }
 
   void lockWorkspace() {

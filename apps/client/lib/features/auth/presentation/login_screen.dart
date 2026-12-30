@@ -32,23 +32,20 @@ class LoginScreen extends HookConsumerWidget {
 
     Future<void> handleSubmit() async {
       final notifier = ref.read(authControllerProvider.notifier);
-      final ok = isActivationMode.value
-          ? await notifier.activateProvisionedAccount(
+      await (isActivationMode.value
+          ? notifier.activateProvisionedAccount(
               employeeCode: employeeCodeController.text,
               activationCode: activationCodeController.text,
               newPassword: passwordController.text,
               keepSignedIn: keepSignedIn.value,
               rememberCredentials: rememberCredentials.value,
             )
-          : await notifier.signInWithEmployeeCode(
+          : notifier.signInWithEmployeeCode(
               employeeCode: employeeCodeController.text,
               password: passwordController.text,
               keepSignedIn: keepSignedIn.value,
               rememberCredentials: rememberCredentials.value,
-            );
-      if (ok && !ref.read(authControllerProvider).isLiveServerMode) {
-        await ref.read(chatRepositoryProvider).seedDemoHospitalDataIfEmpty();
-      }
+            ));
     }
 
     final p = context.palette;
@@ -267,7 +264,7 @@ class LoginScreen extends HookConsumerWidget {
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
                             labelText: 'Mã nhân viên',
-                            hintText: 'VD: ADMIN001 hoặc BS0012',
+                            hintText: 'VD: ADMIN001 hoặc NV0001',
                             prefixIcon: Icon(Icons.badge_outlined, size: 18),
                           ),
                         ),

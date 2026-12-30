@@ -1,0 +1,35 @@
+# Local side-by-side test override for BVDKKH Workspace.
+# Reuses locally cached images and avoids port conflicts with existing bvdkkh-* containers.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.local-test.yml up -d --build
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    ports: !override
+      - "8443:443"
+
+  workspace_server:
+    environment:
+      RELAY_WS_URL: wss://10.0.2.251:8443/ws/bvdkkh
+      LIVEKIT_URL: wss://10.0.2.251:8443/livekit
+      TURN_URL: ""
+
+  postgres:
+    image: postgres:17-alpine
+
+  valkey:
+    image: valkey/valkey:8-alpine
+
+  minio:
+    image: pgsty/minio:latest
+
+  livekit:
+    image: livekit/livekit-server:latest
+    ports: !override
+      - "7891:7881/tcp"
+      - "50300-50350:50300-50350/udp"
+    volumes: !override
+      - ./livekit/livekit.local-test.yaml:/etc/livekit.yaml:ro
+
+  coturn:
+    profiles: ["coturn"]

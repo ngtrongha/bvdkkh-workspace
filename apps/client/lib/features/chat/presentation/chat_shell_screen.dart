@@ -1116,7 +1116,7 @@ class ChatShellScreen extends HookConsumerWidget {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '${auth.isLiveServerMode ? "LAN Connected" : "Offline Preview"} • $rustInfo',
+                                '${auth.isLiveServerMode ? "LAN Connected" : "Chưa kết nối LAN"} • $rustInfo',
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTheme.tabular(
                                   TextStyle(

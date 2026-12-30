@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:uuid/uuid.dart';
 
 import '../../domain/models/conversation.dart';
@@ -811,7 +812,8 @@ class ChatRepository {
     return rows.map(_mapMessage).toList();
   }
 
-  /// Seeds sample hospital departments & rooms for local Windows UI preview.
+  /// Test-only helper to seed sample hospital departments & rooms into in-memory Drift DB.
+  @visibleForTesting
   Future<void> seedDemoHospitalDataIfEmpty() async {
     final existing = await _db.select(_db.localConversations).get();
     if (existing.isNotEmpty) return;

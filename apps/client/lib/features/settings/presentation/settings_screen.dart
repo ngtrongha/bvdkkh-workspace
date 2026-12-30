@@ -506,7 +506,7 @@ class SettingsScreen extends HookConsumerWidget {
                   label: 'Chế độ kết nối',
                   value: auth.isLiveServerMode
                       ? 'Máy chủ LAN trực tuyến'
-                      : 'Chế độ xem trước ngoại tuyến',
+                      : 'Chưa kết nối máy chủ LAN',
                 ),
                 const SizedBox(height: 8),
                 _DiagnosticRow(
@@ -1529,7 +1529,7 @@ class SettingsScreen extends HookConsumerWidget {
                   label: 'Chế độ hoạt động',
                   value: auth.isLiveServerMode
                       ? 'Trực tuyến (Mạng LAN)'
-                      : 'Ngoại tuyến (Xem trước)',
+                      : 'Chưa kết nối',
                 ),
                 const SizedBox(height: 8),
                 const _DiagnosticRow(

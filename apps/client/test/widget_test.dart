@@ -18,6 +18,8 @@ import 'package:bvdkkh_workspace/features/bootstrap/presentation/splash_loading_
 import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
 import 'package:bvdkkh_workspace/main.dart';
 
+import 'helpers/fake_live_lan_rust_core.dart';
+
 void main() {
   testWidgets('shows centralized login without Google OAuth button',
       (tester) async {
@@ -77,6 +79,9 @@ void main() {
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        rustCoreServiceProvider.overrideWithValue(
+          FakeLiveLanRustCoreService(),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -122,6 +127,54 @@ void main() {
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        rustCoreServiceProvider.overrideWithValue(
+          FakeLiveLanRustCoreService(
+            adminDepartments: const [
+              {
+                'id': 'dept-ttxn-live',
+                'code': 'TTXN',
+                'name': 'Trung tâm Xét nghiệm',
+                'sort_order': 1,
+                'unit_type': 'trung_tam',
+                'description': 'Dữ liệu máy chủ kiểm thử',
+                'is_active': true,
+                'staff_count': 1,
+              },
+            ],
+            adminPositions: const [
+              {
+                'id': 'pos-admin-live',
+                'code': 'ADMIN_IT',
+                'name': 'Quản trị viên CNTT',
+                'description': 'Quyền hệ thống',
+                'level': 1,
+                'is_system': true,
+                'permissions': ['manage_users', 'manage_departments'],
+                'default_visibility_scope': 'all_hospital',
+                'default_visible_department_ids': [],
+                'user_count': 1,
+              },
+            ],
+            adminUsers: const [
+              {
+                'id': 'u-live-1',
+                'employee_code': 'ADMIN001',
+                'full_name': 'Quản trị viên CNTT',
+                'title': 'Trưởng phòng CNTT',
+                'department_id': 'dept-ttxn-live',
+                'department_name': 'Trung tâm Xét nghiệm',
+                'role': 'admin',
+                'status': 'active',
+                'active_devices': 1,
+                'updated_at': '2026-12-30T00:00:00Z',
+                'position_id': 'pos-admin-live',
+                'position_name': 'Quản trị viên CNTT',
+                'effective_visibility_scope': 'all_hospital',
+                'presence': 'online',
+              },
+            ],
+          ),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -150,13 +203,11 @@ void main() {
     expect(find.text('Sơ đồ Khoa / Phòng'), findsOneWidget);
     expect(find.text('BS. Nguyễn Lan Anh'), findsOneWidget);
 
-    // Navigate to Calls & trigger incoming call overlay
+    // Navigate to Calls & verify refresh action (no offline demo ring button)
     await tester.tap(find.byTooltip('Cuộc gọi nội bộ'));
     await tester.pumpAndSettle();
     expect(find.text('Cuộc gọi nội bộ (LiveKit SFU LAN)'), findsOneWidget);
-    await tester.tap(find.text('Thử chuông cuộc gọi đến'));
-    await tester.pumpAndSettle();
-    expect(find.text('Cuộc gọi nội bộ đến'), findsOneWidget);
+    expect(find.text('Làm mới'), findsOneWidget);
 
     // Navigate to IT Admin Provisioning portal
     await tester.tap(find.byTooltip('Quản trị & Cấp phát (IT Admin)'));
@@ -196,6 +247,9 @@ void main() {
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+        rustCoreServiceProvider.overrideWithValue(
+          FakeLiveLanRustCoreService(),
+        ),
         avatarPickerServiceProvider.overrideWithValue(
           _FakeAvatarPickerService(
             PickedAvatarFile(filename: 'me.png', bytes: pngBytes),
@@ -254,6 +308,9 @@ void main() {
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(prefs),
+        rustCoreServiceProvider.overrideWithValue(
+          FakeLiveLanRustCoreService(),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -445,6 +502,9 @@ void main() {
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(prefs),
+        rustCoreServiceProvider.overrideWithValue(
+          FakeLiveLanRustCoreService(),
+        ),
       ],
     );
     addTearDown(container.dispose);

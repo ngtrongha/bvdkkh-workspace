@@ -1,9 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../../data/remote/hospital_api_client.dart';
 import '../../../domain/models/document_models.dart';
@@ -13,7 +11,8 @@ import '../../chat/providers/chat_providers.dart';
 
 enum DocumentViewMode { list, grid }
 
-const _uuid = Uuid();
+const String _offlineDocumentsError =
+    'Chưa kết nối máy chủ LAN. Vui lòng đăng nhập trực tuyến.';
 
 class DocumentsState {
   const DocumentsState({
@@ -139,9 +138,7 @@ class DocumentsState {
 }
 
 class DocumentsController extends Notifier<DocumentsState> {
-  final Map<String, Uint8List> _demoBlobs = <String, Uint8List>{};
   final Map<String, Uint8List> _bytesCache = <String, Uint8List>{};
-  bool _seededDemo = false;
 
   @override
   DocumentsState build() {
@@ -152,117 +149,7 @@ class DocumentsController extends Notifier<DocumentsState> {
       Future.microtask(refresh);
       return const DocumentsState(isLoading: true);
     }
-    if (!_seededDemo) {
-      _seededDemo = true;
-      return _buildDemoSeed();
-    }
     return const DocumentsState();
-  }
-
-  DocumentsState _buildDemoSeed() {
-    final now = DateTime.now();
-    const fClinical = 'doc-folder-clinical';
-    const fMonth = 'doc-folder-2026-12';
-    const fForms = 'doc-folder-forms';
-    const fProtocols = 'doc-folder-protocols';
-
-    final folders = [
-      PersonalFolder(
-        id: fClinical,
-        name: 'Hồ sơ chuyên môn',
-        createdAt: now.subtract(const Duration(days: 12)),
-        updatedAt: now.subtract(const Duration(days: 2)),
-      ),
-      PersonalFolder(
-        id: fMonth,
-        parentId: fClinical,
-        name: 'Tháng 12-2026',
-        createdAt: now.subtract(const Duration(days: 5)),
-        updatedAt: now.subtract(const Duration(days: 1)),
-      ),
-      PersonalFolder(
-        id: fForms,
-        name: 'Biểu mẫu hành chính',
-        createdAt: now.subtract(const Duration(days: 20)),
-        updatedAt: now.subtract(const Duration(days: 4)),
-      ),
-      PersonalFolder(
-        id: fProtocols,
-        name: 'Phác đồ điều trị',
-        createdAt: now.subtract(const Duration(days: 30)),
-        updatedAt: now.subtract(const Duration(days: 3)),
-      ),
-    ];
-
-    final docs = [
-      PersonalDocument(
-        id: 'doc-seed-1',
-        folderId: fMonth,
-        name: 'Bao_cao_giao_ban_cap_cuu.pdf',
-        mimeType: 'application/pdf',
-        sizeBytes: 2450 * 1024,
-        sha256: 'demo1',
-        createdAt: now.subtract(const Duration(hours: 6)),
-        updatedAt: now.subtract(const Duration(hours: 6)),
-      ),
-      PersonalDocument(
-        id: 'doc-seed-2',
-        folderId: fForms,
-        name: 'Phieu_chuyen_tuyen_BVDKKH.doc',
-        mimeType: 'application/msword',
-        sizeBytes: 420 * 1024,
-        sha256: 'demo2',
-        createdAt: now.subtract(const Duration(days: 2)),
-        updatedAt: now.subtract(const Duration(days: 2)),
-      ),
-      PersonalDocument(
-        id: 'doc-seed-3',
-        folderId: fProtocols,
-        name: 'Phac_do_hoi_suc_tich_cuc_2026.pdf',
-        mimeType: 'application/pdf',
-        sizeBytes: 6800 * 1024,
-        sha256: 'demo3',
-        createdAt: now.subtract(const Duration(days: 3)),
-        updatedAt: now.subtract(const Duration(days: 3)),
-      ),
-      PersonalDocument(
-        id: 'doc-seed-4',
-        folderId: null,
-        name: 'Lich_truc_tuan_cuoi_nam.xlsx',
-        mimeType:
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        sizeBytes: 185 * 1024,
-        sha256: 'demo4',
-        createdAt: now.subtract(const Duration(hours: 2)),
-        updatedAt: now.subtract(const Duration(hours: 2)),
-      ),
-    ];
-
-    final used = docs.fold<int>(0, (sum, d) => sum + d.sizeBytes);
-    return DocumentsState(
-      quota: StorageQuotaInfo(
-        usedBytes: used,
-        quotaBytes: kDefaultStorageQuotaBytes,
-        fileCount: docs.length,
-        folderCount: folders.length,
-      ),
-      folders: folders,
-      documents: docs,
-      expandedFolderIds: {fClinical},
-    );
-  }
-
-  StorageQuotaInfo _recomputeLocalQuota(
-    List<PersonalFolder> folders,
-    List<PersonalDocument> documents,
-  ) {
-    final used = documents.fold<int>(0, (sum, d) => sum + d.sizeBytes);
-    return StorageQuotaInfo(
-      usedBytes: used,
-      quotaBytes: state.quota.quotaBytes,
-      fileCount: documents.length,
-      folderCount: folders.length,
-    );
   }
 
   void selectFolder(String? folderId) {
@@ -378,31 +265,7 @@ class DocumentsController extends Notifier<DocumentsState> {
       }
     }
 
-    final dup = state.folders.any(
-      (f) =>
-          f.parentId == parentId &&
-          f.name.toLowerCase() == trimmed.toLowerCase(),
-    );
-    if (dup) {
-      return (folder: null, error: 'Đã tồn tại thư mục trùng tên tại đây.');
-    }
-    final now = DateTime.now();
-    final created = PersonalFolder(
-      id: _uuid.v4(),
-      parentId: parentId,
-      name: trimmed,
-      createdAt: now,
-      updatedAt: now,
-    );
-    final nextFolders = [...state.folders, created];
-    final nextExpanded = Set<String>.from(state.expandedFolderIds);
-    if (parentId != null) nextExpanded.add(parentId);
-    state = state.copyWith(
-      folders: nextFolders,
-      expandedFolderIds: nextExpanded,
-      quota: _recomputeLocalQuota(nextFolders, state.documents),
-    );
-    return (folder: created, error: null);
+    return (folder: null, error: _offlineDocumentsError);
   }
 
   Future<String?> updateFolder({
@@ -444,32 +307,7 @@ class DocumentsController extends Notifier<DocumentsState> {
       }
     }
 
-    if (parentId != null && state.descendantIdsOf(folderId).contains(parentId)) {
-      return 'Không thể di chuyển thư mục vào chính nó hoặc thư mục con.';
-    }
-    final dup = state.folders.any(
-      (f) =>
-          f.id != folderId &&
-          f.parentId == parentId &&
-          f.name.toLowerCase() == trimmed.toLowerCase(),
-    );
-    if (dup) {
-      return 'Đã tồn tại thư mục trùng tên tại vị trí đích.';
-    }
-    final now = DateTime.now();
-    state = state.copyWith(
-      folders: [
-        for (final f in state.folders)
-          if (f.id == folderId)
-            f.copyWith(name: trimmed, parentId: parentId, updatedAt: now)
-          else
-            f,
-      ],
-      expandedFolderIds: parentId != null
-          ? {...state.expandedFolderIds, parentId}
-          : state.expandedFolderIds,
-    );
-    return null;
+    return _offlineDocumentsError;
   }
 
   Future<String?> deleteFolder(String folderId) async {
@@ -509,18 +347,7 @@ class DocumentsController extends Notifier<DocumentsState> {
       }
     }
 
-    final nextFolders =
-        state.folders.where((f) => !removedIds.contains(f.id)).toList();
-    final nextDocs = state.documents
-        .where((d) => d.folderId == null || !removedIds.contains(d.folderId))
-        .toList();
-    state = state.copyWith(
-      folders: nextFolders,
-      documents: nextDocs,
-      quota: _recomputeLocalQuota(nextFolders, nextDocs),
-      clearSelectedFolder: selectedRemoved,
-    );
-    return null;
+    return _offlineDocumentsError;
   }
 
   Future<({int uploaded, String? error})> uploadFiles(
@@ -588,32 +415,8 @@ class DocumentsController extends Notifier<DocumentsState> {
             firstError ??= 'Không thể tải "${item.name}": $err';
           }
         } else {
-          if (state.quota.usedBytes + item.bytes.length >
-              state.quota.quotaBytes) {
-            firstError ??=
-                'Vượt hạn mức dung lượng lưu trữ (${MessageMediaCodec.formatBytes(state.quota.quotaBytes)}).';
-            break;
-          }
-          final now = DateTime.now();
-          final docId = _uuid.v4();
-          final created = PersonalDocument(
-            id: docId,
-            folderId: folderId,
-            name: item.name,
-            mimeType: MessageMediaCodec.mimeFromExtension(item.name),
-            sizeBytes: item.bytes.length,
-            sha256: sha256.convert(item.bytes).toString(),
-            createdAt: now,
-            updatedAt: now,
-          );
-          _demoBlobs[docId] = item.bytes;
-          _bytesCache[docId] = item.bytes;
-          final nextDocs = [created, ...state.documents];
-          state = state.copyWith(
-            documents: nextDocs,
-            quota: _recomputeLocalQuota(state.folders, nextDocs),
-          );
-          uploadedCount++;
+          firstError ??= _offlineDocumentsError;
+          break;
         }
       }
     } finally {
@@ -662,39 +465,7 @@ class DocumentsController extends Notifier<DocumentsState> {
       }
     }
 
-    final size = sizeBytes ?? fallbackBytes?.length ?? 0;
-    if (state.quota.usedBytes + size > state.quota.quotaBytes) {
-      return (
-        document: null,
-        error:
-            'Vượt hạn mức dung lượng lưu trữ (${MessageMediaCodec.formatBytes(state.quota.quotaBytes)}).',
-      );
-    }
-    final now = DateTime.now();
-    final docId = _uuid.v4();
-    final created = PersonalDocument(
-      id: docId,
-      folderId: folderId,
-      name: filename,
-      mimeType: mimeType ?? MessageMediaCodec.mimeFromExtension(filename),
-      sizeBytes: size,
-      sha256: fallbackBytes != null
-          ? sha256.convert(fallbackBytes).toString()
-          : '',
-      sourceAttachmentId: attachmentId,
-      createdAt: now,
-      updatedAt: now,
-    );
-    if (fallbackBytes != null) {
-      _demoBlobs[docId] = fallbackBytes;
-      _bytesCache[docId] = fallbackBytes;
-    }
-    final nextDocs = [created, ...state.documents];
-    state = state.copyWith(
-      documents: nextDocs,
-      quota: _recomputeLocalQuota(state.folders, nextDocs),
-    );
-    return (document: created, error: null);
+    return (document: null, error: _offlineDocumentsError);
   }
 
   Future<String?> updateDocument({
@@ -733,17 +504,7 @@ class DocumentsController extends Notifier<DocumentsState> {
       }
     }
 
-    final now = DateTime.now();
-    state = state.copyWith(
-      documents: [
-        for (final d in state.documents)
-          if (d.id == documentId)
-            d.copyWith(name: trimmed, folderId: folderId, updatedAt: now)
-          else
-            d,
-      ],
-    );
-    return null;
+    return _offlineDocumentsError;
   }
 
   Future<String?> deleteDocument(String documentId) async {
@@ -771,18 +532,11 @@ class DocumentsController extends Notifier<DocumentsState> {
       }
     }
 
-    _demoBlobs.remove(documentId);
-    _bytesCache.remove(documentId);
-    final nextDocs = state.documents.where((d) => d.id != documentId).toList();
-    state = state.copyWith(
-      documents: nextDocs,
-      quota: _recomputeLocalQuota(state.folders, nextDocs),
-    );
-    return null;
+    return _offlineDocumentsError;
   }
 
   Future<Uint8List?> downloadDocumentBytes(String documentId) async {
-    final cached = _bytesCache[documentId] ?? _demoBlobs[documentId];
+    final cached = _bytesCache[documentId];
     if (cached != null) return cached;
 
     final auth = ref.read(authControllerProvider);
@@ -817,17 +571,7 @@ class DocumentsController extends Notifier<DocumentsState> {
   ) async {
     final auth = ref.read(authControllerProvider);
     if (!auth.isLiveServerMode || auth.accessToken == null) {
-      final doc =
-          state.documents.where((d) => d.id == documentId).firstOrNull;
-      if (doc == null) return null;
-      return DocumentToAttachmentResult(
-        attachmentId: _uuid.v4(),
-        fileName: doc.name,
-        mimeType: doc.mimeType,
-        sizeBytes: doc.sizeBytes,
-        sha256: doc.sha256,
-        scanStatus: doc.scanStatus,
-      );
+      return null;
     }
 
     final prefs = ref.read(appPreferencesProvider);

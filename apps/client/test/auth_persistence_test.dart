@@ -13,6 +13,8 @@ import 'package:bvdkkh_workspace/features/bootstrap/presentation/splash_loading_
 import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
 import 'package:bvdkkh_workspace/main.dart';
 
+import 'helpers/fake_live_lan_rust_core.dart';
+
 void main() {
   setUpAll(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -46,9 +48,19 @@ void main() {
         overrides: [
           appDatabaseProvider.overrideWithValue(db),
           appPreferencesProvider.overrideWithValue(prefs),
+          rustCoreServiceProvider.overrideWithValue(
+            FakeLiveLanRustCoreService(),
+          ),
         ],
       );
-      addTearDown(container.dispose);
+
+      await tester.runAsync(() async {
+        await ChatRepository(
+          database: db,
+          preferences: prefs,
+          rustCore: const DartFallbackRustCoreService(),
+        ).seedDemoHospitalDataIfEmpty();
+      });
 
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -124,6 +136,10 @@ void main() {
       expect(prefs.quickLockPin.contains('2468'), isFalse);
       expect(prefs.verifyQuickLockPin('2468'), isTrue);
       expect(prefs.verifyQuickLockPin('1111'), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(Duration.zero);
     },
   );
 
@@ -147,12 +163,24 @@ void main() {
         role: UserRole.doctor,
         presence: PresenceStatus.onDuty,
       );
-      await prefs.saveAuthSession(user: savedUser, isLiveServerMode: false);
+      await prefs.saveAuthSession(
+        user: savedUser,
+        isLiveServerMode: true,
+        accessToken: 'test-access-BS0099',
+        refreshToken: 'test-refresh-BS0099',
+      );
+      await tester.runAsync(() async {
+        await ChatRepository(
+          database: db,
+          preferences: prefs,
+          rustCore: const DartFallbackRustCoreService(),
+        ).seedDemoHospitalDataIfEmpty();
+      });
 
       await tester.pumpWidget(
         HospitalBootstrapApp(
           openPreferences: () async => prefs,
-          initRustCore: () async => const DartFallbackRustCoreService(),
+          initRustCore: () async => FakeLiveLanRustCoreService(),
           openDatabase: () => db,
           checkServerHealth: (_, _) async => false,
           stepDelay: Duration.zero,
@@ -193,9 +221,11 @@ void main() {
         overrides: [
           appDatabaseProvider.overrideWithValue(db),
           appPreferencesProvider.overrideWithValue(prefs),
+          rustCoreServiceProvider.overrideWithValue(
+            FakeLiveLanRustCoreService(),
+          ),
         ],
       );
-      addTearDown(container.dispose);
 
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -229,6 +259,10 @@ void main() {
       expect(prefs.keepSignedIn, isFalse);
       expect(prefs.hasSavedSession, isFalse);
       expect(prefs.hasSavedCredentials, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await tester.pump(Duration.zero);
     },
   );
 
@@ -248,6 +282,9 @@ void main() {
         overrides: [
           appDatabaseProvider.overrideWithValue(db),
           appPreferencesProvider.overrideWithValue(prefs),
+          rustCoreServiceProvider.overrideWithValue(
+            FakeLiveLanRustCoreService(),
+          ),
         ],
       );
       addTearDown(container.dispose);
@@ -327,6 +364,84 @@ void main() {
       final recorder = rustCore as _RecordingHealthRustCoreService;
       expect(recorder.lastPinnedCaPem, equals(caBytes));
       expect(recorder.lastUrl, 'https://chat.bvdkkh.local/api/v1/health');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+    },
+  );
+
+  test(
+    'signInWithEmployeeCode fails closed when LAN server is unreachable',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final prefs = MemoryAppPreferences();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          appPreferencesProvider.overrideWithValue(prefs),
+          rustCoreServiceProvider.overrideWithValue(
+            FakeLiveLanRustCoreService(serverReachable: false),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container
+          .read(authControllerProvider.notifier)
+          .signInWithEmployeeCode(
+            employeeCode: 'ADMIN001',
+            password: 'Password123',
+          );
+      final session = container.read(authControllerProvider);
+      expect(ok, isFalse);
+      expect(session.isAuthenticated, isFalse);
+      expect(session.errorMessage, contains('Không thể kết nối máy chủ LAN'));
+      expect(prefs.hasSavedSession, isFalse);
+    },
+  );
+
+  testWidgets(
+    'bootstrap purges stale non-live offline preview session automatically',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final prefs = MemoryAppPreferences();
+      const staleUser = StaffUser(
+        id: 'local-ADMIN001',
+        employeeCode: 'ADMIN001',
+        fullName: 'Quản trị viên CNTT',
+        title: 'Trưởng phòng CNTT',
+        departmentId: 'dept-cntt',
+        role: UserRole.admin,
+        presence: PresenceStatus.onDuty,
+      );
+      await prefs.saveAuthSession(user: staleUser, isLiveServerMode: false);
+      expect(prefs.hasSavedSession, isTrue);
+
+      await tester.pumpWidget(
+        HospitalBootstrapApp(
+          openPreferences: () async => prefs,
+          initRustCore: () async =>
+              FakeLiveLanRustCoreService(serverReachable: false),
+          openDatabase: () => db,
+          checkServerHealth: (_, _) async => false,
+          stepDelay: Duration.zero,
+          completionDelay: Duration.zero,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(prefs.hasSavedSession, isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(Duration.zero);

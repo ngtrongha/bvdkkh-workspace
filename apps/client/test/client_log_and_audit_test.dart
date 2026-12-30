@@ -1,12 +1,20 @@
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:bvdkkh_workspace/core/services/client_log_service.dart';
 import 'package:bvdkkh_workspace/core/theme/app_theme.dart';
+import 'package:bvdkkh_workspace/data/local/db/app_database.dart';
+import 'package:bvdkkh_workspace/data/local/preferences/app_preferences.dart';
 import 'package:bvdkkh_workspace/features/admin/presentation/audit_log_tab.dart';
+import 'package:bvdkkh_workspace/features/admin/providers/admin_providers.dart';
+import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
+import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
 import 'package:path/path.dart' as p;
+
+import 'helpers/fake_live_lan_rust_core.dart';
 
 void main() {
   test('ClientLogService redacts secrets, rotates files, and exports bundle', () async {
@@ -80,8 +88,55 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final prefs = MemoryAppPreferences();
+    final fakeRust = FakeLiveLanRustCoreService(
+      auditItems: [
+        {
+          'id': 'audit-test-1',
+          'seq_no': 1,
+          'actor_employee_code': 'NV001',
+          'actor_full_name': 'Nhân viên Kiểm thử',
+          'actor_ip': '172.16.3.50',
+          'user_agent': 'BVDKKH Workspace Test',
+          'request_id': 'req-test-0001',
+          'category': 'auth',
+          'severity': 'warning',
+          'outcome': 'failure',
+          'action': 'auth.login_failed',
+          'target_type': 'user',
+          'metadata_json': '{"employee_code":"NV001","reason":"bad_password"}',
+          'prev_hash':
+              '0000000000000000000000000000000000000000000000000000000000000000',
+          'entry_hash':
+              'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+        },
+      ],
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        appPreferencesProvider.overrideWithValue(prefs),
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
+      ],
+    );
+
+    await tester.runAsync(() async {
+      await container
+          .read(authControllerProvider.notifier)
+          .signInWithEmployeeCode(
+            employeeCode: 'ADMIN001',
+            password: 'Password123',
+          );
+      await container.read(auditLogsProvider.notifier).refreshFromServer();
+    });
+
     await tester.pumpWidget(
-      ProviderScope(
+      UncontrolledProviderScope(
+        container: container,
         child: MaterialApp(
           theme: AppTheme.light(),
           home: const Scaffold(body: AuditLogTab()),
@@ -105,5 +160,9 @@ void main() {
     expect(find.text('Chuỗi băm SHA-256 (Tamper-Evident)'), findsOneWidget);
     expect(find.text('entry_hash'), findsOneWidget);
     expect(find.text('prev_hash'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+    await tester.pump(Duration.zero);
   });
 }

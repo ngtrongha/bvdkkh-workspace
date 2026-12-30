@@ -1,14 +1,21 @@
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:bvdkkh_workspace/core/theme/app_theme.dart';
+import 'package:bvdkkh_workspace/data/local/db/app_database.dart';
+import 'package:bvdkkh_workspace/data/local/preferences/app_preferences.dart';
 import 'package:bvdkkh_workspace/domain/models/admin_models.dart';
 import 'package:bvdkkh_workspace/domain/models/document_models.dart';
 import 'package:bvdkkh_workspace/domain/models/message_media_codec.dart';
 import 'package:bvdkkh_workspace/domain/models/staff_user.dart';
 import 'package:bvdkkh_workspace/features/admin/presentation/admin_provisioning_screen.dart';
 import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
+import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
 import 'package:bvdkkh_workspace/features/documents/presentation/my_documents_screen.dart';
+import 'package:bvdkkh_workspace/features/documents/providers/documents_providers.dart';
+
+import 'helpers/fake_live_lan_rust_core.dart';
 
 void main() {
   test('MessageMediaCodec formats bytes (B/KB/MB/GB) and maps legacy/archive MIMEs', () {
@@ -41,6 +48,20 @@ void main() {
     expect(qOver.remainingBytes, 0);
   });
 
+  test('documentsProvider stays empty offline and fails closed on mutations',
+      () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    expect(container.read(documentsProvider).folders, isEmpty);
+    expect(container.read(documentsProvider).documents, isEmpty);
+    final res = await container
+        .read(documentsProvider.notifier)
+        .createFolder(name: 'Test');
+    expect(res.folder, isNull);
+    expect(res.error, isNotNull);
+  });
+
   testWidgets('MyDocumentsScreen renders folder tree, quota card, create folder, and search',
       (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
@@ -48,23 +69,58 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    const user = StaffUser(
-      id: 'u-bs-1',
-      employeeCode: 'BS001',
-      fullName: 'BS. Nguyễn Lan Anh',
-      title: 'Bác sĩ',
-      departmentId: 'dept-cc',
-      role: UserRole.doctor,
+    final now = DateTime.now().toUtc().toIso8601String();
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final prefs = MemoryAppPreferences();
+    final fakeRust = FakeLiveLanRustCoreService(
+      docFolders: [
+        {
+          'id': 'doc-folder-clinical',
+          'parent_id': null,
+          'name': 'Hồ sơ chuyên môn',
+          'created_at': now,
+          'updated_at': now,
+        },
+        {
+          'id': 'doc-folder-2026-12',
+          'parent_id': 'doc-folder-clinical',
+          'name': 'Tháng 12-2026',
+          'created_at': now,
+          'updated_at': now,
+        },
+      ],
+      docFiles: [
+        {
+          'id': 'doc-file-1',
+          'folder_id': 'doc-folder-2026-12',
+          'name': 'Bao_cao_giao_ban_cap_cuu.pdf',
+          'mime_type': 'application/pdf',
+          'size_bytes': 2450 * 1024,
+          'sha256': 'test-sha',
+          'scan_status': 'clean',
+          'created_at': now,
+          'updated_at': now,
+        },
+      ],
     );
 
     final container = ProviderContainer(
       overrides: [
-        initialAuthSessionProvider.overrideWithValue(
-          const AuthSession(user: user, isLocked: false),
-        ),
+        appDatabaseProvider.overrideWithValue(db),
+        appPreferencesProvider.overrideWithValue(prefs),
+        rustCoreServiceProvider.overrideWithValue(fakeRust),
       ],
     );
-    addTearDown(container.dispose);
+
+    await tester.runAsync(() async {
+      await container
+          .read(authControllerProvider.notifier)
+          .signInWithEmployeeCode(
+            employeeCode: 'NV001',
+            password: 'Password123',
+          );
+    });
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -77,9 +133,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Header, seeded folders & quota card rendered
+    // Header, server folders & quota card rendered
     expect(find.text('Tài liệu của tôi'), findsWidgets);
     expect(find.text('Hồ sơ chuyên môn'), findsWidgets);
+    // Expand parent folder to inspect child
+    container
+        .read(documentsProvider.notifier)
+        .expandFolder('doc-folder-clinical');
+    await tester.pumpAndSettle();
     expect(find.text('Tháng 12-2026'), findsWidgets);
     expect(find.text('Dung lượng lưu trữ'), findsOneWidget);
     expect(find.textContaining('/ 100.0 MB'), findsOneWidget);
@@ -98,6 +159,7 @@ void main() {
     expect(find.text('Bao_cao_giao_ban_cap_cuu.pdf'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
     await tester.pump(Duration.zero);
   });
 

@@ -208,23 +208,57 @@ class AdminProvisioningScreen extends HookConsumerWidget {
     final canViewAudit =
         currentUser?.hasPermission(AppPermission.viewAuditLogs) ?? false;
 
-    useEffect(() {
-      if (auth.isLiveServerMode && auth.accessToken != null) {
-        Future.microtask(() {
-          if (canManageDepts || canManageUsers || canManagePositions) {
-            ref.read(adminDepartmentsProvider.notifier).refreshFromServer();
-          }
-          if (canManagePositions || canManageUsers) {
-            ref.read(adminPositionsProvider.notifier).refreshFromServer();
-          }
-          if (canManageUsers) {
-            ref.read(adminUsersProvider.notifier).refreshFromServer();
-          }
-          if (canViewAudit) {
-            ref.read(auditLogsProvider.notifier).refreshFromServer();
-          }
-        });
+    final isLive = auth.isLiveServerMode && auth.accessToken != null;
+    final prefs = ref.watch(appPreferencesProvider);
+    final isRefreshing = useState(false);
+    final syncError = useState<String?>(null);
+
+    Future<void> syncAllFromServer() async {
+      if (!auth.isLiveServerMode || auth.accessToken == null) {
+        isRefreshing.value = false;
+        syncError.value = null;
+        return;
       }
+      isRefreshing.value = true;
+      syncError.value = null;
+      final errors = <String>[];
+      Future<void> runStep(Future<void> Function() fn) async {
+        try {
+          await fn();
+        } on HospitalApiException catch (err) {
+          errors.add(err.message);
+        } catch (err) {
+          errors.add('Không thể tải dữ liệu quản trị từ máy chủ: $err');
+        }
+      }
+
+      if (canManageDepts || canManageUsers || canManagePositions) {
+        await runStep(
+          () => ref.read(adminDepartmentsProvider.notifier).refreshFromServer(),
+        );
+      }
+      if (canManagePositions || canManageUsers) {
+        await runStep(
+          () => ref.read(adminPositionsProvider.notifier).refreshFromServer(),
+        );
+      }
+      if (canManageUsers) {
+        await runStep(
+          () => ref.read(adminUsersProvider.notifier).refreshFromServer(),
+        );
+      }
+      if (canViewAudit) {
+        await runStep(
+          () => ref.read(auditLogsProvider.notifier).refreshFromServer(),
+        );
+      }
+      if (!context.mounted) return;
+      isRefreshing.value = false;
+      syncError.value = errors.isEmpty ? null : errors.first;
+    }
+
+    useEffect(() {
+      Future.microtask(syncAllFromServer);
       return null;
     }, [auth.isLiveServerMode, auth.accessToken]);
 
@@ -326,6 +360,15 @@ class AdminProvisioningScreen extends HookConsumerWidget {
     }
 
     Future<void> showUserDialog({AdminStaffEntry? existing}) async {
+      if (existing == null && departments.isEmpty) {
+        notify(
+          isLive
+              ? 'Chưa có danh sách Khoa/Phòng từ máy chủ. Vui lòng bấm Làm mới hoặc tạo đơn vị trước.'
+              : 'Chưa kết nối máy chủ LAN. Vui lòng đăng nhập trực tuyến trước khi cấp tài khoản.',
+          isError: true,
+        );
+        return;
+      }
       final empController =
           TextEditingController(text: existing?.employeeCode ?? '');
       final nameController =
@@ -344,7 +387,11 @@ class AdminProvisioningScreen extends HookConsumerWidget {
               (d) => d.id == existing?.departmentId,
               orElse: () => departments.first,
             )
-          : const Department(id: 'dept-cc', code: 'CC', name: 'Khoa Cấp cứu');
+          : Department(
+              id: existing!.departmentId,
+              code: '',
+              name: existing.departmentName,
+            );
       var selectedPosId = existing?.positionId;
       if (selectedPosId == null ||
           !positions.any((p) => p.id == selectedPosId)) {
@@ -992,35 +1039,144 @@ class AdminProvisioningScreen extends HookConsumerWidget {
       levelCtrl.dispose();
     }
 
-    Widget buildHeaderAction() => switch (activeTab) {
-      _AdminTab.users => FilledButton.icon(
-        onPressed: () => showUserDialog(),
-        icon: const Icon(Icons.person_add_outlined, size: 16),
-        label: const Text('Cấp tài khoản mới'),
-      ),
-      _AdminTab.departments => FilledButton.icon(
-        onPressed: () => showDepartmentEditorDialog(
-          context,
-          ref,
-          departments: departments,
-          onNotify: notify,
+    Widget buildEmptyState({
+      required IconData icon,
+      required String title,
+      required String subtitle,
+    }) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 460),
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.border),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isRefreshing.value) ...[
+                  const SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Đang tải dữ liệu từ máy chủ LAN...',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: p.inkPrimary,
+                    ),
+                  ),
+                ] else ...[
+                  Icon(icon, size: 32, color: p.inkMuted),
+                  const SizedBox(height: 12),
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: p.inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: p.inkSecondary),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
-        icon: const Icon(Icons.add_business_outlined, size: 16),
-        label: const Text('Thêm đơn vị mới'),
+      );
+    }
+
+    Widget buildHeaderAction() => switch (activeTab) {
+      _AdminTab.users => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton.icon(
+            onPressed: isRefreshing.value ? null : syncAllFromServer,
+            icon: const Icon(Icons.refresh_outlined, size: 16),
+            label: const Text('Làm mới'),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: isLive ? () => showUserDialog() : null,
+            icon: const Icon(Icons.person_add_outlined, size: 16),
+            label: const Text('Cấp tài khoản mới'),
+          ),
+        ],
       ),
-      _AdminTab.positions => FilledButton.icon(
-        onPressed: () => showPositionDialog(),
-        icon: const Icon(Icons.add_moderator_outlined, size: 16),
-        label: const Text('Thêm chức vụ'),
+      _AdminTab.departments => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton.icon(
+            onPressed: isRefreshing.value ? null : syncAllFromServer,
+            icon: const Icon(Icons.refresh_outlined, size: 16),
+            label: const Text('Làm mới'),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: isLive
+                ? () => showDepartmentEditorDialog(
+                    context,
+                    ref,
+                    departments: departments,
+                    onNotify: notify,
+                  )
+                : null,
+            icon: const Icon(Icons.add_business_outlined, size: 16),
+            label: const Text('Thêm đơn vị mới'),
+          ),
+        ],
+      ),
+      _AdminTab.positions => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OutlinedButton.icon(
+            onPressed: isRefreshing.value ? null : syncAllFromServer,
+            icon: const Icon(Icons.refresh_outlined, size: 16),
+            label: const Text('Làm mới'),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: isLive ? () => showPositionDialog() : null,
+            icon: const Icon(Icons.add_moderator_outlined, size: 16),
+            label: const Text('Thêm chức vụ'),
+          ),
+        ],
       ),
       _AdminTab.auditLogs => OutlinedButton.icon(
-        onPressed: () => ref.read(auditLogsProvider.notifier).refreshFromServer(),
+        onPressed: isRefreshing.value
+            ? null
+            : () => ref.read(auditLogsProvider.notifier).refreshFromServer(),
         icon: const Icon(Icons.refresh_outlined, size: 16),
         label: const Text('Làm mới'),
       ),
     };
 
     Widget buildUsersTab() {
+      if (users.isEmpty) {
+        return buildEmptyState(
+          icon: Icons.people_outline,
+          title: isLive
+              ? 'Chưa có tài khoản nhân viên nào trên máy chủ'
+              : 'Cần kết nối máy chủ LAN để tải danh sách tài khoản',
+          subtitle: isLive
+              ? 'Bấm "Cấp tài khoản mới" để tạo tài khoản nhân viên đầu tiên.'
+              : 'Đăng nhập bằng tài khoản CNTT khi máy chủ LAN (${prefs.lanServerUrl}) sẵn sàng.',
+        );
+      }
       return ListView.separated(
         padding: const EdgeInsets.all(24),
         itemCount: users.length,
@@ -1192,9 +1348,18 @@ class AdminProvisioningScreen extends HookConsumerWidget {
                         child: const Text('Cấp lại mã'),
                       ),
                       OutlinedButton(
-                        onPressed: () => ref
-                            .read(adminUsersProvider.notifier)
-                            .revokeSessions(u.id),
+                        onPressed: () async {
+                          try {
+                            await ref
+                                .read(adminUsersProvider.notifier)
+                                .revokeSessions(u.id);
+                            notify(
+                              'Đã thu hồi toàn bộ phiên đăng nhập của ${u.employeeCode}.',
+                            );
+                          } on HospitalApiException catch (err) {
+                            notify(err.message, isError: true);
+                          }
+                        },
                         child: const Text('Thu hồi thiết bị'),
                       ),
                       TextButton(
@@ -1258,7 +1423,17 @@ class AdminProvisioningScreen extends HookConsumerWidget {
             ),
           ),
           Expanded(
-            child: ListView.separated(
+            child: tree.isEmpty
+                ? buildEmptyState(
+                    icon: Icons.corporate_fare_outlined,
+                    title: isLive
+                        ? 'Chưa có Khoa / Phòng / Trung tâm nào'
+                        : 'Cần kết nối máy chủ LAN để tải sơ đồ đơn vị',
+                    subtitle: isLive
+                        ? 'Thử bỏ bộ lọc hoặc bấm "Thêm đơn vị mới".'
+                        : 'Dữ liệu mẫu đã bị loại bỏ; chỉ hiển thị đơn vị thực từ máy chủ.',
+                  )
+                : ListView.separated(
               padding: const EdgeInsets.all(24),
               itemCount: tree.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -1376,6 +1551,17 @@ class AdminProvisioningScreen extends HookConsumerWidget {
     }
 
     Widget buildPositionsTab() {
+      if (positions.isEmpty) {
+        return buildEmptyState(
+          icon: Icons.badge_outlined,
+          title: isLive
+              ? 'Chưa có chức vụ nào trên máy chủ'
+              : 'Cần kết nối máy chủ LAN để tải danh sách chức vụ',
+          subtitle: isLive
+              ? 'Bấm "Thêm chức vụ" để cấu hình quyền hạn mới.'
+              : 'Dữ liệu mẫu đã bị loại bỏ; chỉ hiển thị cấu hình thực từ máy chủ.',
+        );
+      }
       return ListView.separated(
         padding: const EdgeInsets.all(24),
         itemCount: positions.length,
@@ -1570,6 +1756,58 @@ class AdminProvisioningScreen extends HookConsumerWidget {
             ),
           ),
           const Divider(),
+          if (!isLive)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: p.amberSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: p.amberBorder),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.cloud_off_outlined, size: 18, color: p.amberInk),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Chưa kết nối máy chủ LAN (${prefs.lanServerUrl}). Quản trị tài khoản chỉ hoạt động với dữ liệu trực tuyến từ máy chủ.',
+                        style: TextStyle(fontSize: 12, color: p.amberInk),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (syncError.value != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: p.crimsonSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: p.crimsonDot),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.error_outline, size: 18, color: p.crimsonInk),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        syncError.value!,
+                        style: TextStyle(fontSize: 12, color: p.crimsonInk),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: isRefreshing.value ? null : syncAllFromServer,
+                      child: const Text('Thử lại'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
             child: Row(

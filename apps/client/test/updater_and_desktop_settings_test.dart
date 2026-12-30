@@ -21,6 +21,8 @@ import 'package:bvdkkh_workspace/features/updater/services/app_updater_service.d
 import 'package:bvdkkh_workspace/main.dart';
 import 'package:path/path.dart' as p;
 
+import 'helpers/fake_live_lan_rust_core.dart';
+
 final class _FakeDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
   bool? lastRunInBackground;
   bool? lastStartupEnabled;
@@ -565,6 +567,9 @@ void main() {
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(prefs),
+        rustCoreServiceProvider.overrideWithValue(
+          FakeLiveLanRustCoreService(),
+        ),
         desktopSystemServiceProvider.overrideWithValue(
           DesktopSystemService(adapter: adapter),
         ),

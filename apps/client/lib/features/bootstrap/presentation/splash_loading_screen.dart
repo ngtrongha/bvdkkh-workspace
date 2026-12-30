@@ -12,7 +12,6 @@ import '../../../data/local/preferences/app_preferences.dart';
 import '../../../data/remote/frb_rust_core_service.dart';
 import '../../../data/remote/hospital_api_client.dart';
 import '../../../data/remote/rust_core_service.dart';
-import '../../../data/repositories/chat_repository.dart';
 import '../../../domain/models/staff_user.dart';
 import '../../../main.dart';
 import '../../auth/providers/auth_providers.dart';
@@ -238,9 +237,10 @@ class _HospitalBootstrapAppState extends State<HospitalBootstrapApp> {
     // Stage 3: Rust native FFI core
     steps[2] = steps[2].copyWith(state: BootstrapStepState.running);
     onProgress(0.50, steps, 'Đang nạp lõi mật mã & truyền tải Rust...');
-    final rustLoader =
+    final Future<RustCoreService> Function() rustLoader =
         widget.initRustCore ?? () => FrbRustCoreService.initializeOrFallback();
-    final rustCore = await rustLoader().timeout(
+    Future<RustCoreService> invokeRustLoader() async => await rustLoader();
+    final rustCore = await invokeRustLoader().timeout(
       const Duration(seconds: 4),
       onTimeout: () => const DartFallbackRustCoreService(),
     );
@@ -344,6 +344,9 @@ class _HospitalBootstrapAppState extends State<HospitalBootstrapApp> {
             serverHealthy: serverHealthy,
           );
         }
+      } else if (!prefs.savedSessionIsLive) {
+        // Purge any stale offline preview session saved by older builds.
+        await prefs.clearSavedSession();
       } else {
         final cachedUser = prefs.loadSavedSessionUser();
         if (cachedUser != null) {
@@ -352,13 +355,6 @@ class _HospitalBootstrapAppState extends State<HospitalBootstrapApp> {
             isLiveServerMode: false,
             isLocked: false,
           );
-          if (!prefs.savedSessionIsLive) {
-            await ChatRepository(
-              database: database,
-              preferences: prefs,
-              rustCore: rustCore,
-            ).seedDemoHospitalDataIfEmpty();
-          }
         }
       }
     }
@@ -436,15 +432,12 @@ class _HospitalBootstrapAppState extends State<HospitalBootstrapApp> {
         );
       } catch (_) {}
     }
+    if (!prefs.savedSessionIsLive) {
+      await prefs.clearSavedSession();
+      return null;
+    }
     final cachedUser = prefs.loadSavedSessionUser();
     if (cachedUser == null) return null;
-    if (!prefs.savedSessionIsLive) {
-      await ChatRepository(
-        database: database,
-        preferences: prefs,
-        rustCore: rustCore,
-      ).seedDemoHospitalDataIfEmpty();
-    }
     return AuthSession(
       user: cachedUser,
       isLiveServerMode: false,

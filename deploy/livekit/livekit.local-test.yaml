@@ -1,0 +1,15 @@
+port: 7880
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50300
+  port_range_end: 50350
+  use_external_ip: false
+  node_ip: 10.0.2.251
+
+turn:
+  enabled: false
+
+logging:
+  level: info
+  json: true

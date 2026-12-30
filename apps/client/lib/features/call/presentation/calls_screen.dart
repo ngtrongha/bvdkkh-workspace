@@ -35,29 +35,15 @@ class CallsScreen extends HookConsumerWidget {
             title: 'Cuộc gọi nội bộ (LiveKit SFU LAN)',
             subtitle:
                 'Âm thanh, video hội chẩn và chia sẻ màn hình truyền tải 100% trong mạng LAN qua coturn',
-            trailing: auth.isLiveServerMode
-                ? OutlinedButton.icon(
-                    onPressed: () => ref
+            trailing: OutlinedButton.icon(
+              onPressed: auth.isLiveServerMode
+                  ? () => ref
                         .read(callHistoryProvider.notifier)
-                        .refreshFromServer(),
-                    icon: const Icon(Icons.refresh_outlined, size: 16),
-                    label: const Text('Làm mới'),
-                  )
-                : OutlinedButton.icon(
-                    onPressed: () {
-                      ref
-                          .read(callControllerProvider.notifier)
-                          .receiveIncomingCall(
-                            callId:
-                                'demo-in-${DateTime.now().millisecondsSinceEpoch}',
-                            conversationId: 'conv-cc-team',
-                            peerName: 'BS. Nguyễn Lan Anh (Cấp cứu)',
-                            mediaType: CallMediaType.video,
-                          );
-                    },
-                    icon: const Icon(Icons.ring_volume_outlined, size: 16),
-                    label: const Text('Thử chuông cuộc gọi đến'),
-                  ),
+                        .refreshFromServer()
+                  : null,
+              icon: const Icon(Icons.refresh_outlined, size: 16),
+              label: const Text('Làm mới'),
+            ),
           ),
           const Divider(),
           Expanded(
