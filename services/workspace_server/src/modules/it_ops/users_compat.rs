@@ -5,7 +5,10 @@
 
 use super::{admin_ok, require_perm};
 use crate::error::AppError;
-use crate::modules::access::{parse_permissions_json, permissions_to_json};
+use crate::modules::access::{
+    build_connected_user_meta, load_all_departments_cached, parse_opt_uuid_list_json,
+    parse_permissions_json, permissions_to_json, resolve_user_access, uuid_list_to_json,
+};
 use crate::modules::audit::record_audit_event_ex;
 use crate::security::{RequireAuth, hash_password_async, sha256_hex};
 use crate::state::AppState;
@@ -15,7 +18,7 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::Deserialize;
@@ -25,6 +28,7 @@ use shared_protocol::auth::{
     VisibilityScope,
 };
 use shared_protocol::crypto::normalize_vietnamese;
+use shared_protocol::documents::{DEFAULT_STORAGE_QUOTA_BYTES, MAX_STORAGE_QUOTA_BYTES};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -226,15 +230,39 @@ pub struct ListUsersQuery {
     pub admin_status: Option<String>,
 }
 
+fn generate_activation_code() -> String {
+    let mut bytes = [0u8; 6];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    hex::encode(bytes).to_uppercase()
+}
+
+fn parse_opt_visibility_scope(raw: Option<&str>) -> Option<VisibilityScope> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(VisibilityScope::from_db_str)
+}
+
 #[derive(serde::Serialize)]
 struct WebUserDto {
     id: i32,
     uuid: String,
     username: String,
     name: String,
+    title: String,
     email: String,
+    department_id: String,
     department: String,
     note: String,
+    role: &'static str,
+    position_id: Option<String>,
+    position_name: String,
+    visibility_scope_override: Option<&'static str>,
+    visible_department_ids_override: Option<Vec<String>>,
+    effective_visibility_scope: &'static str,
+    storage_quota_bytes: u64,
+    storage_used_bytes: u64,
+    active_devices: u32,
+    avatar_version: i64,
     licensed_devices: i32,
     login_verify: &'static str,
     tfa_secret: &'static str,
@@ -310,9 +338,23 @@ pub async fn list_users(
                     uuid: u.id.to_string(),
                     username: u.employee_code,
                     name: u.full_name,
+                    title: u.title,
                     email: u.email,
+                    department_id: u.department_id.to_string(),
                     department: u.department_name,
                     note: u.note,
+                    role: u.role.as_str(),
+                    position_id: u.position_id.map(|id| id.to_string()),
+                    position_name: u.position_name,
+                    visibility_scope_override: u.visibility_scope_override.map(|s| s.as_str()),
+                    visible_department_ids_override: u
+                        .visible_department_ids_override
+                        .map(|ids| ids.into_iter().map(|id| id.to_string()).collect()),
+                    effective_visibility_scope: u.effective_visibility_scope.as_str(),
+                    storage_quota_bytes: u.storage_quota_bytes,
+                    storage_used_bytes: u.storage_used_bytes,
+                    active_devices: u.active_devices,
+                    avatar_version: u.avatar_version,
                     licensed_devices: 0,
                     login_verify: if u.totp_enabled {
                         "tfa_check"
@@ -333,9 +375,17 @@ pub async fn list_users(
             let rows = sqlx::query(
                 r#"
                 SELECT u.id, COALESCE(u.legacy_remote_user_id, 0) AS legacy_id,
-                       u.employee_code, u.full_name, u.email, u.note,
-                       COALESCE(d.name, '') AS department_name,
+                       u.employee_code, u.full_name, COALESCE(u.title, '') AS title,
+                       u.email, u.note,
+                       u.department_id, COALESCE(d.name, '') AS department_name,
                        u.role, COALESCE(u.is_super_admin, FALSE) AS is_super_admin,
+                       u.position_id, COALESCE(p.name, '') AS position_name,
+                       u.visibility_scope_override, u.visible_department_ids_override,
+                       p.default_visibility_scope AS pos_scope,
+                       u.storage_quota_bytes,
+                       COALESCE((SELECT SUM(pd.size_bytes)::bigint FROM personal_documents pd WHERE pd.owner_id = u.id), 0) AS storage_used_bytes,
+                       (SELECT COUNT(*)::int FROM user_devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL) AS active_devices,
+                       u.avatar_version,
                        u.status, u.totp_enabled, u.it_duty_eligible,
                        p.permissions AS pos_permissions, u.created_at
                 FROM users u
@@ -361,13 +411,31 @@ pub async fn list_users(
                         && (db_is_super
                             || employee_code.eq_ignore_ascii_case("ADMIN001")
                             || legacy_id == 1);
+                    let pos_perms: Option<serde_json::Value> = r.get("pos_permissions");
+                    let parsed_perms = pos_perms
+                        .as_ref()
+                        .map(parse_permissions_json)
+                        .unwrap_or_default();
+                    let has_view_all = parsed_perms.contains(&Permission::ViewAllUsers);
+                    let scope_override = r
+                        .get::<Option<String>, _>("visibility_scope_override")
+                        .map(|s| VisibilityScope::from_db_str(&s));
+                    let pos_scope = r
+                        .get::<Option<String>, _>("pos_scope")
+                        .map(|s| VisibilityScope::from_db_str(&s));
+                    let effective_scope = if is_admin || has_view_all {
+                        VisibilityScope::AllHospital
+                    } else {
+                        scope_override
+                            .or(pos_scope)
+                            .unwrap_or(VisibilityScope::SameDepartment)
+                    };
+                    let override_ids_val: Option<serde_json::Value> =
+                        r.get("visible_department_ids_override");
                     let perms = if is_admin {
                         vec!["*".to_string()]
                     } else {
-                        r.get::<Option<serde_json::Value>, _>("pos_permissions")
-                            .as_ref()
-                            .map(parse_permissions_json)
-                            .unwrap_or_default()
+                        parsed_perms
                             .into_iter()
                             .map(|p| p.as_str().to_string())
                             .collect()
@@ -379,9 +447,26 @@ pub async fn list_users(
                         uuid: r.get::<Uuid, _>("id").to_string(),
                         username: employee_code,
                         name: r.get("full_name"),
+                        title: r.get("title"),
                         email: r.get("email"),
+                        department_id: r.get::<Uuid, _>("department_id").to_string(),
                         department: r.get("department_name"),
                         note: r.get("note"),
+                        role: role.as_str(),
+                        position_id: r
+                            .get::<Option<Uuid>, _>("position_id")
+                            .map(|id| id.to_string()),
+                        position_name: r.get("position_name"),
+                        visibility_scope_override: scope_override.map(|s| s.as_str()),
+                        visible_department_ids_override: parse_opt_uuid_list_json(
+                            override_ids_val.as_ref(),
+                        )
+                        .map(|ids| ids.into_iter().map(|id| id.to_string()).collect()),
+                        effective_visibility_scope: effective_scope.as_str(),
+                        storage_quota_bytes: r.get::<i64, _>("storage_quota_bytes").max(0) as u64,
+                        storage_used_bytes: r.get::<i64, _>("storage_used_bytes").max(0) as u64,
+                        active_devices: r.get::<i32, _>("active_devices").max(0) as u32,
+                        avatar_version: r.get("avatar_version"),
                         licensed_devices: 0,
                         login_verify: if totp_enabled {
                             "tfa_check"
@@ -459,13 +544,24 @@ pub struct AddUserBody {
     pub username: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
     pub password: String,
     #[serde(default)]
+    pub use_activation_code: bool,
+    #[serde(default)]
     pub email: String,
+    pub department_id: Option<Uuid>,
     #[serde(default)]
     pub department: String,
     #[serde(default)]
     pub note: String,
+    pub role: Option<String>,
+    pub position_id: Option<Uuid>,
+    pub visibility_scope_override: Option<String>,
+    pub visible_department_ids_override: Option<Vec<Uuid>>,
+    pub storage_quota_bytes: Option<u64>,
     #[serde(default)]
     pub is_admin: bool,
     #[serde(default)]
@@ -584,8 +680,34 @@ pub async fn add_user(
             "Tên đăng nhập không hợp lệ".to_string(),
         ));
     }
-    let password_hash = hash_password_async(body.password).await?;
-    let status = status_from_web_int(body.status.unwrap_or(1));
+    let storage_quota_bytes = body
+        .storage_quota_bytes
+        .unwrap_or(DEFAULT_STORAGE_QUOTA_BYTES);
+    if storage_quota_bytes > MAX_STORAGE_QUOTA_BYTES {
+        return Err(AppError::BadRequest(
+            "Hạn mức lưu trữ vượt quá giới hạn tối đa (100 GiB)".to_string(),
+        ));
+    }
+    let scope_override = parse_opt_visibility_scope(body.visibility_scope_override.as_deref());
+    let parsed_role = body.role.as_deref().map(UserRole::from_db_str);
+
+    let (password_hash, activation_plain, activation_hash_pair) = if body.use_activation_code {
+        let code = generate_activation_code();
+        let hash = sha256_hex(code.as_bytes());
+        let expires_at = Utc::now() + Duration::hours(24);
+        (None, Some(code), Some((hash, expires_at)))
+    } else if body.password.is_empty() {
+        return Err(AppError::BadRequest(
+            "Mật khẩu không được để trống (hoặc bật chế độ cấp mã kích hoạt)".to_string(),
+        ));
+    } else {
+        (Some(hash_password_async(body.password).await?), None, None)
+    };
+    let status = if body.use_activation_code {
+        AccountStatus::PendingActivation
+    } else {
+        status_from_web_int(body.status.unwrap_or(1))
+    };
 
     let (totp_enabled, totp_secret_enc) = if body.login_verify.trim() == "tfa_check" {
         let secret = body
@@ -614,10 +736,18 @@ pub async fn add_user(
             mem.webadmin_add_user(WebAdminUserAddInput {
                 employee_code: employee_code.clone(),
                 full_name,
+                title: body.title.clone(),
                 password_hash,
+                activation_code_hash: activation_hash_pair.clone(),
                 email: body.email,
+                department_id: body.department_id,
                 department_name: body.department,
                 note: body.note,
+                role: parsed_role,
+                position_id: body.position_id,
+                visibility_scope_override: scope_override,
+                visible_department_ids_override: body.visible_department_ids_override.clone(),
+                storage_quota_bytes: Some(storage_quota_bytes),
                 is_admin: body.is_admin,
                 is_super_admin: wants_super,
                 it_duty_eligible: body.it_duty_eligible,
@@ -642,7 +772,19 @@ pub async fn add_user(
                 )));
             }
 
-            let dept_id: Uuid =
+            let dept_id: Uuid = if let Some(explicit_id) = body.department_id {
+                let exists = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1)",
+                )
+                .bind(explicit_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+                if !exists {
+                    return Err(AppError::BadRequest("Khoa/Phòng không tồn tại".to_string()));
+                }
+                explicit_id
+            } else {
                 match resolve_or_create_pg_department(pool, &body.department).await? {
                     Some(id) => id,
                     None => sqlx::query_scalar::<_, Uuid>(
@@ -652,9 +794,12 @@ pub async fn add_user(
                     .await
                     .map_err(|e| AppError::Internal(e.to_string()))?
                     .ok_or_else(|| AppError::BadRequest("no department available".to_string()))?,
-                };
+                }
+            };
 
-            let position_id = if body.is_admin {
+            let position_id = if let Some(pid) = body.position_id {
+                Some(pid)
+            } else if body.is_admin {
                 Some(POS_ADMIN_IT)
             } else {
                 resolve_or_create_pg_position(pool, &body.permissions).await?
@@ -662,41 +807,95 @@ pub async fn add_user(
             let role = if body.is_admin {
                 UserRole::Admin
             } else {
-                UserRole::Staff
+                parsed_role.unwrap_or(UserRole::Staff)
             };
             let user_id = Uuid::now_v7();
             let full_norm = normalize_vietnamese(&full_name);
+            let scope_ov_str = scope_override.map(|s| s.as_str().to_string());
+            let depts_ov_json = body
+                .visible_department_ids_override
+                .as_ref()
+                .map(|ids| uuid_list_to_json(ids));
+
+            let mut tx = pool
+                .begin()
+                .await
+                .map_err(|e| AppError::Internal(format!("begin tx failed: {e}")))?;
 
             let legacy_id: i32 = sqlx::query_scalar(
                 r#"
                 INSERT INTO users (
                     id, employee_code, password_hash, full_name, full_name_normalized,
                     title, department_id, role, is_super_admin, status, totp_secret_enc, totp_enabled,
-                    must_change_password, position_id, it_duty_eligible, email, note,
-                    created_at, updated_at
+                    must_change_password, position_id, visibility_scope_override,
+                    visible_department_ids_override, storage_quota_bytes,
+                    it_duty_eligible, email, note, created_at, updated_at
                 )
-                VALUES ($1,$2,$3,$4,$5,'',$6,$7,$8,$9,$10,$11,FALSE,$12,$13,$14,$15,NOW(),NOW())
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NOW(),NOW())
                 RETURNING COALESCE(legacy_remote_user_id, 0)
                 "#,
             )
             .bind(user_id)
             .bind(&employee_code)
-            .bind(&password_hash)
+            .bind(password_hash.as_deref())
             .bind(&full_name)
             .bind(&full_norm)
+            .bind(body.title.trim())
             .bind(dept_id)
             .bind(role.as_str())
             .bind(wants_super)
             .bind(status.as_str())
             .bind(totp_secret_enc.as_deref())
             .bind(totp_enabled)
+            .bind(body.use_activation_code)
             .bind(position_id)
+            .bind(&scope_ov_str)
+            .bind(&depts_ov_json)
+            .bind(storage_quota_bytes as i64)
             .bind(body.it_duty_eligible)
             .bind(body.email.trim())
             .bind(body.note.trim())
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| AppError::Internal(format!("create user failed: {e}")))?;
+
+            if let Some((ref code_hash, expires_at)) = activation_hash_pair {
+                sqlx::query(
+                    r#"
+                    INSERT INTO activation_codes (id, user_id, code_hash, expires_at, created_by)
+                    VALUES ($1, $2, $3, $4, $5)
+                    "#,
+                )
+                .bind(Uuid::now_v7())
+                .bind(user_id)
+                .bind(code_hash)
+                .bind(expires_at)
+                .bind(claims.sub)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Internal(format!("create activation code failed: {e}")))?;
+            }
+
+            // Auto-join hospital announcement room and the user's own department room
+            sqlx::query(
+                r#"
+                INSERT INTO conversation_members (conversation_id, user_id, role)
+                SELECT id, $1, 'member' FROM conversations
+                WHERE type = 'department'
+                  AND (title = 'Thông báo toàn viện' OR department_id = $2)
+                ON CONFLICT DO NOTHING
+                "#,
+            )
+            .bind(user_id)
+            .bind(dept_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Internal(format!("auto-join default rooms failed: {e}")))?;
+
+            tx.commit()
+                .await
+                .map_err(|e| AppError::Internal(format!("commit create user failed: {e}")))?;
+
             (legacy_id, user_id)
         }
     };
@@ -716,14 +915,21 @@ pub async fn add_user(
             "legacy_id": legacy_id,
             "is_admin": body.is_admin,
             "is_super_admin": wants_super,
+            "use_activation_code": body.use_activation_code,
         }),
     )
     .await;
 
-    Ok(admin_ok(
-        serde_json::json!({ "id": legacy_id, "uuid": user_id }),
-        "Đã tạo tài khoản",
-    ))
+    let mut payload = serde_json::json!({
+        "id": legacy_id,
+        "uuid": user_id,
+        "employee_code": employee_code,
+    });
+    if let (Some(code), Some((_, exp))) = (activation_plain, activation_hash_pair) {
+        payload["activation_code"] = serde_json::Value::String(code);
+        payload["expires_at"] = serde_json::Value::String(exp.to_rfc3339());
+    }
+    Ok(admin_ok(payload, "Đã tạo tài khoản"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -731,10 +937,18 @@ pub struct EditUserBody {
     pub id: Option<i32>,
     pub username: Option<String>,
     pub name: Option<String>,
+    pub title: Option<String>,
     pub password: Option<String>,
     pub email: Option<String>,
+    pub department_id: Option<Uuid>,
     pub department: Option<String>,
     pub note: Option<String>,
+    pub role: Option<String>,
+    pub position_id: Option<Uuid>,
+    pub clear_visibility_override: Option<bool>,
+    pub visibility_scope_override: Option<String>,
+    pub visible_department_ids_override: Option<Vec<Uuid>>,
+    pub storage_quota_bytes: Option<u64>,
     pub is_admin: Option<bool>,
     pub is_super_admin: Option<bool>,
     pub it_duty_eligible: Option<bool>,
@@ -789,6 +1003,29 @@ pub async fn edit_user(
         ));
     }
 
+    if let Some(quota) = body.storage_quota_bytes
+        && quota > MAX_STORAGE_QUOTA_BYTES
+    {
+        return Err(AppError::BadRequest(
+            "Hạn mức lưu trữ vượt quá giới hạn tối đa (100 GiB)".to_string(),
+        ));
+    }
+    let parsed_role = body.role.as_deref().map(UserRole::from_db_str);
+    let update_vis_override =
+        body.clear_visibility_override == Some(true) || body.visibility_scope_override.is_some();
+    let vis_override_val = if body.clear_visibility_override == Some(true) {
+        None
+    } else {
+        parse_opt_visibility_scope(body.visibility_scope_override.as_deref())
+    };
+    let vis_override_patch = update_vis_override.then_some(vis_override_val);
+    let vis_depts_patch = if body.clear_visibility_override == Some(true) {
+        Some(None)
+    } else {
+        body.visible_department_ids_override.clone().map(Some)
+    };
+    let position_patch = body.position_id.map(Some);
+
     let (legacy_id, user_id) = match &state.store {
         DataStore::Memory(mem) => {
             if !caller_super {
@@ -814,10 +1051,17 @@ pub async fn edit_user(
                 legacy_id: body.id,
                 employee_code: body.username.clone(),
                 full_name: body.name.clone(),
+                title: body.title.clone(),
                 password_hash,
                 email: body.email.clone(),
+                department_id: body.department_id,
                 department_name: body.department.clone(),
                 note: body.note.clone(),
+                role: parsed_role,
+                position_id: position_patch,
+                visibility_scope_override: vis_override_patch,
+                visible_department_ids_override: vis_depts_patch,
+                storage_quota_bytes: body.storage_quota_bytes,
                 is_admin: body.is_admin,
                 is_super_admin: body.is_super_admin,
                 it_duty_eligible: body.it_duty_eligible,
@@ -830,14 +1074,14 @@ pub async fn edit_user(
         DataStore::Postgres(pool) => {
             let row = if let Some(lid) = body.id {
                 sqlx::query(
-                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
+                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, department_id, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
                 )
                 .bind(lid)
                 .fetch_optional(pool)
                 .await
             } else if let Some(ref emp) = body.username {
                 sqlx::query(
-                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE UPPER(employee_code) = $1 LIMIT 1",
+                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, department_id, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE UPPER(employee_code) = $1 LIMIT 1",
                 )
                 .bind(emp.trim().to_ascii_uppercase())
                 .fetch_optional(pool)
@@ -851,6 +1095,7 @@ pub async fn edit_user(
             let user_id: Uuid = row.get("id");
             let legacy_id: i32 = row.get("legacy_id");
             let emp_code: String = row.get("employee_code");
+            let old_dept_id: Uuid = row.get("department_id");
             let cur_role = UserRole::from_db_str(&row.get::<String, _>("role"));
             let is_root = emp_code.eq_ignore_ascii_case("ADMIN001") || legacy_id == 1;
             let cur_is_super: bool = row.get::<bool, _>("is_super_admin") || is_root;
@@ -877,21 +1122,50 @@ pub async fn edit_user(
                 ));
             }
 
-            let dept_id: Option<Uuid> = match body.department.as_deref() {
-                Some(d) => resolve_or_create_pg_department(pool, d).await?,
-                None => None,
+            let dept_id: Option<Uuid> = if let Some(explicit_id) = body.department_id {
+                let exists = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1)",
+                )
+                .bind(explicit_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+                if !exists {
+                    return Err(AppError::BadRequest("Khoa/Phòng không tồn tại".to_string()));
+                }
+                Some(explicit_id)
+            } else {
+                match body.department.as_deref() {
+                    Some(d) => resolve_or_create_pg_department(pool, d).await?,
+                    None => None,
+                }
             };
 
             let next_is_admin = body.is_admin.unwrap_or(cur_role.is_admin());
             let mut update_pos = false;
             let mut next_pos: Option<Uuid> = None;
-            if next_is_admin {
+            if let Some(pid) = body.position_id {
+                update_pos = true;
+                next_pos = Some(pid);
+            } else if next_is_admin {
                 update_pos = true;
                 next_pos = Some(POS_ADMIN_IT);
             } else if let Some(ref perms) = body.permissions {
                 update_pos = true;
                 next_pos = resolve_or_create_pg_position(pool, perms).await?;
             }
+
+            let next_role_str: Option<&'static str> = if let Some(is_admin) = body.is_admin {
+                if is_admin {
+                    Some("admin")
+                } else {
+                    Some(parsed_role.unwrap_or(UserRole::Staff).as_str())
+                }
+            } else if !is_root {
+                parsed_role.map(|r| r.as_str())
+            } else {
+                None
+            };
 
             let name_clean = body
                 .name
@@ -912,12 +1186,24 @@ pub async fn edit_user(
             } else {
                 body.is_super_admin.unwrap_or(cur_is_super)
             };
+            let vis_ov_str = vis_override_val.map(|s| s.as_str().to_string());
+            let update_vis_depts = vis_depts_patch.is_some();
+            let vis_depts_json = vis_depts_patch
+                .as_ref()
+                .and_then(|o| o.as_ref())
+                .map(|ids| uuid_list_to_json(ids));
+
+            let mut tx = pool
+                .begin()
+                .await
+                .map_err(|e| AppError::Internal(format!("begin edit tx failed: {e}")))?;
 
             sqlx::query(
                 r#"
                 UPDATE users
                 SET full_name = COALESCE($2, full_name),
                     full_name_normalized = COALESCE($3, full_name_normalized),
+                    title = COALESCE($17, title),
                     email = COALESCE($4, email),
                     note = COALESCE($5, note),
                     department_id = COALESCE($6, department_id),
@@ -928,6 +1214,9 @@ pub async fn edit_user(
                     password_hash = COALESCE($10, password_hash),
                     must_change_password = CASE WHEN $10 IS NOT NULL THEN FALSE ELSE must_change_password END,
                     position_id = CASE WHEN $11 THEN $12 ELSE position_id END,
+                    visibility_scope_override = CASE WHEN $18 THEN $19 ELSE visibility_scope_override END,
+                    visible_department_ids_override = CASE WHEN $20 THEN $21 ELSE visible_department_ids_override END,
+                    storage_quota_bytes = COALESCE($22, storage_quota_bytes),
                     totp_enabled = CASE WHEN $13 THEN $14 ELSE totp_enabled END,
                     totp_secret_enc = CASE WHEN $13 THEN $15 ELSE totp_secret_enc END,
                     updated_at = NOW()
@@ -940,7 +1229,7 @@ pub async fn edit_user(
             .bind(body.email.as_deref().map(str::trim))
             .bind(body.note.as_deref().map(str::trim))
             .bind(dept_id)
-            .bind(body.is_admin.map(|a| if a { "admin" } else { "staff" }))
+            .bind(next_role_str)
             .bind(body.it_duty_eligible)
             .bind(status_opt.as_ref().map(AccountStatus::as_str))
             .bind(password_hash.as_deref())
@@ -950,21 +1239,71 @@ pub async fn edit_user(
             .bind(totp_update.as_ref().map(|(e, _)| *e).unwrap_or(false))
             .bind(totp_update.as_ref().and_then(|(_, s)| s.as_deref()))
             .bind(next_is_super)
-            .execute(pool)
+            .bind(body.title.as_deref().map(str::trim))
+            .bind(update_vis_override)
+            .bind(&vis_ov_str)
+            .bind(update_vis_depts)
+            .bind(&vis_depts_json)
+            .bind(body.storage_quota_bytes.map(|q| q as i64))
+            .execute(&mut *tx)
             .await
             .map_err(|e| AppError::Internal(format!("update user failed: {e}")))?;
+
+            if let Some(new_dept_id) = dept_id
+                && new_dept_id != old_dept_id
+            {
+                let _ = sqlx::query(
+                    r#"
+                    DELETE FROM conversation_members
+                    WHERE user_id = $1
+                      AND conversation_id IN (
+                        SELECT id FROM conversations
+                        WHERE type = 'department'
+                          AND department_id = $2
+                          AND COALESCE(title, '') <> 'Thông báo toàn viện'
+                      )
+                    "#,
+                )
+                .bind(user_id)
+                .bind(old_dept_id)
+                .execute(&mut *tx)
+                .await;
+
+                let _ = sqlx::query(
+                    r#"
+                    INSERT INTO conversation_members (conversation_id, user_id, role)
+                    SELECT id, $1, 'member' FROM conversations
+                    WHERE type = 'department' AND department_id = $2
+                    ON CONFLICT DO NOTHING
+                    "#,
+                )
+                .bind(user_id)
+                .bind(new_dept_id)
+                .execute(&mut *tx)
+                .await;
+            }
 
             if revoke_sessions {
                 let _ = sqlx::query(
                     "UPDATE user_devices SET revoked_at = NOW(), refresh_token_hash = NULL WHERE user_id = $1 AND revoked_at IS NULL",
                 )
                 .bind(user_id)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await;
             }
+
+            tx.commit()
+                .await
+                .map_err(|e| AppError::Internal(format!("commit update user failed: {e}")))?;
             (legacy_id, user_id)
         }
     };
+
+    if let Ok(access) = resolve_user_access(&state, user_id).await {
+        let all_depts = load_all_departments_cached(&state).await;
+        let meta = build_connected_user_meta(&access, &all_depts);
+        state.hub.update_user_meta(user_id, meta).await;
+    }
 
     let _ = record_audit_event_ex(
         &state.store,

@@ -459,4 +459,140 @@ async fn webadmin_users_crud_security_and_settings_post_routes() {
     .await;
     assert_eq!(list3["data"]["records"][0]["is_admin"], false);
     assert_eq!(list3["data"]["records"][0]["is_super_admin"], false);
+
+    // 9. Unified Message + Remote fields round-trip & activation-code provisioning
+    let (_, depts_json) = json_call(
+        &app,
+        "GET",
+        "/api/v1/admin/departments",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    let first_dept_id = depts_json[0]["id"].as_str().unwrap().to_string();
+
+    let (_, positions_json) = json_call(
+        &app,
+        "GET",
+        "/api/v1/admin/positions",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    let first_pos_id = positions_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == "DOCTOR")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Negative: empty password when use_activation_code=false -> 400
+    let (st_empty_pw, _) = json_call(
+        &app,
+        "POST",
+        "/admin/users/add",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "username": "NOPASS01",
+            "name": "No Pass",
+            "password": "",
+            "use_activation_code": false
+        })),
+    )
+    .await;
+    assert_eq!(st_empty_pw, StatusCode::BAD_REQUEST);
+
+    // Negative: storage quota > 100 GiB -> 400
+    let (st_huge_quota, _) = json_call(
+        &app,
+        "POST",
+        "/admin/users/add",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "username": "HUGEQUOTA01",
+            "name": "Huge Quota",
+            "password": "StrongPassword#1",
+            "storage_quota_bytes": 107_374_182_401u64
+        })),
+    )
+    .await;
+    assert_eq!(st_huge_quota, StatusCode::BAD_REQUEST);
+
+    // Provision unified user via 1-time activation code
+    let (st_uni_add, uni_add) = json_call(
+        &app,
+        "POST",
+        "/admin/users/add",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "username": "UNI001",
+            "name": "BS. Thống Nhất",
+            "title": "Bác sĩ điều trị",
+            "department_id": first_dept_id,
+            "role": "doctor",
+            "position_id": first_pos_id,
+            "visibility_scope_override": "all_hospital",
+            "storage_quota_bytes": 524_288_000u64,
+            "use_activation_code": true,
+            "it_duty_eligible": false
+        })),
+    )
+    .await;
+    assert_eq!(st_uni_add, StatusCode::OK, "{uni_add}");
+    assert_eq!(
+        uni_add["data"]["activation_code"]
+            .as_str()
+            .unwrap_or("")
+            .len(),
+        12
+    );
+    let uni_id = uni_add["data"]["id"].as_i64().unwrap();
+
+    let (st_uni_list, uni_list) = json_call(
+        &app,
+        "GET",
+        "/admin/users/list?current=1&size=10&keyword=uni001",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_uni_list, StatusCode::OK);
+    let rec = &uni_list["data"]["records"][0];
+    assert_eq!(rec["status"], -1);
+    assert_eq!(rec["title"], "Bác sĩ điều trị");
+    assert_eq!(rec["department_id"], first_dept_id);
+    assert_eq!(rec["position_id"], first_pos_id);
+    assert_eq!(rec["visibility_scope_override"], "all_hospital");
+    assert_eq!(rec["storage_quota_bytes"], 524_288_000u64);
+
+    // Edit unified fields and clear visibility override
+    let (st_uni_edit, uni_edit) = json_call(
+        &app,
+        "POST",
+        "/admin/users/edit",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "id": uni_id,
+            "title": "Bác sĩ CKII",
+            "storage_quota_bytes": 1_073_741_824u64,
+            "clear_visibility_override": true
+        })),
+    )
+    .await;
+    assert_eq!(st_uni_edit, StatusCode::OK, "{uni_edit}");
+    let (_, uni_list2) = json_call(
+        &app,
+        "GET",
+        "/admin/users/list?current=1&size=10&keyword=uni001",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    let rec2 = &uni_list2["data"]["records"][0];
+    assert_eq!(rec2["title"], "Bác sĩ CKII");
+    assert_eq!(rec2["storage_quota_bytes"], 1_073_741_824u64);
+    assert!(rec2["visibility_scope_override"].is_null());
 }

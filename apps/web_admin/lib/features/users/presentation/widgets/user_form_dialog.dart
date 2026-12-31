@@ -11,19 +11,23 @@ import '../../../../shared/widgets/app_dropdown.dart';
 import '../../../auth/presentation/bloc/auth_bloc.dart';
 import '../../../device_groups/data/models/device_group_model.dart';
 import '../../../device_groups/data/repositories/device_group_repository.dart';
+import '../../data/models/org_rbac_models.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/user_repository.dart';
+import 'user_action_dialogs.dart';
 
 class UserFormDialog extends StatefulWidget {
   final UserModel? user;
   final VoidCallback onSuccess;
   final DeviceGroupRepository? deviceGroupRepository;
+  final UserRepository? userRepository;
 
   const UserFormDialog({
     super.key,
     this.user,
     required this.onSuccess,
     this.deviceGroupRepository,
+    this.userRepository,
   });
 
   @override
@@ -34,14 +38,21 @@ class _UserFormDialogState extends State<UserFormDialog> {
   final _formKey = GlobalKey<FormState>();
   late TextEditingController _usernameController;
   late TextEditingController _nameController;
+  late TextEditingController _titleController;
   late TextEditingController _emailController;
   late TextEditingController _passwordController;
   late TextEditingController _noteController;
   late TextEditingController _licensedDevicesController;
+  late TextEditingController _storageQuotaMbController;
   late TextEditingController _tfaConfirmCodeController;
 
   String _selectedDepartment = '';
   List<DeviceGroupModel> _deviceGroups = const [];
+  List<DepartmentModel> _departments = const [];
+  List<PositionModel> _positions = const [];
+  String _selectedPositionId = '';
+  String _visibilityOverride = '';
+  bool _useActivationCode = false;
   bool _isLoadingGroups = false;
 
   bool _isAdmin = false;
@@ -65,12 +76,17 @@ class _UserFormDialogState extends State<UserFormDialog> {
     final u = widget.user;
     _usernameController = TextEditingController(text: u?.username ?? '');
     _nameController = TextEditingController(text: u?.name ?? '');
+    _titleController = TextEditingController(text: u?.title ?? '');
     _emailController = TextEditingController(text: u?.email ?? '');
     _selectedDepartment = u?.department.trim() ?? '';
+    _selectedPositionId = u?.positionId ?? '';
+    _visibilityOverride = u?.visibilityScopeOverride ?? '';
     _passwordController = TextEditingController();
     _noteController = TextEditingController(text: u?.note ?? '');
     _licensedDevicesController =
         TextEditingController(text: '${u?.licensedDevices ?? 0}');
+    final quotaMb = u == null ? 100 : (u.storageQuotaBytes / (1024 * 1024)).round();
+    _storageQuotaMbController = TextEditingController(text: '$quotaMb');
     _tfaConfirmCodeController = TextEditingController();
     _isAdmin = u?.isAdmin ?? false;
     _isSuperAdmin = u?.isSuperAdmin ?? false;
@@ -86,21 +102,41 @@ class _UserFormDialogState extends State<UserFormDialog> {
     if (_loginVerify == 'tfa_check' && (u == null || !u.isTfaEnabled)) {
       _fetchTotpSecret();
     }
-    _loadDeviceGroups();
+    _loadReferenceData();
   }
 
-  Future<void> _loadDeviceGroups() async {
-    final repo = widget.deviceGroupRepository ??
+  UserRepository? get _userRepo =>
+      widget.userRepository ??
+      (getIt.isRegistered<UserRepository>() ? getIt<UserRepository>() : null);
+
+  Future<void> _loadReferenceData() async {
+    final groupRepo = widget.deviceGroupRepository ??
         (getIt.isRegistered<DeviceGroupRepository>()
             ? getIt<DeviceGroupRepository>()
             : null);
-    if (repo == null) return;
+    final userRepo = _userRepo;
+    if (groupRepo == null && userRepo == null) return;
     setState(() => _isLoadingGroups = true);
     try {
-      final groups = await repo.getGroups();
+      final results = await Future.wait([
+        if (groupRepo != null)
+          groupRepo.getGroups().catchError((_) => <DeviceGroupModel>[])
+        else
+          Future.value(<DeviceGroupModel>[]),
+        if (userRepo != null)
+          userRepo.getDepartments().catchError((_) => <DepartmentModel>[])
+        else
+          Future.value(<DepartmentModel>[]),
+        if (userRepo != null)
+          userRepo.getPositions().catchError((_) => <PositionModel>[])
+        else
+          Future.value(<PositionModel>[]),
+      ]);
       if (!mounted) return;
       setState(() {
-        _deviceGroups = groups;
+        _deviceGroups = results[0] as List<DeviceGroupModel>;
+        _departments = results[1] as List<DepartmentModel>;
+        _positions = results[2] as List<PositionModel>;
         _isLoadingGroups = false;
       });
     } catch (_) {
@@ -112,10 +148,12 @@ class _UserFormDialogState extends State<UserFormDialog> {
   void dispose() {
     _usernameController.dispose();
     _nameController.dispose();
+    _titleController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     _noteController.dispose();
     _licensedDevicesController.dispose();
+    _storageQuotaMbController.dispose();
     _tfaConfirmCodeController.dispose();
     super.dispose();
   }
@@ -159,17 +197,29 @@ class _UserFormDialogState extends State<UserFormDialog> {
 
     setState(() => _isLoading = true);
     try {
-      final repo = getIt<UserRepository>();
+      final repo = _userRepo ?? getIt<UserRepository>();
+      final matchedDept = _departments
+          .where((d) =>
+              d.name.trim().toLowerCase() == _selectedDepartment.toLowerCase())
+          .firstOrNull;
+      final quotaMb = int.tryParse(_storageQuotaMbController.text.trim()) ?? 100;
+      if (quotaMb < 0 || quotaMb > 102400) {
+        throw Exception('Hạn mức lưu trữ phải nằm trong khoảng 0 - 102400 MB.');
+      }
+
       final Map<String, dynamic> body = {
         'username': _usernameController.text.trim(),
         'name': _nameController.text.trim().isNotEmpty
             ? _nameController.text.trim()
             : _usernameController.text.trim(),
+        'title': _titleController.text.trim(),
         'email': _emailController.text.trim(),
         'department': _selectedDepartment,
+        if (matchedDept != null) 'department_id': matchedDept.id,
         'note': _noteController.text.trim(),
         'licensed_devices':
             int.tryParse(_licensedDevicesController.text.trim()) ?? 0,
+        'storage_quota_bytes': quotaMb * 1024 * 1024,
         'is_admin': _isAdmin,
         'is_super_admin': _isAdmin && _isSuperAdmin,
         'it_duty_eligible': _itDutyEligible,
@@ -177,8 +227,16 @@ class _UserFormDialogState extends State<UserFormDialog> {
         'status': _status,
         'login_verify': _loginVerify,
       };
+      if (!_isAdmin && _selectedPositionId.isNotEmpty) {
+        body['position_id'] = _selectedPositionId;
+      }
+      if (_visibilityOverride.isNotEmpty) {
+        body['visibility_scope_override'] = _visibilityOverride;
+      } else if (widget.user != null) {
+        body['clear_visibility_override'] = true;
+      }
 
-      if (_passwordController.text.isNotEmpty) {
+      if (!_useActivationCode && _passwordController.text.isNotEmpty) {
         body['password'] = _passwordController.text;
       }
 
@@ -200,26 +258,49 @@ class _UserFormDialogState extends State<UserFormDialog> {
         }
       }
 
+      String? activationCode;
+      String? activationExpiresAt;
+      final empCode = _usernameController.text.trim().toUpperCase();
       if (widget.user != null) {
         body['id'] = widget.user!.id;
         await repo.editUser(body);
       } else {
-        if (_passwordController.text.isEmpty) {
-          throw Exception('Mật khẩu không được để trống khi tạo mới');
+        if (_useActivationCode) {
+          body['use_activation_code'] = true;
+          final created = await repo.addUserWithResult(body);
+          activationCode = created['activation_code']?.toString();
+          activationExpiresAt = created['expires_at']?.toString();
+        } else {
+          if (_passwordController.text.isEmpty) {
+            throw Exception(
+                'Mật khẩu không được để trống khi tạo mới (hoặc chọn cấp mã kích hoạt 24h)');
+          }
+          await repo.addUser(body);
         }
-        await repo.addUser(body);
       }
 
       if (mounted) {
-        Navigator.of(context).pop();
-        AppToast.success(
-          context,
-          title: 'Thành công',
-          description: widget.user != null
-              ? 'Đã cập nhật thông tin tài khoản'
-              : 'Đã tạo tài khoản mới',
-        );
+        final navState = Navigator.of(context);
+        final hostContext = navState.context;
+        navState.pop();
         widget.onSuccess();
+        if (!hostContext.mounted) return;
+        if (activationCode != null && activationCode.isNotEmpty) {
+          await showActivationCodeResultDialog(
+            hostContext,
+            employeeCode: empCode,
+            activationCode: activationCode,
+            expiresAt: activationExpiresAt ?? '',
+          );
+        } else {
+          AppToast.success(
+            hostContext,
+            title: 'Thành công',
+            description: widget.user != null
+                ? 'Đã cập nhật thông tin tài khoản'
+                : 'Đã tạo tài khoản mới',
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -369,12 +450,18 @@ class _UserFormDialogState extends State<UserFormDialog> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Department (populated from Device Groups)
+                      // Department (populated from Device Groups + Org Departments)
                       Builder(builder: (context) {
                         final seen = <String>{};
                         final groupNames = <String>[];
                         for (final g in _deviceGroups) {
                           final name = g.name.trim();
+                          if (name.isNotEmpty && seen.add(name.toLowerCase())) {
+                            groupNames.add(name);
+                          }
+                        }
+                        for (final d in _departments) {
+                          final name = d.name.trim();
                           if (name.isNotEmpty && seen.add(name.toLowerCase())) {
                             groupNames.add(name);
                           }
@@ -411,7 +498,7 @@ class _UserFormDialogState extends State<UserFormDialog> {
                         );
                         return AppDropdown<AppDropdownItem<String>>.search(
                           key: ValueKey(
-                            'dept_${_selectedDepartment}_${_deviceGroups.length}_$_isLoadingGroups',
+                            'dept_${_selectedDepartment}_${_deviceGroups.length}_${_departments.length}_$_isLoadingGroups',
                           ),
                           labelText: 'Khoa / Phòng / Đơn vị (Nhóm thiết bị)',
                           hintText: _isLoadingGroups
@@ -433,19 +520,150 @@ class _UserFormDialogState extends State<UserFormDialog> {
                       }),
                       const SizedBox(height: 12),
 
-                      // Password
-                      TextFormField(
-                        controller: _passwordController,
-                        obscureText: true,
-                        style: TextStyle(color: colors.textPrimary),
-                        decoration: InputDecoration(
-                          labelText: isEdit
-                              ? 'Mật khẩu mới (Để trống nếu giữ nguyên)'
-                              : 'Mật khẩu khởi tạo *',
-                          prefixIcon:
-                              const Icon(Icons.lock_outline_rounded, size: 18),
-                        ),
+                      // Title & My Document Storage Quota
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextFormField(
+                              controller: _titleController,
+                              style: TextStyle(color: colors.textPrimary),
+                              decoration: const InputDecoration(
+                                labelText: 'Chức danh',
+                                hintText: 'VD: Bác sĩ điều trị, Kỹ thuật viên IT',
+                                prefixIcon:
+                                    Icon(Icons.work_outline_rounded, size: 18),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _storageQuotaMbController,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              style: TextStyle(color: colors.textPrimary),
+                              decoration: const InputDecoration(
+                                labelText: 'My Document (MB)',
+                                hintText: '100',
+                                prefixIcon:
+                                    Icon(Icons.cloud_outlined, size: 18),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 12),
+
+                      // Unified RBAC Position & Directory Visibility Scope
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Builder(builder: (context) {
+                              final posItems = <AppDropdownItem<String>>[
+                                const AppDropdownItem<String>(
+                                  value: '',
+                                  label: 'Theo quyền tùy chỉnh',
+                                ),
+                                ..._positions.map(
+                                  (p) => AppDropdownItem<String>(
+                                    value: p.id,
+                                    label: p.name,
+                                    subtitle: p.code,
+                                  ),
+                                ),
+                              ];
+                              final selectedPos = posItems.firstWhere(
+                                (i) => i.value == _selectedPositionId,
+                                orElse: () => posItems.first,
+                              );
+                              return AppDropdown<AppDropdownItem<String>>(
+                                key: ValueKey(
+                                    'pos_${_selectedPositionId}_${_positions.length}'),
+                                labelText: 'Chức vụ RBAC (Message & Remote)',
+                                items: posItems,
+                                initialItem: selectedPos,
+                                onChanged: (item) {
+                                  if (item == null) return;
+                                  setState(() {
+                                    _selectedPositionId = item.value;
+                                    final pos = _positions
+                                        .where((p) => p.id == item.value)
+                                        .firstOrNull;
+                                    if (pos != null && !_isAdmin) {
+                                      _selectedPermissions =
+                                          Set<String>.from(pos.permissions);
+                                    }
+                                  });
+                                },
+                              );
+                            }),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Builder(builder: (context) {
+                              final visItems = <AppDropdownItem<String>>[
+                                const AppDropdownItem<String>(
+                                  value: '',
+                                  label: 'Mặc định theo chức vụ',
+                                ),
+                                ...PositionModel.visibilityScopeLabels.entries
+                                    .where((e) => e.key != 'selected_departments')
+                                    .map((e) => AppDropdownItem<String>(
+                                          value: e.key,
+                                          label: e.value,
+                                        )),
+                              ];
+                              final selectedVis = visItems.firstWhere(
+                                (i) => i.value == _visibilityOverride,
+                                orElse: () => visItems.first,
+                              );
+                              return AppDropdown<AppDropdownItem<String>>(
+                                labelText: 'Phạm vi hiển thị danh bạ',
+                                items: visItems,
+                                initialItem: selectedVis,
+                                onChanged: (item) => setState(
+                                  () => _visibilityOverride = item?.value ?? '',
+                                ),
+                              );
+                            }),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Activation code mode toggle (create only) & Password
+                      if (!isEdit)
+                        CheckboxListTile(
+                          value: _useActivationCode,
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          onChanged: (v) =>
+                              setState(() => _useActivationCode = v ?? false),
+                          title: Text(
+                            'Cấp mã kích hoạt lần đầu (hạn 24 giờ, dùng 1 lần)',
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      if (isEdit || !_useActivationCode)
+                        TextFormField(
+                          controller: _passwordController,
+                          obscureText: true,
+                          style: TextStyle(color: colors.textPrimary),
+                          decoration: InputDecoration(
+                            labelText: isEdit
+                                ? 'Mật khẩu mới (Để trống nếu giữ nguyên)'
+                                : 'Mật khẩu khởi tạo *',
+                            prefixIcon:
+                                const Icon(Icons.lock_outline_rounded, size: 18),
+                          ),
+                        ),
                       const SizedBox(height: 12),
 
                       // Licensed Devices & Login Verify

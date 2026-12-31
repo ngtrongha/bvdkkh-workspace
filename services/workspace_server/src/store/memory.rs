@@ -70,12 +70,23 @@ pub struct WebAdminUserRecord {
     pub id: Uuid,
     pub employee_code: String,
     pub full_name: String,
+    pub title: String,
     pub email: String,
+    pub department_id: Uuid,
     pub department_name: String,
     pub note: String,
     pub totp_enabled: bool,
     pub status: AccountStatus,
     pub role: UserRole,
+    pub position_id: Option<Uuid>,
+    pub position_name: String,
+    pub visibility_scope_override: Option<VisibilityScope>,
+    pub visible_department_ids_override: Option<Vec<Uuid>>,
+    pub effective_visibility_scope: VisibilityScope,
+    pub storage_quota_bytes: u64,
+    pub storage_used_bytes: u64,
+    pub active_devices: u32,
+    pub avatar_version: i64,
     pub is_super_admin: bool,
     pub it_duty_eligible: bool,
     pub permissions: Vec<String>,
@@ -85,10 +96,18 @@ pub struct WebAdminUserRecord {
 pub struct WebAdminUserAddInput {
     pub employee_code: String,
     pub full_name: String,
-    pub password_hash: String,
+    pub title: String,
+    pub password_hash: Option<String>,
+    pub activation_code_hash: Option<(String, DateTime<Utc>)>,
     pub email: String,
+    pub department_id: Option<Uuid>,
     pub department_name: String,
     pub note: String,
+    pub role: Option<UserRole>,
+    pub position_id: Option<Uuid>,
+    pub visibility_scope_override: Option<VisibilityScope>,
+    pub visible_department_ids_override: Option<Vec<Uuid>>,
+    pub storage_quota_bytes: Option<u64>,
     pub is_admin: bool,
     pub is_super_admin: bool,
     pub it_duty_eligible: bool,
@@ -102,10 +121,17 @@ pub struct WebAdminUserEditInput {
     pub legacy_id: Option<i32>,
     pub employee_code: Option<String>,
     pub full_name: Option<String>,
+    pub title: Option<String>,
     pub password_hash: Option<String>,
     pub email: Option<String>,
+    pub department_id: Option<Uuid>,
     pub department_name: Option<String>,
     pub note: Option<String>,
+    pub role: Option<UserRole>,
+    pub position_id: Option<Option<Uuid>>,
+    pub visibility_scope_override: Option<Option<VisibilityScope>>,
+    pub visible_department_ids_override: Option<Option<Vec<Uuid>>>,
+    pub storage_quota_bytes: Option<u64>,
     pub is_admin: Option<bool>,
     pub is_super_admin: Option<bool>,
     pub it_duty_eligible: Option<bool>,
@@ -3853,30 +3879,62 @@ impl MemoryStore {
                     .get(&u.department_id)
                     .map(|d| d.name.clone())
                     .unwrap_or_default();
+                let pos = u.position_id.and_then(|pid| db.positions.get(&pid));
+                let position_name = pos.map(|p| p.name.clone()).unwrap_or_default();
+                let has_view_all = pos
+                    .map(|p| p.permissions.contains(&Permission::ViewAllUsers))
+                    .unwrap_or(false);
+                let effective_visibility_scope = if u.role.is_admin() || has_view_all {
+                    VisibilityScope::AllHospital
+                } else {
+                    u.visibility_scope_override
+                        .or_else(|| pos.map(|p| p.default_visibility_scope))
+                        .unwrap_or(VisibilityScope::SameDepartment)
+                };
                 let perms = if u.role.is_admin() {
                     vec!["*".to_string()]
                 } else {
-                    u.position_id
-                        .and_then(|pid| db.positions.get(&pid))
-                        .map(|p| {
-                            p.permissions
-                                .iter()
-                                .map(|perm| perm.as_str().to_string())
-                                .collect()
-                        })
-                        .unwrap_or_default()
+                    pos.map(|p| {
+                        p.permissions
+                            .iter()
+                            .map(|perm| perm.as_str().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default()
                 };
+                let storage_used_bytes: u64 = db
+                    .personal_documents
+                    .values()
+                    .filter(|d| d.owner_id == u.id)
+                    .map(|d| d.size_bytes)
+                    .sum();
+                let active_devices = db
+                    .devices
+                    .values()
+                    .filter(|d| d.user_id == u.id && d.revoked_at.is_none())
+                    .count() as u32;
                 WebAdminUserRecord {
                     legacy_id: u.legacy_remote_user_id,
                     id: u.id,
                     employee_code: u.employee_code.clone(),
                     full_name: u.full_name.clone(),
+                    title: u.title.clone(),
                     email: u.email.clone(),
+                    department_id: u.department_id,
                     department_name: dept_name,
                     note: u.note.clone(),
                     totp_enabled: u.totp_enabled,
                     status: u.status,
                     role: u.role,
+                    position_id: u.position_id,
+                    position_name,
+                    visibility_scope_override: u.visibility_scope_override,
+                    visible_department_ids_override: u.visible_department_ids_override.clone(),
+                    effective_visibility_scope,
+                    storage_quota_bytes: u.storage_quota_bytes,
+                    storage_used_bytes,
+                    active_devices,
+                    avatar_version: u.avatar_version,
                     is_super_admin: u.role.is_admin()
                         && (u.is_super_admin
                             || u.employee_code.eq_ignore_ascii_case("ADMIN001")
@@ -3953,7 +4011,12 @@ impl MemoryStore {
         }
 
         let dept_trimmed = input.department_name.trim();
-        let department_id = if !dept_trimmed.is_empty() {
+        let department_id = if let Some(explicit_dept_id) = input.department_id {
+            if !db.departments.contains_key(&explicit_dept_id) {
+                return Err(AppError::BadRequest("Khoa/Phòng không tồn tại".to_string()));
+            }
+            explicit_dept_id
+        } else if !dept_trimmed.is_empty() {
             let needle = dept_trimmed.to_lowercase();
             if let Some(existing) = db
                 .departments
@@ -3990,7 +4053,14 @@ impl MemoryStore {
         };
 
         let now = Utc::now();
-        let position_id = if input.is_admin {
+        let position_id = if let Some(pid) = input.position_id {
+            if !db.positions.contains_key(&pid) {
+                return Err(AppError::BadRequest(
+                    "Chức vụ RBAC không tồn tại".to_string(),
+                ));
+            }
+            Some(pid)
+        } else if input.is_admin {
             Some(POS_ADMIN_IT)
         } else {
             Self::resolve_or_create_custom_position(&mut db, &input.permissions)
@@ -4010,33 +4080,46 @@ impl MemoryStore {
         } else {
             input.full_name.trim().to_string()
         };
+        let resolved_role = if input.is_admin {
+            UserRole::Admin
+        } else {
+            input.role.unwrap_or(UserRole::Staff)
+        };
+        let use_activation = input.activation_code_hash.is_some();
+        let quota = input
+            .storage_quota_bytes
+            .unwrap_or(DEFAULT_STORAGE_QUOTA_BYTES);
         db.employee_code_index.insert(code.clone(), user_id);
         db.users.insert(
             user_id,
             StoredUser {
                 id: user_id,
                 employee_code: code,
-                password_hash: Some(input.password_hash),
+                password_hash: if use_activation {
+                    None
+                } else {
+                    input.password_hash
+                },
                 full_name_normalized: normalize_vietnamese(&full_name),
                 full_name,
-                title: String::new(),
+                title: input.title.trim().to_string(),
                 department_id,
-                role: if input.is_admin {
-                    UserRole::Admin
-                } else {
-                    UserRole::Staff
-                },
+                role: resolved_role,
                 is_super_admin: input.is_admin && input.is_super_admin,
                 position_id,
-                visibility_scope_override: None,
-                visible_department_ids_override: None,
+                visibility_scope_override: input.visibility_scope_override,
+                visible_department_ids_override: input.visible_department_ids_override,
                 avatar_version: 0,
                 avatar_object_key: None,
                 avatar_mime_type: None,
                 presence_preference: PresenceStatus::Online,
-                status: input.status,
-                must_change_password: false,
-                storage_quota_bytes: DEFAULT_STORAGE_QUOTA_BYTES,
+                status: if use_activation {
+                    AccountStatus::PendingActivation
+                } else {
+                    input.status
+                },
+                must_change_password: use_activation,
+                storage_quota_bytes: quota,
                 legacy_remote_user_id: legacy_id,
                 email: input.email.trim().to_string(),
                 note: input.note.trim().to_string(),
@@ -4047,6 +4130,23 @@ impl MemoryStore {
                 updated_at: now,
             },
         );
+        if let Some((code_hash, expires_at)) = input.activation_code_hash {
+            db.activation_codes.push(StoredActivationCode {
+                user_id,
+                code_hash,
+                expires_at,
+                used_at: None,
+            });
+        }
+        // Auto-join hospital announcement room and the user's own department room
+        for conv in db.conversations.values_mut() {
+            if conv.conv_type == ConversationType::Department
+                && (conv.title.as_deref() == Some("Thông báo toàn viện")
+                    || conv.department_id == Some(department_id))
+            {
+                conv.member_ids.insert(user_id);
+            }
+        }
         Ok((legacy_id, user_id))
     }
 
@@ -4095,42 +4195,58 @@ impl MemoryStore {
         }
 
         let now = Utc::now();
-        let resolved_dept = input.department_name.as_deref().and_then(|name| {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                let needle = trimmed.to_lowercase();
-                if let Some(existing) = db
-                    .departments
-                    .values()
-                    .find(|d| d.name.trim().to_lowercase() == needle)
-                {
-                    Some(existing.id)
-                } else {
-                    let id = Uuid::now_v7();
-                    let dept_code =
-                        format!("DG_{}", id.simple().to_string()[..10].to_ascii_uppercase());
-                    db.departments.insert(
-                        id,
-                        DepartmentDto {
-                            id,
-                            parent_id: None,
-                            code: dept_code,
-                            name: trimmed.to_string(),
-                            sort_order: 100,
-                            unit_type: DepartmentUnitType::Khoa,
-                            description: String::new(),
-                            is_active: true,
-                            staff_count: 0,
-                        },
-                    );
-                    Some(id)
-                }
+        let resolved_dept = if let Some(explicit_dept_id) = input.department_id {
+            if !db.departments.contains_key(&explicit_dept_id) {
+                return Err(AppError::BadRequest("Khoa/Phòng không tồn tại".to_string()));
             }
-        });
+            Some(explicit_dept_id)
+        } else {
+            input.department_name.as_deref().and_then(|name| {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    let needle = trimmed.to_lowercase();
+                    if let Some(existing) = db
+                        .departments
+                        .values()
+                        .find(|d| d.name.trim().to_lowercase() == needle)
+                    {
+                        Some(existing.id)
+                    } else {
+                        let id = Uuid::now_v7();
+                        let dept_code =
+                            format!("DG_{}", id.simple().to_string()[..10].to_ascii_uppercase());
+                        db.departments.insert(
+                            id,
+                            DepartmentDto {
+                                id,
+                                parent_id: None,
+                                code: dept_code,
+                                name: trimmed.to_string(),
+                                sort_order: 100,
+                                unit_type: DepartmentUnitType::Khoa,
+                                description: String::new(),
+                                is_active: true,
+                                staff_count: 0,
+                            },
+                        );
+                        Some(id)
+                    }
+                }
+            })
+        };
         let next_is_admin = input.is_admin.unwrap_or(cur_is_admin);
-        let next_pos = if next_is_admin {
+        let next_pos = if let Some(pos_override) = input.position_id {
+            if let Some(pid) = pos_override
+                && !db.positions.contains_key(&pid)
+            {
+                return Err(AppError::BadRequest(
+                    "Chức vụ RBAC không tồn tại".to_string(),
+                ));
+            }
+            Some(pos_override)
+        } else if next_is_admin {
             Some(Some(POS_ADMIN_IT))
         } else {
             input
@@ -4148,6 +4264,9 @@ impl MemoryStore {
                 u.full_name = name.trim().to_string();
                 u.full_name_normalized = normalize_vietnamese(&u.full_name);
             }
+            if let Some(ref title) = input.title {
+                u.title = title.trim().to_string();
+            }
             if let Some(ref email) = input.email {
                 u.email = email.trim().to_string();
             }
@@ -4161,10 +4280,14 @@ impl MemoryStore {
                 u.role = if is_admin {
                     UserRole::Admin
                 } else {
-                    UserRole::Staff
+                    input.role.unwrap_or(UserRole::Staff)
                 };
+            } else if let Some(role) = input.role
+                && !is_root
+            {
+                u.role = role;
             }
-            u.is_super_admin = if !next_is_admin {
+            u.is_super_admin = if !u.role.is_admin() {
                 false
             } else if is_root {
                 true
@@ -4173,6 +4296,15 @@ impl MemoryStore {
             };
             if let Some(pos_opt) = next_pos {
                 u.position_id = pos_opt;
+            }
+            if let Some(scope_opt) = input.visibility_scope_override {
+                u.visibility_scope_override = scope_opt;
+            }
+            if let Some(vis_ids_opt) = input.visible_department_ids_override {
+                u.visible_department_ids_override = vis_ids_opt;
+            }
+            if let Some(quota) = input.storage_quota_bytes {
+                u.storage_quota_bytes = quota;
             }
             if let Some(eligible) = input.it_duty_eligible {
                 u.it_duty_eligible = eligible;

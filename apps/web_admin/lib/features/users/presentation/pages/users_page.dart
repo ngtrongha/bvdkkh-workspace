@@ -13,7 +13,11 @@ import '../../../../shared/widgets/responsive_layouts.dart';
 import '../../../../shared/widgets/responsive_page_header.dart';
 import '../../../../shared/widgets/sliver_adaptive_body.dart';
 import '../../data/models/user_model.dart';
+import '../../data/repositories/user_repository.dart';
 import '../bloc/user_bloc.dart';
+import '../widgets/departments_tab.dart';
+import '../widgets/positions_tab.dart';
+import '../widgets/user_action_dialogs.dart';
 import '../widgets/user_form_dialog.dart';
 import '../widgets/user_mobile_card.dart';
 
@@ -27,8 +31,9 @@ class UsersPage extends StatefulWidget {
 class _UsersPageState extends State<UsersPage> {
   final TextEditingController _searchController = TextEditingController();
   String _selectedRole = ''; // '' = all, '1' = admin, '0' = tech
-  String _selectedStatus = ''; // '' = all, '1' = active, '0' = locked
+  String _selectedStatus = ''; // '' = all, '1' = active, '0' = locked, '-1' = pending
   int _pageSize = 10;
+  int _activeTab = 0; // 0 = users, 1 = departments, 2 = positions
 
   @override
   void dispose() {
@@ -240,12 +245,139 @@ class _UsersPageState extends State<UsersPage> {
     );
   }
 
+  Future<void> _openBulkImport(BuildContext context) async {
+    final repo = getIt<UserRepository>();
+    final bloc = context.read<UserBloc>();
+    try {
+      final results = await Future.wait([
+        repo.getDepartments(),
+        repo.getPositions(),
+      ]);
+      if (!context.mounted) return;
+      await showBulkImportUsersDialog(
+        context,
+        departments: results[0] as dynamic,
+        positions: results[1] as dynamic,
+        repository: repo,
+        onImported: () => bloc.add(UserFetchRequested(
+          page: 1,
+          size: _pageSize,
+          keyword: _searchController.text.trim(),
+          adminStatus: _selectedRole.isNotEmpty ? _selectedRole : null,
+          status: _selectedStatus.isNotEmpty ? _selectedStatus : null,
+        )),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      AppToast.error(
+        context,
+        title: 'Lỗi tải dữ liệu',
+        description: e.toString().replaceAll('Exception: ', ''),
+      );
+    }
+  }
+
+  Future<void> _handleResetActivation(BuildContext context, UserModel user) async {
+    if (user.uuid.isEmpty) return;
+    final repo = getIt<UserRepository>();
+    final bloc = context.read<UserBloc>();
+    try {
+      final res = await repo.resetActivationCode(user.uuid);
+      if (!context.mounted) return;
+      await showActivationCodeResultDialog(
+        context,
+        employeeCode: res.employeeCode.isNotEmpty ? res.employeeCode : user.username,
+        activationCode: res.activationCode,
+        expiresAt: res.expiresAt,
+      );
+      if (!context.mounted) return;
+      bloc.add(UserFetchRequested(page: 1, size: _pageSize));
+    } catch (e) {
+      if (!context.mounted) return;
+      AppToast.error(
+        context,
+        title: 'Lỗi cấp mã kích hoạt',
+        description: e.toString().replaceAll('Exception: ', ''),
+      );
+    }
+  }
+
+  Future<void> _handleRevokeSessions(BuildContext context, UserModel user) async {
+    if (user.uuid.isEmpty) return;
+    try {
+      await getIt<UserRepository>().revokeUserSessions(user.uuid);
+      if (!context.mounted) return;
+      AppToast.success(
+        context,
+        title: 'Đã thu hồi phiên',
+        description: 'Đã đăng xuất toàn bộ thiết bị của @${user.username}',
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      AppToast.error(
+        context,
+        title: 'Lỗi thu hồi phiên',
+        description: e.toString().replaceAll('Exception: ', ''),
+      );
+    }
+  }
+
   Widget _buildHeader(BuildContext context, AppColorPalette colors) {
     return ResponsivePageHeader(
-      title: 'Quản lý Người dùng & Tài khoản',
+      title: 'Quản lý Người dùng & Phân quyền',
       subtitle:
-          'Danh sách tài khoản kỹ thuật viên, phân quyền quản trị, bảo mật 2FA và cấp phép máy trạm',
+          'Quản trị tập trung tài khoản Message & Remote, bảo mật 2FA, lưu trữ My Document, khoa/phòng và chức vụ RBAC',
       leadingIcon: Icons.manage_accounts_rounded,
+    );
+  }
+
+  Widget _buildTabBar(BuildContext context, AppColorPalette colors) {
+    final tabs = const [
+      (0, Icons.people_alt_rounded, 'Tài khoản'),
+      (1, Icons.apartment_rounded, 'Khoa / Phòng'),
+      (2, Icons.admin_panel_settings_rounded, 'Chức vụ RBAC'),
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final (idx, icon, label) in tabs)
+          ChoiceChip(
+            avatar: Icon(
+              icon,
+              size: 16,
+              color: _activeTab == idx
+                  ? colors.primaryButtonText
+                  : colors.textSecondary,
+            ),
+            label: Text(label),
+            selected: _activeTab == idx,
+            selectedColor: colors.primary,
+            labelStyle: TextStyle(
+              color: _activeTab == idx
+                  ? colors.primaryButtonText
+                  : colors.textPrimary,
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+            onSelected: (_) => setState(() => _activeTab = idx),
+          ),
+        if (_activeTab == 0)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.upload_file_rounded, size: 16),
+            label: const Text('Nhập CSV'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: colors.textPrimary,
+              side: BorderSide(color: colors.border),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              shape: RoundedRectangleBorder(
+                  borderRadius:
+                      BorderRadius.circular(AppDesignTokens.radiusControl)),
+            ),
+            onPressed: () => _openBulkImport(context),
+          ),
+      ],
     );
   }
 
@@ -291,7 +423,7 @@ class _UsersPageState extends State<UsersPage> {
         onPressed: () => _openUserDialog(context),
       ),
       AppDropdown<AppDropdownItem<String>>(
-        width: 190,
+        width: 170,
         items: const [
           AppDropdownItem<String>(value: '', label: 'Tất cả quyền'),
           AppDropdownItem<String>(value: '1', label: 'Quản trị viên (Admin)'),
@@ -312,17 +444,19 @@ class _UsersPageState extends State<UsersPage> {
           }
         },
       ),
-      const SizedBox(width: 12),
+      const SizedBox(width: 8),
       AppDropdown<AppDropdownItem<String>>(
-        width: 180,
+        width: 165,
         items: const [
           AppDropdownItem<String>(value: '', label: 'Tất cả trạng thái'),
           AppDropdownItem<String>(value: '1', label: 'Hoạt động'),
+          AppDropdownItem<String>(value: '-1', label: 'Chờ kích hoạt'),
           AppDropdownItem<String>(value: '0', label: 'Đã khóa'),
         ],
         initialItem: const [
           AppDropdownItem<String>(value: '', label: 'Tất cả trạng thái'),
           AppDropdownItem<String>(value: '1', label: 'Hoạt động'),
+          AppDropdownItem<String>(value: '-1', label: 'Chờ kích hoạt'),
           AppDropdownItem<String>(value: '0', label: 'Đã khóa'),
         ].firstWhere(
           (item) => item.value == _selectedStatus,
@@ -335,25 +469,25 @@ class _UsersPageState extends State<UsersPage> {
           }
         },
       ),
-      const SizedBox(width: 12),
+      const SizedBox(width: 8),
       ElevatedButton.icon(
         icon: const Icon(Icons.filter_alt_rounded, size: 16),
         label: const Text('Lọc'),
         style: ElevatedButton.styleFrom(
           backgroundColor: colors.primary,
           foregroundColor: colors.primaryButtonText,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(AppDesignTokens.radiusControl)),
         ),
         onPressed: () => _triggerSearch(context),
       ),
-      const SizedBox(width: 8),
+      const SizedBox(width: 6),
       OutlinedButton(
         style: OutlinedButton.styleFrom(
           foregroundColor: colors.textSecondary,
           side: BorderSide(color: colors.border),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(AppDesignTokens.radiusControl)),
         ),
@@ -461,35 +595,66 @@ class _UsersPageState extends State<UsersPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _buildHeader(context, colors),
+                    const SizedBox(height: 10),
+                    _buildTabBar(context, colors),
                     const SizedBox(height: 12),
-                    _buildToolbar(context, colors),
+                    if (_activeTab == 1)
+                      const Expanded(child: DepartmentsTab())
+                    else if (_activeTab == 2)
+                      const Expanded(child: PositionsTab())
+                    else ...[
+                      _buildToolbar(context, colors),
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: BlocBuilder<UserBloc, UserState>(
+                          builder: (context, state) {
+                            if (state is UserLoading) {
+                              return Center(
+                                child: CircularProgressIndicator(
+                                    color: colors.primary),
+                              );
+                            }
+                            if (state is UserError) {
+                              return _buildErrorState(
+                                  context, colors, state.message);
+                            }
+                            if (state is UserLoaded) {
+                              if (state.users.isEmpty) {
+                                return _buildEmptyState(context, colors);
+                              }
+                              return _buildDesktopTable(context, colors, state);
+                            }
+                            return const SizedBox.shrink();
+                          },
+                        ),
+                      ),
+                      BlocBuilder<UserBloc, UserState>(
+                        builder: (context, state) =>
+                            _buildPagination(context, colors, state),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }
+
+          if (_activeTab == 1 || _activeTab == 2) {
+            return Scaffold(
+              backgroundColor: Colors.transparent,
+              body: Padding(
+                padding: context.pagePadding,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildHeader(context, colors),
+                    const SizedBox(height: 10),
+                    _buildTabBar(context, colors),
                     const SizedBox(height: 12),
                     Expanded(
-                      child: BlocBuilder<UserBloc, UserState>(
-                        builder: (context, state) {
-                          if (state is UserLoading) {
-                            return Center(
-                              child: CircularProgressIndicator(
-                                  color: colors.primary),
-                            );
-                          }
-                          if (state is UserError) {
-                            return _buildErrorState(
-                                context, colors, state.message);
-                          }
-                          if (state is UserLoaded) {
-                            if (state.users.isEmpty) {
-                              return _buildEmptyState(context, colors);
-                            }
-                            return _buildDesktopTable(context, colors, state);
-                          }
-                          return const SizedBox.shrink();
-                        },
-                      ),
-                    ),
-                    BlocBuilder<UserBloc, UserState>(
-                      builder: (context, state) =>
-                          _buildPagination(context, colors, state),
+                      child: _activeTab == 1
+                          ? const DepartmentsTab()
+                          : const PositionsTab(),
                     ),
                   ],
                 ),
@@ -507,7 +672,14 @@ class _UsersPageState extends State<UsersPage> {
                 body: SliverAdaptiveBody(
                   header: Padding(
                     padding: context.pagePadding,
-                    child: _buildHeader(context, colors),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildHeader(context, colors),
+                        const SizedBox(height: 10),
+                        _buildTabBar(context, colors),
+                      ],
+                    ),
                   ),
                   toolbarExtent: toolbarExtent,
                   toolbarBackground: colors.surface,
@@ -742,7 +914,7 @@ class _UsersPageState extends State<UsersPage> {
                       if (u.name.isNotEmpty &&
                       u.name != u.username)
                       Text(
-                      u.name,
+                      u.title.isNotEmpty ? '${u.name} · ${u.title}' : u.name,
                       style: TextStyle(
                       color: colors.textSecondary,
                       fontSize: 11,
@@ -831,7 +1003,9 @@ class _UsersPageState extends State<UsersPage> {
                       ? 'Super Admin'
                       : (u.isAdmin
                       ? 'Admin'
-                      : 'Kỹ thuật viên'),
+                      : (u.positionName.isNotEmpty
+                      ? u.positionName
+                      : 'Kỹ thuật viên')),
                       style: TextStyle(
                       color: u.isSuperAdmin
                       ? colors.danger
@@ -1014,6 +1188,28 @@ class _UsersPageState extends State<UsersPage> {
                       },
                       ),
                       DaviColumn<UserModel>(
+                      id: 'storage',
+                      name: 'My Document',
+                      width: 135,
+                      sortable: true,
+                      dataComparator: (va, vb, a, b) =>
+                      a.storageUsedBytes.compareTo(b.storageUsedBytes),
+                      cellWidget: (params) {
+                      final u = params.data;
+                      return Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                      u.storageDisplay,
+                      style: TextStyle(
+                      color: colors.textSecondary,
+                      fontSize: 11,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      ),
+                      );
+                      },
+                      ),
+                      DaviColumn<UserModel>(
                       id: 'actions',
                       name: 'Thao tác',
                       width: 120,
@@ -1025,7 +1221,8 @@ class _UsersPageState extends State<UsersPage> {
                       uName == 'root' ||
                       uName == 'admin';
 
-                      return Row(
+                      return Center(
+                      child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                       IconButton(
@@ -1039,26 +1236,63 @@ class _UsersPageState extends State<UsersPage> {
                       _openUserDialog(context, u),
                       ),
                       const SizedBox(width: 4),
-                      IconButton(
-                      icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 16,
+                      PopupMenuButton<String>(
+                      tooltip: 'Thao tác khác',
+                      icon: Icon(Icons.more_vert_rounded,
+                      size: 16, color: colors.textSecondary),
+                      iconSize: 16,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      onSelected: (value) {
+                      if (value == 'quota') {
+                      showStorageQuotaDialog(
+                      context,
+                      user: u,
+                      repository: getIt<UserRepository>(),
+                      onUpdated: () => _triggerSearch(
+                      context, page: state.currentPage),
+                      );
+                      } else if (value == 'activation') {
+                      _handleResetActivation(context, u);
+                      } else if (value == 'revoke') {
+                      _handleRevokeSessions(context, u);
+                      } else if (value == 'delete' && !isRootAdmin) {
+                      _confirmDeleteUser(
+                      context, u, state.currentPage);
+                      }
+                      },
+                      itemBuilder: (ctx) => [
+                      if (u.uuid.isNotEmpty)
+                      const PopupMenuItem(
+                      value: 'quota',
+                      child: Text('Hạn mức My Document'),
+                      ),
+                      if (u.uuid.isNotEmpty)
+                      const PopupMenuItem(
+                      value: 'activation',
+                      child: Text('Cấp lại mã kích hoạt (24h)'),
+                      ),
+                      if (u.uuid.isNotEmpty)
+                      const PopupMenuItem(
+                      value: 'revoke',
+                      child: Text('Thu hồi phiên đăng nhập'),
+                      ),
+                      PopupMenuItem(
+                      value: 'delete',
+                      enabled: !isRootAdmin,
+                      child: Text(
+                      'Xóa tài khoản',
+                      style: TextStyle(
                       color: isRootAdmin
                       ? colors.textMuted
                       : AppColors.danger,
                       ),
-                      tooltip: isRootAdmin
-                      ? 'Không thể xóa Root/Super Admin hệ thống'
-                      : 'Xóa tài khoản',
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.all(4),
-                      constraints: const BoxConstraints(),
-                      onPressed: isRootAdmin
-                      ? null
-                      : () => _confirmDeleteUser(context,
-                      u, state.currentPage),
+                      ),
                       ),
                       ],
+                      ),
+                      ],
+                      ),
                       );
                       },
                       ),

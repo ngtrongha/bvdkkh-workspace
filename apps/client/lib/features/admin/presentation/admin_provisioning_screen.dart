@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -23,6 +25,25 @@ class _AdminDeptNode {
 
   final Department department;
   final int depth;
+}
+
+bool _isAllowedLanWebAdminUri(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty) return false;
+  if (scheme == 'http' && (host == 'localhost' || host == '127.0.0.1')) {
+    return true;
+  }
+  if (scheme != 'https') return false;
+  if (host == 'workspace.bvdkkh.local' || host.endsWith('.bvdkkh.local')) {
+    return true;
+  }
+  final parsed = InternetAddress.tryParse(host);
+  if (parsed == null || parsed.type != InternetAddressType.IPv4) return false;
+  final b = parsed.rawAddress;
+  return b[0] == 10 ||
+      (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+      (b[0] == 192 && b[1] == 168);
 }
 
 List<_AdminDeptNode> _buildDeptTree(List<Department> departments) {
@@ -1756,6 +1777,72 @@ class AdminProvisioningScreen extends HookConsumerWidget {
             ),
           ),
           const Divider(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: p.leafGreenSoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: p.leafGreenBorder),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.open_in_browser_rounded,
+                    size: 18,
+                    color: p.inkPrimary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Quản lý tài khoản, khoa/phòng và chức vụ RBAC đã được gộp tập trung tại WebAdmin',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: p.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final base = prefs.lanServerUrl.trim().replaceAll(
+                        RegExp(r'/+$'),
+                        '',
+                      );
+                      final target = Uri.tryParse('$base/users');
+                      if (target == null ||
+                          target.userInfo.isNotEmpty ||
+                          !_isAllowedLanWebAdminUri(target)) {
+                        notify(
+                          'Địa chỉ WebAdmin không hợp lệ (chỉ chấp nhận HTTPS nội bộ): $base/users',
+                          isError: true,
+                        );
+                        return;
+                      }
+                      final url = target.toString();
+                      try {
+                        if (Platform.isWindows) {
+                          await Process.start(
+                            'explorer.exe',
+                            [url],
+                            runInShell: false,
+                          );
+                          notify('Đã mở WebAdmin: $url');
+                          return;
+                        }
+                      } catch (_) {}
+                      await Clipboard.setData(ClipboardData(text: url));
+                      notify('Đã sao chép đường dẫn WebAdmin: $url');
+                    },
+                    icon: const Icon(Icons.launch_rounded, size: 15),
+                    label: const Text('Mở WebAdmin'),
+                  ),
+                ],
+              ),
+            ),
+          ),
           if (!isLive)
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),

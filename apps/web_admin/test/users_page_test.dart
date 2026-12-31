@@ -195,7 +195,9 @@ void main() {
     expect(tester.widget<SwitchListTile>(dutySwitch).value, isFalse);
 
     await tester.enterText(find.byType(TextFormField).first, 'tech_duty');
-    await tester.enterText(find.byType(TextFormField).at(4), 'Secret123!');
+    final pwField = find.widgetWithText(TextFormField, 'Mật khẩu khởi tạo *');
+    await tester.ensureVisible(pwField);
+    await tester.enterText(pwField, 'Secret123!');
     await tester.ensureVisible(dutySwitch);
     await tester.tap(dutySwitch);
     await tester.pumpAndSettle();
