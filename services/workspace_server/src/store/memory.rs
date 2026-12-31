@@ -3,7 +3,8 @@ use crate::modules::access::{
     EffectiveUserAccess, seed_default_positions, would_create_department_cycle,
 };
 use crate::security::{
-    EnvelopeEncryptor, hash_password_async, is_legacy_bcrypt_hash, sha256_hex, verify_password_async,
+    EnvelopeEncryptor, hash_password_async, is_legacy_bcrypt_hash, sha256_hex,
+    verify_password_async,
 };
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;

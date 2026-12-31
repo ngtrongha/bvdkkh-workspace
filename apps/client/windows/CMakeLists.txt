@@ -94,7 +94,7 @@ set(RUST_CLIENT_CORE_DLL_DEBUG "${BVDKKH_WORKSPACE_ROOT}/target/debug/client_cor
 set(RUST_CLIENT_CORE_DLL_RELEASE "${BVDKKH_WORKSPACE_ROOT}/target/release/client_core.dll")
 
 add_custom_target(build_rust_client_core ALL
-  COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${BVDKKH_WORKSPACE_ROOT}/Cargo.toml" -p client_core --offline $<$<NOT:$<CONFIG:Debug>>:--release>
+  COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${BVDKKH_WORKSPACE_ROOT}/Cargo.toml" -p client_core --locked $<$<NOT:$<CONFIG:Debug>>:--release>
   WORKING_DIRECTORY "${BVDKKH_WORKSPACE_ROOT}"
   COMMENT "Building Rust client_core DLL..."
 )

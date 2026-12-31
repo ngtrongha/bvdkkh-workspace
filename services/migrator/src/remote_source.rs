@@ -1705,8 +1705,8 @@ mod tests {
 
     #[test]
     fn derive_legacy_hostname_password_uses_runtime_salt() {
-        let p1 = derive_legacy_hostname_password("pc-cntt-01.hospital.local", "runtime-salt-a")
-            .unwrap();
+        let p1 =
+            derive_legacy_hostname_password("pc-cntt-01.hospital.local", "runtime-salt-a").unwrap();
         let p2 = derive_legacy_hostname_password("PC-CNTT-01", "runtime-salt-a").unwrap();
         let p3 = derive_legacy_hostname_password("PC-CNTT-01", "runtime-salt-b").unwrap();
         assert_eq!(p1, p2);

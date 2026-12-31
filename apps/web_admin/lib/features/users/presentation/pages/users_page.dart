@@ -825,7 +825,8 @@ class _UsersPageState extends State<UsersPage> {
                       : colors.primary,
                       ),
                       const SizedBox(width: 4),
-                      Text(
+                      Flexible(
+                      child: Text(
                       u.isSuperAdmin
                       ? 'Super Admin'
                       : (u.isAdmin
@@ -839,6 +840,8 @@ class _UsersPageState extends State<UsersPage> {
                       : colors.primary,
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                       ),
                       ),
                       ],
@@ -884,7 +887,8 @@ class _UsersPageState extends State<UsersPage> {
                       : colors.textMuted,
                       ),
                       const SizedBox(width: 4),
-                      Text(
+                      Flexible(
+                      child: Text(
                       u.loginVerifyDisplay,
                       style: TextStyle(
                       color: u.isTfaEnabled
@@ -892,6 +896,8 @@ class _UsersPageState extends State<UsersPage> {
                       : colors.textMuted,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                       ),
                       ),
                       ],
@@ -921,6 +927,7 @@ class _UsersPageState extends State<UsersPage> {
                       ? FontWeight.w600
                       : FontWeight.normal,
                       ),
+                      overflow: TextOverflow.ellipsis,
                       ),
                       );
                       },
@@ -1001,6 +1008,7 @@ class _UsersPageState extends State<UsersPage> {
                       style: TextStyle(
                       color: colors.textSecondary,
                       fontSize: 11),
+                      overflow: TextOverflow.ellipsis,
                       ),
                       );
                       },

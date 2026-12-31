@@ -53,6 +53,7 @@ pub fn detect_local_lan_ipv4() -> String {
     String::new()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_signed_register_request(
     key: &SigningKey,
     device_code: &str,

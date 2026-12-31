@@ -27,9 +27,10 @@ jobs:
           flutter-version: "3.47.7"
           cache: true
 
-      - name: Build workspace-host.exe & release-signer.exe (x64)
+      - name: Build workspace-host, client_core & release-signer (x64)
         run: |
           cargo build --release --locked -p workspace-host
+          cargo build --release --locked -p client_core
           cargo build --release --locked -p workspace-crypto --bin release-signer
 
       - name: Build Flutter client Windows x64 release

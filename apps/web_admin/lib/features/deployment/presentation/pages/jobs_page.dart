@@ -601,11 +601,13 @@ class _JobsPageState extends State<JobsPage> {
                       color: colors.textPrimary,
                       fontWeight: FontWeight.w600,
                       fontSize: 13),
+                  overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 2),
                 Text(
                   '${job.targetCount} máy trạm',
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             );
@@ -627,31 +629,43 @@ class _JobsPageState extends State<JobsPage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '${job.successCount}/${job.targetCount} máy (${job.successPercent}%)',
-                      style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600),
-                    ),
-                    if (job.runningCount > 0)
-                      Text(
-                        '${job.runningCount} đang chạy',
+                    Expanded(
+                      child: Text(
+                        '${job.successCount}/${job.targetCount} máy (${job.successPercent}%)',
                         style: TextStyle(
-                            color: colors.info,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            fontFeatures: AppDesignTokens.tabular),
-                      )
-                    else if (job.failedCount > 0)
-                      Text(
-                        '${job.failedCount} lỗi',
-                        style: TextStyle(
-                            color: colors.danger,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            fontFeatures: AppDesignTokens.tabular),
+                            color: colors.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
                       ),
+                    ),
+                    if (job.runningCount > 0) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          '${job.runningCount} đang chạy',
+                          style: TextStyle(
+                              color: colors.info,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              fontFeatures: AppDesignTokens.tabular),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ] else if (job.failedCount > 0) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          '${job.failedCount} lỗi',
+                          style: TextStyle(
+                              color: colors.danger,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              fontFeatures: AppDesignTokens.tabular),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -713,8 +727,11 @@ class _JobsPageState extends State<JobsPage> {
           cellWidget: (params) {
             final job = params.data;
             final colors = AppColors.of(context);
-            return Text(job.createdAt,
-                style: TextStyle(color: colors.textMuted, fontSize: 12));
+            return Text(
+              job.createdAt,
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+              overflow: TextOverflow.ellipsis,
+            );
           }),
       DaviColumn<JobModel>(
           id: 'actions',
@@ -1087,12 +1104,15 @@ class _JobsPageState extends State<JobsPage> {
             ),
             const SizedBox(width: 6),
           ],
-          Text(
-            label,
-            style: TextStyle(
-              color: badgeColor,
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: badgeColor,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],

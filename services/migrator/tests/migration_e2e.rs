@@ -279,7 +279,10 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
     .fetch_one(&dst_pg)
     .await?;
     assert_eq!(leg_status, "pending_activation");
-    assert!(leg_pw.is_none(), "invalid legacy password hash must never be migrated");
+    assert!(
+        leg_pw.is_none(),
+        "invalid legacy password hash must never be migrated"
+    );
 
     let wp_url: String = sqlx::query_scalar("SELECT image_url FROM wallpaper_configs WHERE id = 1")
         .fetch_one(&dst_pg)

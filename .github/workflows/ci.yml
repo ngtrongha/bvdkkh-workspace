@@ -25,7 +25,9 @@ jobs:
             exit 1
           fi
           if grep -RInE 'danhba\.bvkhanhhoa\.cloud|turnstile|cloudflared|api\.telegram\.org|i686-pc-windows-msvc|bvdkkh-host-win7' \
-            crates services apps/client/lib apps/web_admin/lib apps/web_admin/web deploy tools packaging .github/workflows/release.yml; then
+            crates services/workspace_server apps/client/lib apps/web_admin/lib apps/web_admin/web deploy tools packaging .github/workflows/release.yml \
+            || grep -RInE --exclude=checksum.rs 'danhba\.bvkhanhhoa\.cloud|turnstile|cloudflared|api\.telegram\.org|i686-pc-windows-msvc|bvdkkh-host-win7' \
+              services/migrator/src; then
             echo "ERROR: Forbidden legacy/public reference detected"
             exit 1
           fi
@@ -99,8 +101,8 @@ jobs:
             /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
             /r:System.ServiceProcess.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll `
             /out:AutoInstallerTests.exe `
-            tools/auto-installer/Program.cs tools/auto-installer/DeviceIdentity.cs `
-            tools/auto-installer/InstalledServices.cs tools/auto-installer/tests/AutoInstallerTests.cs
+            tools\auto-installer\Program.cs tools\auto-installer\DeviceIdentity.cs `
+            tools\auto-installer\InstalledServices.cs tools\auto-installer\tests\AutoInstallerTests.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\AutoInstallerTests.exe
           $rc = $LASTEXITCODE

@@ -420,8 +420,8 @@ async fn verify_auth_and_establish_e2ee(
                         live_settings.password_mode,
                     ),
                     PasswordVerifyResult::ValidCustom
-                    | PasswordVerifyResult::ValidManaged
-                    | PasswordVerifyResult::ValidOneTime
+                        | PasswordVerifyResult::ValidManaged
+                        | PasswordVerifyResult::ValidOneTime
                 );
                 if ok {
                     is_priority = true;
