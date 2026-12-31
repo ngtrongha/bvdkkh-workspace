@@ -858,6 +858,41 @@ namespace BVDKKH.Workspace.AutoInstaller
             return VerifyFileSha256FromManifest(certPath, manifestPath, Path.GetFileName(certPath));
         }
 
+        public static int SyncExistingUserPinnedCaFiles(string usersRootDir, byte[] certBytes)
+        {
+            if (string.IsNullOrWhiteSpace(usersRootDir) || certBytes == null || certBytes.Length == 0 || !Directory.Exists(usersRootDir))
+                return 0;
+
+            int synced = 0;
+            string[] userDirs;
+            try
+            {
+                userDirs = Directory.GetDirectories(usersRootDir);
+            }
+            catch
+            {
+                return 0;
+            }
+
+            foreach (string userDir in userDirs)
+            {
+                try
+                {
+                    string userCaPath = Path.Combine(
+                        userDir,
+                        @"AppData\Roaming\BVDKKH\BVDKKH Workspace\app_data\certs\ca.crt");
+                    if (File.Exists(userCaPath))
+                    {
+                        File.WriteAllBytes(userCaPath, certBytes);
+                        synced++;
+                    }
+                }
+                catch { }
+            }
+
+            return synced;
+        }
+
         private static void InstallVerifiedRootCaBytes(byte[] certBytes, string dataDir)
         {
             var cert = new X509Certificate2(certBytes);
@@ -890,6 +925,10 @@ namespace BVDKKH.Workspace.AutoInstaller
                     Directory.CreateDirectory(dataDir);
                     File.WriteAllBytes(Path.Combine(dataDir, "ca.crt"), certBytes);
                 }
+
+                int synced = SyncExistingUserPinnedCaFiles(@"C:\Users", certBytes);
+                if (synced > 0)
+                    Log("Synced verified Root CA to " + synced + " existing user profile(s).");
 
                 Log("Installed/verified Internal Root CA: subject=\"" + cert.Subject + "\" thumbprint=" + cert.Thumbprint);
             }

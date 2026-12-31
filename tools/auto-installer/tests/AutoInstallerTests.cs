@@ -191,6 +191,21 @@ namespace BVDKKH.Workspace.AutoInstaller
                 string staleAfter = File.ReadAllText(Path.Combine(cfgStale, "bvdkkh_settings.json"), Encoding.UTF8);
                 Assert(staleAfter.Contains("\"https://10.0.2.209\"") && staleAfter.Contains("\"10.0.2.209\"") && staleAfter.Contains("\"keep\": 1"), "Stale default replaced while keeping other fields");
 
+                // 13. SyncExistingUserPinnedCaFiles updates only existing per-user ca.crt files
+                string fakeUsers = Path.Combine(tmp, "users");
+                string userWithCaDir = Path.Combine(fakeUsers, "alice", @"AppData\Roaming\BVDKKH\BVDKKH Workspace\app_data\certs");
+                Directory.CreateDirectory(userWithCaDir);
+                string userWithCaFile = Path.Combine(userWithCaDir, "ca.crt");
+                File.WriteAllBytes(userWithCaFile, Encoding.UTF8.GetBytes("stale-ca"));
+                string userWithoutCaDir = Path.Combine(fakeUsers, "bob");
+                Directory.CreateDirectory(userWithoutCaDir);
+                string userWithoutCaFile = Path.Combine(userWithoutCaDir, @"AppData\Roaming\BVDKKH\BVDKKH Workspace\app_data\certs\ca.crt");
+                byte[] freshCa = Encoding.UTF8.GetBytes("fresh-verified-ca");
+                int syncedCount = Program.SyncExistingUserPinnedCaFiles(fakeUsers, freshCa);
+                Assert(syncedCount == 1, "Synced exactly 1 existing user ca.crt");
+                Assert(Encoding.UTF8.GetString(File.ReadAllBytes(userWithCaFile)) == "fresh-verified-ca", "Existing user ca.crt updated");
+                Assert(!File.Exists(userWithoutCaFile), "Did not create ca.crt for user without existing file");
+
                 Assert(!Program.VerifyManifestEd25519WithTool(Path.Combine(tmp, "missing.exe"), caManifest, "pk"), "Missing verifier fails closed");
                 Assert(!Program.VerifyManifestEd25519WithTool(caPath, caManifest, ""), "Empty pubkey fails closed");
 
@@ -226,7 +241,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 try { Directory.Delete(tmp, true); } catch { }
             }
 
-            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (12/12)");
+            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (13/13)");
         }
     }
 }

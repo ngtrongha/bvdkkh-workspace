@@ -104,6 +104,17 @@ class AppPreferences {
   Future<Uint8List?> loadPinnedCaPem() async {
     if (_cachedPinnedCaPem != null) return _cachedPinnedCaPem;
     try {
+      if (Platform.isWindows &&
+          !Platform.environment.containsKey('FLUTTER_TEST')) {
+        final systemCaFile = File(r'C:\ProgramData\BVDKKH-Workspace\ca.crt');
+        if (await systemCaFile.exists()) {
+          final bytes = await systemCaFile.readAsBytes();
+          if (bytes.isNotEmpty) {
+            _cachedPinnedCaPem = bytes;
+            return bytes;
+          }
+        }
+      }
       final caFile = await AppStoragePaths.pinnedCaFile();
       if (await caFile.exists()) {
         final bytes = await caFile.readAsBytes();
