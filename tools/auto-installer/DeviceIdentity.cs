@@ -15,7 +15,7 @@ namespace BVDKKH.Workspace.AutoInstaller
         public const string LegacyExePath = @"C:\Program Files\BVDKKH-Remote\BVDKKH-Remote.exe";
         public const string LegacyDataDir = @"C:\ProgramData\BVDKKH-Remote";
         public const string CanonicalDataDir = @"C:\ProgramData\BVDKKH-Workspace";
-        public const string InternalMigrateUrl = "https://172.16.3.28/api/agent/migrate-lookup";
+        public const string InternalMigrateUrl = "https://10.0.2.209/api/agent/migrate-lookup";
 
         public static string ParseNineDigitId(string raw)
         {
@@ -39,8 +39,15 @@ namespace BVDKKH.Workspace.AutoInstaller
             }
         }
 
-        public static string LookupIdFromLanBackend(string machineGuid, string hostname)
+        public static string LookupIdFromLanBackend(string machineGuid, string hostname, string serverOrigin = null)
         {
+            string origin = string.IsNullOrWhiteSpace(serverOrigin)
+                ? Program.DefaultServerOrigin
+                : serverOrigin.TrimEnd('/');
+            string url = origin + "/api/agent/migrate-lookup";
+            if (!Program.IsAllowedReleaseUrl(url))
+                return null;
+
             string payload = string.Format(
                 "{{\"machine_guid\":\"{0}\",\"hostname\":\"{1}\"}}",
                 EscapeJson(machineGuid ?? ""),
@@ -48,7 +55,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             );
             try
             {
-                var req = (HttpWebRequest)WebRequest.Create(InternalMigrateUrl);
+                var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "POST";
                 req.ContentType = "application/json";
                 req.Timeout = 2500;
@@ -67,7 +74,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             return null;
         }
 
-        public static string ResolveAndPersistIdentity(string dataDir, string legacyExePath)
+        public static string ResolveAndPersistIdentity(string dataDir, string legacyExePath, string serverOrigin = null)
         {
             Directory.CreateDirectory(dataDir);
             string idFile = Path.Combine(dataDir, "bvdkkh_identity.json");
@@ -82,7 +89,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             }
             if (migrated == null)
             {
-                migrated = LookupIdFromLanBackend(ReadMachineGuid(), Environment.MachineName);
+                migrated = LookupIdFromLanBackend(ReadMachineGuid(), Environment.MachineName, serverOrigin);
             }
             if (migrated != null)
             {

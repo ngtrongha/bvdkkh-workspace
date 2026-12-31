@@ -33,12 +33,29 @@ namespace BVDKKH.Workspace.AutoInstaller
             Assert(Program.SelectPackageName(true) == "bvdkkh-workspace-win10-x64.zip", "Win10/11 x64 zip");
             ExpectThrows<PlatformNotSupportedException>(() => Program.SelectPackageName(false), "Reject x86 package");
 
-            // 3. LAN-only URL allowlist
+            // 3. LAN-only URL allowlist, origin validation, and same-origin guard
+            Assert(Program.IsAllowedReleaseUrl("https://10.0.2.209/api/v1/releases/download/bvdkkh-workspace-win10-x64.zip"), "Allow 10.x RFC1918 HTTPS");
+            Assert(Program.IsAllowedReleaseUrl("https://192.168.1.5/api/v1/releases/download/pkg.zip"), "Allow 192.168.x RFC1918 HTTPS");
             Assert(Program.IsAllowedReleaseUrl("https://172.16.3.28/api/v1/releases/download/bvdkkh-workspace-win10-x64.zip"), "Allow internal IP HTTPS");
             Assert(Program.IsAllowedReleaseUrl("https://workspace.bvdkkh.local/api/v1/releases/download/pkg.zip"), "Allow internal domain HTTPS");
+            Assert(!Program.IsAllowedReleaseUrl("http://10.0.2.209/pkg.zip"), "Reject 10.x cleartext HTTP");
             Assert(!Program.IsAllowedReleaseUrl("http://172.16.3.28/pkg.zip"), "Reject cleartext HTTP");
+            Assert(!Program.IsAllowedReleaseUrl("https://user@10.0.2.209/pkg.zip"), "Reject userinfo in URL");
+            Assert(!Program.IsAllowedReleaseUrl("https://8.8.8.8/pkg.zip"), "Reject public IP");
+            Assert(!Program.IsAllowedReleaseUrl("https://172.32.0.1/pkg.zip"), "Reject non-RFC1918 172.32");
+            Assert(!Program.IsAllowedReleaseUrl("https://workspace.bvdkkh.local.evil.com/pkg.zip"), "Reject domain suffix spoof");
             Assert(!Program.IsAllowedReleaseUrl("https://github.com/org/repo/releases/download/pkg.zip"), "Reject GitHub");
             Assert(!Program.IsAllowedReleaseUrl("https://evil.example/pkg.zip"), "Reject external host");
+
+            Assert(Program.NormalizeAndValidateServerOrigin("https://10.0.2.209/") == "https://10.0.2.209", "Normalize trailing slash");
+            Assert(Program.NormalizeAndValidateServerOrigin("http://10.0.2.209") == null, "Reject HTTP origin");
+            Assert(Program.NormalizeAndValidateServerOrigin("https://10.0.2.209/api") == null, "Reject origin with path");
+            Assert(Program.NormalizeAndValidateServerOrigin("https://10.0.2.209/?a=1") == null, "Reject origin with query");
+            Assert(Program.NormalizeAndValidateServerOrigin("https://evil.example") == null, "Reject external origin");
+
+            Assert(Program.IsSameOrigin("https://10.0.2.209", "https://10.0.2.209/api/v1/releases/download/a.zip"), "Same origin match");
+            Assert(!Program.IsSameOrigin("https://10.0.2.209", "https://172.16.3.28/api/v1/releases/download/a.zip"), "Reject cross-host origin");
+            Assert(!Program.IsSameOrigin("https://10.0.2.209", "https://10.0.2.209:8443/api/v1/releases/download/a.zip"), "Reject port mismatch");
 
             // 4. LAN manifest metadata + signature requirement
             string validManifest = "{\"version\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\",\"signature\":\"sigB64\"}";
@@ -131,17 +148,48 @@ namespace BVDKKH.Workspace.AutoInstaller
                 string caManifest = Path.Combine(tmp, "bvdkkh-root-ca.crt.sha256");
                 File.WriteAllText(caManifest, hex.ToString());
                 Assert(Program.VerifyBundledRootCa(caPath, caManifest), "VerifyBundledRootCa valid");
+                Assert(Program.VerifyBytesSha256FromManifestText(caBytes, hex.ToString() + "  bvdkkh-root-ca.crt\n", "bvdkkh-root-ca.crt"), "VerifyBytesSha256FromManifestText valid");
+                byte[] tamperedCaBytes = Encoding.UTF8.GetBytes("-----BEGIN CERTIFICATE-----\nEVIL\n-----END CERTIFICATE-----\n");
+                Assert(!Program.VerifyBytesSha256FromManifestText(tamperedCaBytes, hex.ToString() + "  bvdkkh-root-ca.crt\n", "bvdkkh-root-ca.crt"), "VerifyBytesSha256FromManifestText tampered");
                 File.WriteAllText(caManifest, new string('f', 64));
                 Assert(!Program.VerifyBundledRootCa(caPath, caManifest), "VerifyBundledRootCa tampered");
+                Assert(!Program.VerifyBytesSha256FromManifestText(caBytes, new string('f', 64) + "  bvdkkh-root-ca.crt\n", "bvdkkh-root-ca.crt"), "VerifyBytesSha256FromManifestText hash mismatch");
 
                 Assert(Program.ComputeDirectorySizeKb(Path.Combine(tmp, "missing")) == 0, "Missing dir size 0");
 
                 // 11. Detached worker args + fail-closed Ed25519 verifier helper
-                string wArgs = Program.BuildDetachedWorkerArgs(@"\\172.16.2.9\share", "pkBase64");
+                string wArgs = Program.BuildDetachedWorkerArgs(@"\\172.16.2.9\share", "pkBase64", "https://10.0.2.209");
                 Assert(wArgs.Contains("--silent --detached-worker"), "Worker flags present");
                 Assert(wArgs.Contains("--source-dir \"\\\\172.16.2.9\\share\""), "Worker source-dir forwarded");
                 Assert(wArgs.Contains("--manifest-pubkey \"pkBase64\""), "Worker pubkey forwarded");
-                Assert(!Program.BuildDetachedWorkerArgs("a\"b", "c\"d").Contains("\"a\""), "Quotes stripped from args");
+                Assert(wArgs.Contains("--server-url \"https://10.0.2.209\""), "Worker server-url forwarded");
+                Assert(!Program.BuildDetachedWorkerArgs("a\"b", "c\"d", "https://10.0.2.209\"/x").Contains("\"a\""), "Quotes stripped from args");
+
+                // 12. WriteWorkspaceConfig seeds workspace_config.json and bvdkkh_settings.json
+                string cfgDir = Path.Combine(tmp, "cfg_new");
+                Program.WriteWorkspaceConfig(cfgDir, "https://10.0.2.209/");
+                string wsCfg = File.ReadAllText(Path.Combine(cfgDir, "workspace_config.json"), Encoding.UTF8);
+                Assert(wsCfg.Contains("\"internal_api\": \"https://10.0.2.209\""), "workspace_config internal_api");
+                Assert(wsCfg.Contains("\"relay_ws_url\": \"wss://10.0.2.209/ws/bvdkkh\""), "workspace_config relay_ws_url");
+                Assert(wsCfg.Contains("\"relay_host\": \"10.0.2.209\""), "workspace_config relay_host");
+                string hostCfg = File.ReadAllText(Path.Combine(cfgDir, "bvdkkh_settings.json"), Encoding.UTF8);
+                Assert(hostCfg.Contains("\"api_internal\": \"https://10.0.2.209\""), "bvdkkh_settings api_internal");
+                Assert(hostCfg.Contains("\"relay_host\": \"10.0.2.209\""), "bvdkkh_settings relay_host");
+
+                // Existing custom settings preserved; stale default replaced
+                string cfgCustom = Path.Combine(tmp, "cfg_custom");
+                Directory.CreateDirectory(cfgCustom);
+                File.WriteAllText(Path.Combine(cfgCustom, "bvdkkh_settings.json"), "{\"api_internal\": \"https://192.168.10.5\", \"custom\": true}");
+                Program.WriteWorkspaceConfig(cfgCustom, "https://10.0.2.209");
+                string customAfter = File.ReadAllText(Path.Combine(cfgCustom, "bvdkkh_settings.json"), Encoding.UTF8);
+                Assert(customAfter.Contains("https://192.168.10.5") && customAfter.Contains("\"custom\": true"), "Custom host settings preserved");
+
+                string cfgStale = Path.Combine(tmp, "cfg_stale");
+                Directory.CreateDirectory(cfgStale);
+                File.WriteAllText(Path.Combine(cfgStale, "bvdkkh_settings.json"), "{\"api_internal\": \"https://172.16.3.28\", \"relay_host\": \"172.16.3.28\", \"keep\": 1}");
+                Program.WriteWorkspaceConfig(cfgStale, "https://10.0.2.209");
+                string staleAfter = File.ReadAllText(Path.Combine(cfgStale, "bvdkkh_settings.json"), Encoding.UTF8);
+                Assert(staleAfter.Contains("\"https://10.0.2.209\"") && staleAfter.Contains("\"10.0.2.209\"") && staleAfter.Contains("\"keep\": 1"), "Stale default replaced while keeping other fields");
 
                 Assert(!Program.VerifyManifestEd25519WithTool(Path.Combine(tmp, "missing.exe"), caManifest, "pk"), "Missing verifier fails closed");
                 Assert(!Program.VerifyManifestEd25519WithTool(caPath, caManifest, ""), "Empty pubkey fails closed");
@@ -178,7 +226,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 try { Directory.Delete(tmp, true); } catch { }
             }
 
-            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (11/11)");
+            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (12/12)");
         }
     }
 }

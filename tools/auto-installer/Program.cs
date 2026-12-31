@@ -23,7 +23,8 @@ namespace BVDKKH.Workspace.AutoInstaller
     static class Program
     {
         public const string DefaultLanShare = @"\\172.16.2.9\chuongtrinhtest\_BVDKKHWorkspace";
-        public const string LanManifestUrl = "https://172.16.3.28/api/v1/releases/latest";
+        public const string DefaultServerOrigin = "https://10.0.2.209";
+        public const string LanManifestUrl = DefaultServerOrigin + "/api/v1/releases/latest";
         public const string CanonicalInstallSubdir = "BVDKKH-Workspace";
         public const string CanonicalDataDir = @"C:\ProgramData\BVDKKH-Workspace";
         public const string CanonicalHostExe = "workspace-host.exe";
@@ -95,6 +96,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             bool fromJob = false;
             bool detachedWorker = false;
             string sourceDir = null;
+            string serverUrl = null;
             string manifestPubKey = Environment.GetEnvironmentVariable("WORKSPACE_UPDATE_PUBKEY_B64");
             for (int i = 0; i < args.Length; i++)
             {
@@ -110,6 +112,8 @@ namespace BVDKKH.Workspace.AutoInstaller
                     sourceDir = args[++i];
                 else if (string.Equals(a, "--manifest-pubkey", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     manifestPubKey = args[++i];
+                else if (string.Equals(a, "--server-url", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    serverUrl = args[++i];
             }
 
             if (fromJob && !detachedWorker)
@@ -122,7 +126,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 string stagedExe = Path.Combine(stagingDir, "BVDKKH-Workspace-AutoInstall.exe");
                 string selfExe = Process.GetCurrentProcess().MainModule.FileName;
                 File.Copy(selfExe, stagedExe, true);
-                string workerArgs = BuildDetachedWorkerArgs(sourceDir, manifestPubKey);
+                string workerArgs = BuildDetachedWorkerArgs(sourceDir, manifestPubKey, serverUrl);
                 if (!SpawnDetachedWorker(stagedExe, workerArgs))
                 {
                     Log("ERROR: SpawnDetachedWorker failed");
@@ -139,7 +143,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 {
                     Log("Detached worker started (pid=" + Process.GetCurrentProcess().Id + "), waiting 3000ms...");
                     Thread.Sleep(3000);
-                    RunInstallation(msg => Log(msg), sourceDir, manifestPubKey);
+                    RunInstallation(msg => Log(msg), sourceDir, manifestPubKey, serverUrl);
                 }
                 catch (Exception ex)
                 {
@@ -158,7 +162,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 try
                 {
                     Log("Silent install started (pid=" + Process.GetCurrentProcess().Id + ")");
-                    RunInstallation(msg => Log(msg), sourceDir, manifestPubKey);
+                    RunInstallation(msg => Log(msg), sourceDir, manifestPubKey, serverUrl);
                 }
                 catch (Exception ex)
                 {
@@ -200,12 +204,13 @@ namespace BVDKKH.Workspace.AutoInstaller
                             {
                                 if (!form.IsDisposed)
                                     form.BeginInvoke((Action)(() => label.Text = status));
-                            }, sourceDir, manifestPubKey);
+                            }, sourceDir, manifestPubKey, serverUrl);
                             if (!form.IsDisposed)
                                 form.BeginInvoke((Action)(() => form.Close()));
                         }
                         catch (Exception ex)
                         {
+                            Log("FATAL (GUI): " + ex);
                             if (!form.IsDisposed)
                                 form.BeginInvoke((Action)(() =>
                                 {
@@ -237,11 +242,128 @@ namespace BVDKKH.Workspace.AutoInstaller
             return CanonicalPackageName;
         }
 
+        public static bool IsPrivateLanIpv4(IPAddress ip)
+        {
+            if (ip == null || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                return false;
+            byte[] b = ip.GetAddressBytes();
+            if (b.Length != 4) return false;
+            return b[0] == 10 ||
+                   (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                   (b[0] == 192 && b[1] == 168);
+        }
+
         public static bool IsAllowedReleaseUrl(string url)
         {
-            if (string.IsNullOrEmpty(url)) return false;
-            return url.StartsWith("https://172.16.3.28/", StringComparison.OrdinalIgnoreCase) ||
-                   url.StartsWith("https://workspace.bvdkkh.local/", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return false;
+            if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(uri.UserInfo) || string.IsNullOrEmpty(uri.Host)) return false;
+
+            string host = uri.Host;
+            if (host.Equals("workspace.bvdkkh.local", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (Regex.IsMatch(host, "^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*\\.bvdkkh\\.local$", RegexOptions.IgnoreCase))
+                return true;
+
+            IPAddress ip;
+            if (IPAddress.TryParse(host, out ip))
+                return IsPrivateLanIpv4(ip);
+
+            return false;
+        }
+
+        public static string NormalizeAndValidateServerOrigin(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string trimmed = raw.Trim().TrimEnd('/');
+            Uri uri;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri)) return null;
+            if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return null;
+            if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+                return null;
+            if (!string.IsNullOrEmpty(uri.AbsolutePath) && uri.AbsolutePath != "/")
+                return null;
+            string origin = uri.GetLeftPart(UriPartial.Authority);
+            return IsAllowedReleaseUrl(origin + "/") ? origin : null;
+        }
+
+        public static bool IsSameOrigin(string expectedOrigin, string candidateUrl)
+        {
+            Uri expected;
+            Uri candidate;
+            if (!Uri.TryCreate(expectedOrigin, UriKind.Absolute, out expected)) return false;
+            if (!Uri.TryCreate(candidateUrl, UriKind.Absolute, out candidate)) return false;
+            return string.Equals(expected.Scheme, candidate.Scheme, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(expected.Host, candidate.Host, StringComparison.OrdinalIgnoreCase) &&
+                   expected.Port == candidate.Port;
+        }
+
+        public static string ResolveServerOrigin(string cliServerUrl)
+        {
+            if (!string.IsNullOrWhiteSpace(cliServerUrl))
+            {
+                string validCli = NormalizeAndValidateServerOrigin(cliServerUrl);
+                if (validCli == null)
+                    throw new InvalidOperationException("Địa chỉ máy chủ LAN không hợp lệ (chỉ chấp nhận HTTPS tới mạng nội bộ hoặc *.bvdkkh.local): " + cliServerUrl);
+                return validCli;
+            }
+
+            string envUrl = Environment.GetEnvironmentVariable("WORKSPACE_SERVER_URL");
+            if (!string.IsNullOrWhiteSpace(envUrl))
+            {
+                string validEnv = NormalizeAndValidateServerOrigin(envUrl);
+                if (validEnv == null)
+                    throw new InvalidOperationException("Địa chỉ máy chủ LAN không hợp lệ (chỉ chấp nhận HTTPS tới mạng nội bộ hoặc *.bvdkkh.local): " + envUrl);
+                return validEnv;
+            }
+
+            try
+            {
+                string sidecar = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "server_url.txt");
+                if (File.Exists(sidecar))
+                {
+                    foreach (string raw in File.ReadAllLines(sidecar, Encoding.UTF8))
+                    {
+                        string line = raw == null ? "" : raw.Trim();
+                        if (line.Length == 0 || line.StartsWith("#")) continue;
+                        string validSidecar = NormalizeAndValidateServerOrigin(line);
+                        if (validSidecar == null)
+                            throw new InvalidOperationException("Địa chỉ máy chủ LAN trong server_url.txt không hợp lệ (chỉ chấp nhận HTTPS tới mạng nội bộ hoặc *.bvdkkh.local): " + line);
+                        return validSidecar;
+                    }
+                }
+            }
+            catch (InvalidOperationException) { throw; }
+            catch { }
+
+            try
+            {
+                using (Stream res = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("server_url.txt"))
+                {
+                    if (res != null)
+                    {
+                        using (var sr = new StreamReader(res, Encoding.UTF8))
+                        {
+                            string line;
+                            while ((line = sr.ReadLine()) != null)
+                            {
+                                string trimmed = line.Trim();
+                                if (trimmed.Length == 0 || trimmed.StartsWith("#")) continue;
+                                string validEmbedded = NormalizeAndValidateServerOrigin(trimmed);
+                                if (validEmbedded == null)
+                                    throw new InvalidOperationException("Địa chỉ máy chủ LAN nhúng không hợp lệ (chỉ chấp nhận HTTPS tới mạng nội bộ hoặc *.bvdkkh.local): " + trimmed);
+                                return validEmbedded;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (InvalidOperationException) { throw; }
+            catch { }
+
+            return DefaultServerOrigin;
         }
 
         public static bool VerifyLanManifestMetadata(string manifestJson, bool requireSignature)
@@ -285,7 +407,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             return count;
         }
 
-        public static string BuildDetachedWorkerArgs(string sourceDir, string manifestPubKey)
+        public static string BuildDetachedWorkerArgs(string sourceDir, string manifestPubKey, string serverUrl = null)
         {
             var sb = new StringBuilder("--silent --detached-worker");
             if (!string.IsNullOrWhiteSpace(sourceDir))
@@ -297,6 +419,11 @@ namespace BVDKKH.Workspace.AutoInstaller
             {
                 string cleanKey = manifestPubKey.Replace("\"", "").Trim();
                 sb.Append(" --manifest-pubkey \"").Append(cleanKey).Append("\"");
+            }
+            if (!string.IsNullOrWhiteSpace(serverUrl))
+            {
+                string cleanUrl = serverUrl.Replace("\"", "").Trim();
+                sb.Append(" --server-url \"").Append(cleanUrl).Append("\"");
             }
             return sb.ToString();
         }
@@ -336,14 +463,17 @@ namespace BVDKKH.Workspace.AutoInstaller
             }
         }
 
-        private static void RunInstallation(Action<string> report, string sourceDir, string manifestPubKey)
+        private static void RunInstallation(Action<string> report, string sourceDir, string manifestPubKey, string serverUrl = null)
         {
             AssertSupportedPlatform(Environment.OSVersion.Version.Major, Environment.Is64BitOperatingSystem);
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string serverOrigin = ResolveServerOrigin(serverUrl);
+            Log("Using server origin: " + serverOrigin);
 
-            report("Đang kiểm tra định danh thiết bị & phân quyền dữ liệu...");
+            report("Đang kiểm tra chứng chỉ nội bộ, định danh thiết bị & phân quyền dữ liệu...");
             HardenDirectoryAcl(CanonicalDataDir, true);
-            string resolvedId = DeviceIdentity.ResolveAndPersistIdentity(CanonicalDataDir, DeviceIdentity.LegacyExePath);
+            InstallBundledRootCaIfVerified(baseDir, sourceDir, CanonicalDataDir);
+            string resolvedId = DeviceIdentity.ResolveAndPersistIdentity(CanonicalDataDir, DeviceIdentity.LegacyExePath, serverOrigin);
             Log("Resolved device_code=" + (resolvedId ?? "(null)"));
 
             string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -369,8 +499,15 @@ namespace BVDKKH.Workspace.AutoInstaller
             string stagingDir = Path.Combine(CanonicalDataDir, "staging");
             HardenDirectoryAcl(stagingDir, false);
             string stagePath = Path.Combine(stagingDir, pkgName);
-            if (!AcquirePackage(pkgName, stagePath, sourceDir, manifestPubKey))
-                throw new InvalidOperationException("Không thể tải hoặc xác minh SHA-256/chữ ký của gói " + pkgName);
+            string failureDetail;
+            if (!AcquirePackage(pkgName, stagePath, sourceDir, manifestPubKey, serverOrigin, out failureDetail))
+            {
+                string detailSuffix = string.IsNullOrEmpty(failureDetail) ? "" : "\n\nChi tiết: " + failureDetail;
+                throw new InvalidOperationException(
+                    "Không thể tải hoặc xác minh SHA-256/chữ ký của gói " + pkgName +
+                    detailSuffix +
+                    "\n(Xem log: " + Path.Combine(CanonicalDataDir, "install.log") + ")");
+            }
 
             report("Đang giải nén an toàn vào " + targetDir + "...");
             ExtractZipSafe(stagePath, targetDir);
@@ -381,8 +518,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 ? Path.Combine(targetDir, CanonicalClientExe)
                 : mainHost;
 
-            InstallBundledRootCaIfVerified(baseDir);
-            WriteWorkspaceConfig();
+            WriteWorkspaceConfig(CanonicalDataDir, serverOrigin);
             ConfigureComFirewallRules(mainHost, mainGui);
             CleanAndCreateShortcuts(mainGui);
             RegisterSystemInstallation(targetDir, mainHost, mainGui);
@@ -432,14 +568,10 @@ namespace BVDKKH.Workspace.AutoInstaller
             Directory.SetAccessControl(path, ds);
         }
 
-        public static bool VerifyFileSha256FromManifest(string filePath, string manifestPath, string expectedFileName)
+        private static string ExtractExpectedSha256(string manifestText, string expectedFileName)
         {
-            if (string.IsNullOrEmpty(filePath) || string.IsNullOrEmpty(manifestPath) ||
-                !File.Exists(filePath) || !File.Exists(manifestPath))
-                return false;
-
-            string expectedHex = null;
-            string[] lines = File.ReadAllLines(manifestPath);
+            if (string.IsNullOrEmpty(manifestText)) return null;
+            string[] lines = manifestText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string raw in lines)
             {
                 string line = raw == null ? "" : raw.Trim();
@@ -447,24 +579,54 @@ namespace BVDKKH.Workspace.AutoInstaller
 
                 Match singleMatch = Regex.Match(line, "^([0-9a-fA-F]{64})$");
                 if (singleMatch.Success)
-                {
-                    expectedHex = singleMatch.Groups[1].Value.ToLowerInvariant();
-                    break;
-                }
+                    return singleMatch.Groups[1].Value.ToLowerInvariant();
 
                 Match m = Regex.Match(line, "^([0-9a-fA-F]{64})\\s+[*]?(.+)$");
                 if (m.Success)
                 {
                     string entryName = Path.GetFileName(m.Groups[2].Value.Trim());
                     if (string.Equals(entryName, expectedFileName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        expectedHex = m.Groups[1].Value.ToLowerInvariant();
-                        break;
-                    }
+                        return m.Groups[1].Value.ToLowerInvariant();
                 }
             }
+            return null;
+        }
 
-            if (string.IsNullOrEmpty(expectedHex) || expectedHex.Length != 64)
+        private static bool ConstantTimeHexEquals(string expectedHex, string actualHex)
+        {
+            if (string.IsNullOrEmpty(expectedHex) || string.IsNullOrEmpty(actualHex) || expectedHex.Length != 64 || actualHex.Length != 64)
+                return false;
+            int diff = expectedHex.Length ^ actualHex.Length;
+            for (int i = 0; i < expectedHex.Length && i < actualHex.Length; i++)
+                diff |= expectedHex[i] ^ actualHex[i];
+            return diff == 0;
+        }
+
+        public static bool VerifyBytesSha256FromManifestText(byte[] content, string manifestText, string expectedFileName)
+        {
+            if (content == null || string.IsNullOrEmpty(manifestText)) return false;
+            string expectedHex = ExtractExpectedSha256(manifestText, expectedFileName);
+            if (string.IsNullOrEmpty(expectedHex)) return false;
+
+            byte[] actualBytes;
+            using (var sha = SHA256.Create())
+            {
+                actualBytes = sha.ComputeHash(content);
+            }
+            var sb = new StringBuilder(64);
+            foreach (byte b in actualBytes)
+                sb.Append(b.ToString("x2"));
+            return ConstantTimeHexEquals(expectedHex, sb.ToString());
+        }
+
+        public static bool VerifyFileSha256FromManifest(string filePath, string manifestPath, string expectedFileName)
+        {
+            if (string.IsNullOrEmpty(filePath) || string.IsNullOrEmpty(manifestPath) ||
+                !File.Exists(filePath) || !File.Exists(manifestPath))
+                return false;
+
+            string expectedHex = ExtractExpectedSha256(File.ReadAllText(manifestPath), expectedFileName);
+            if (string.IsNullOrEmpty(expectedHex))
                 return false;
 
             byte[] actualBytes;
@@ -476,12 +638,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             var sb = new StringBuilder(64);
             foreach (byte b in actualBytes)
                 sb.Append(b.ToString("x2"));
-            string actualHex = sb.ToString();
-
-            int diff = expectedHex.Length ^ actualHex.Length;
-            for (int i = 0; i < expectedHex.Length && i < actualHex.Length; i++)
-                diff |= expectedHex[i] ^ actualHex[i];
-            return diff == 0;
+            return ConstantTimeHexEquals(expectedHex, sb.ToString());
         }
 
         public static void ExtractZipSafe(string zipPath, string targetDir)
@@ -539,8 +696,9 @@ namespace BVDKKH.Workspace.AutoInstaller
             return null;
         }
 
-        private static bool AcquirePackage(string pkgName, string destPath, string sourceDir, string manifestPubKey)
+        private static bool AcquirePackage(string pkgName, string destPath, string sourceDir, string manifestPubKey, string serverOrigin, out string failureDetail)
         {
+            failureDetail = null;
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string pubKey = manifestPubKey == null ? "" : manifestPubKey.Trim();
             bool requireSig = pubKey.Length > 0;
@@ -562,60 +720,109 @@ namespace BVDKKH.Workspace.AutoInstaller
                 {
                     string manifest = FindLocalManifest(dir, pkgName);
                     if (string.IsNullOrEmpty(manifest))
+                    {
+                        Log("Skipping local " + candidate + ": missing SHA256SUMS.txt / .sha256 manifest");
                         continue;
+                    }
                     if (requireSig)
                     {
                         string latestPath = Path.Combine(dir, "latest.json");
                         if (!VerifyManifestEd25519WithTool(verifierExe, latestPath, pubKey))
+                        {
+                            failureDetail = "Xác minh chữ ký Ed25519 của latest.json thất bại tại " + dir;
+                            Log("ERROR: " + failureDetail);
                             return false;
+                        }
                     }
                     File.Copy(candidate, destPath, true);
                     if (VerifyFileSha256FromManifest(destPath, manifest, pkgName))
                         return true;
                     try { File.Delete(destPath); } catch { }
+                    failureDetail = "Mã SHA-256 của gói nội bộ không khớp với " + manifest;
+                    Log("ERROR: " + failureDetail);
                     return false;
                 }
             }
 
+            string manifestUrl = serverOrigin + "/api/v1/releases/latest";
             string manifestStage = destPath + ".sha256";
             string latestStage = destPath + ".latest.json";
             try
             {
+                Log("Fetching LAN release manifest: " + manifestUrl);
                 using (var wc = new WebClient())
                 {
                     wc.Headers.Add("User-Agent", "BVDKKH-Workspace-AutoInstaller/1.0");
-                    string json = wc.DownloadString(LanManifestUrl);
+                    string json = wc.DownloadString(manifestUrl);
                     if (!VerifyLanManifestMetadata(json, requireSignature: requireSig))
+                    {
+                        failureDetail = "Manifest từ " + manifestUrl + " không hợp lệ hoặc thiếu chữ ký.";
+                        Log("ERROR: " + failureDetail);
                         return false;
+                    }
                     if (requireSig)
                     {
                         File.WriteAllText(latestStage, json, new UTF8Encoding(false));
                         if (!VerifyManifestEd25519WithTool(verifierExe, latestStage, pubKey))
+                        {
+                            failureDetail = "Xác minh chữ ký Ed25519 của manifest từ " + manifestUrl + " thất bại.";
+                            Log("ERROR: " + failureDetail);
                             return false;
+                        }
                     }
 
                     var urlMatch = Regex.Match(json, "\"url\"\\s*:\\s*\"([^\"]*/" + Regex.Escape(pkgName) + ")\"");
                     var shaMatch = Regex.Match(json, "\"sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
-                    if (!urlMatch.Success || !shaMatch.Success) return false;
+                    if (!urlMatch.Success || !shaMatch.Success)
+                    {
+                        failureDetail = "Không tìm thấy đường dẫn hoặc SHA-256 của " + pkgName + " trong latest.json.";
+                        Log("ERROR: " + failureDetail);
+                        return false;
+                    }
 
                     string pkgUrl = urlMatch.Groups[1].Value;
                     if (pkgUrl.StartsWith("/", StringComparison.Ordinal))
-                        pkgUrl = "https://172.16.3.28" + pkgUrl;
-                    if (!IsAllowedReleaseUrl(pkgUrl)) return false;
+                        pkgUrl = serverOrigin + pkgUrl;
+                    if (!IsAllowedReleaseUrl(pkgUrl) || !IsSameOrigin(serverOrigin, pkgUrl))
+                    {
+                        failureDetail = "URL tải gói bị từ chối vì không cùng origin LAN tin cậy (" + serverOrigin + "): " + pkgUrl;
+                        Log("ERROR: " + failureDetail);
+                        return false;
+                    }
 
+                    Log("Downloading package: " + pkgUrl);
                     File.WriteAllText(manifestStage, shaMatch.Groups[1].Value + "  " + pkgName + "\n", new UTF8Encoding(false));
                     wc.DownloadFile(pkgUrl, destPath);
                     bool ok = File.Exists(destPath) && VerifyFileSha256FromManifest(destPath, manifestStage, pkgName);
                     if (!ok)
                     {
                         try { File.Delete(destPath); } catch { }
+                        failureDetail = "Mã SHA-256 của gói tải về từ " + pkgUrl + " không khớp với manifest.";
+                        Log("ERROR: " + failureDetail);
                     }
                     return ok;
                 }
             }
-            catch
+            catch (WebException wex)
             {
                 try { File.Delete(destPath); } catch { }
+                Log("ERROR (WebException " + wex.Status + ") downloading from " + serverOrigin + ": " + wex);
+                if (wex.Status == WebExceptionStatus.TrustFailure)
+                {
+                    failureDetail = "Chứng chỉ TLS nội bộ (Root CA) của " + serverOrigin +
+                                    " chưa được tin cậy trên Windows. Hãy tải bản bộ cài mới nhất từ máy chủ LAN hoặc đặt tệp ca.crt + ca.crt.sha256 cùng thư mục.";
+                }
+                else
+                {
+                    failureDetail = "Không thể kết nối hoặc tải gói từ " + serverOrigin + ": " + wex.Message;
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                try { File.Delete(destPath); } catch { }
+                Log("ERROR downloading from " + serverOrigin + ": " + ex);
+                failureDetail = ex.Message;
                 return false;
             }
             finally
@@ -651,66 +858,136 @@ namespace BVDKKH.Workspace.AutoInstaller
             return VerifyFileSha256FromManifest(certPath, manifestPath, Path.GetFileName(certPath));
         }
 
-        private static void InstallBundledRootCaIfVerified(string baseDir)
+        private static void InstallVerifiedRootCaBytes(byte[] certBytes, string dataDir)
         {
-            string[] dirs = { baseDir, Path.Combine(baseDir, "src") };
-            foreach (string dir in dirs)
+            var cert = new X509Certificate2(certBytes);
+            try
             {
-                string certPath = Path.Combine(dir, "bvdkkh-root-ca.crt");
-                if (!File.Exists(certPath)) continue;
-
-                string manifest = FindLocalManifest(dir, "bvdkkh-root-ca.crt");
-                if (string.IsNullOrEmpty(manifest) || !VerifyBundledRootCa(certPath, manifest))
-                    throw new InvalidOperationException("Không xác minh được SHA-256 của chứng chỉ Root CA nội bộ.");
-
-                var cert = new X509Certificate2(certPath);
-                try
+                bool isCa = false;
+                foreach (X509Extension ext in cert.Extensions)
                 {
-                    bool isCa = false;
-                    foreach (X509Extension ext in cert.Extensions)
+                    var bc = ext as X509BasicConstraintsExtension;
+                    if (bc != null && bc.CertificateAuthority)
                     {
-                        var bc = ext as X509BasicConstraintsExtension;
-                        if (bc != null && bc.CertificateAuthority)
-                        {
-                            isCa = true;
-                            break;
-                        }
-                    }
-                    if (!isCa)
-                        throw new InvalidOperationException("Chứng chỉ Root CA không có BasicConstraints CA:TRUE.");
-
-                    using (var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine))
-                    {
-                        store.Open(OpenFlags.ReadWrite);
-                        var existing = store.Certificates.Find(X509FindType.FindByThumbprint, cert.Thumbprint, false);
-                        if (existing.Count == 0)
-                            store.Add(cert);
-                        store.Close();
+                        isCa = true;
+                        break;
                     }
                 }
-                finally
+                if (!isCa)
+                    throw new InvalidOperationException("Chứng chỉ Root CA không có BasicConstraints CA:TRUE.");
+
+                using (var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine))
                 {
-                    cert.Dispose();
+                    store.Open(OpenFlags.ReadWrite);
+                    var existing = store.Certificates.Find(X509FindType.FindByThumbprint, cert.Thumbprint, false);
+                    if (existing.Count == 0)
+                        store.Add(cert);
+                    store.Close();
                 }
-                return;
+
+                if (!string.IsNullOrWhiteSpace(dataDir))
+                {
+                    Directory.CreateDirectory(dataDir);
+                    File.WriteAllBytes(Path.Combine(dataDir, "ca.crt"), certBytes);
+                }
+
+                Log("Installed/verified Internal Root CA: subject=\"" + cert.Subject + "\" thumbprint=" + cert.Thumbprint);
+            }
+            finally
+            {
+                cert.Dispose();
             }
         }
 
-        private static void WriteWorkspaceConfig()
+        private static void InstallBundledRootCaIfVerified(string baseDir, string sourceDir, string dataDir)
         {
-            Directory.CreateDirectory(CanonicalDataDir);
-            string cfgPath = Path.Combine(CanonicalDataDir, "workspace_config.json");
+            string[] dirs = string.IsNullOrWhiteSpace(sourceDir)
+                ? new[] { baseDir, Path.Combine(baseDir, "src") }
+                : new[] { sourceDir, baseDir, Path.Combine(baseDir, "src") };
+            string[] certNames = { "bvdkkh-root-ca.crt", "ca.crt" };
+
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                foreach (string certName in certNames)
+                {
+                    string certPath = Path.Combine(dir, certName);
+                    if (!File.Exists(certPath)) continue;
+
+                    string manifest = FindLocalManifest(dir, certName);
+                    if (string.IsNullOrEmpty(manifest) || !VerifyBundledRootCa(certPath, manifest))
+                        throw new InvalidOperationException("Không xác minh được SHA-256 của chứng chỉ Root CA nội bộ (" + certName + ").");
+
+                    InstallVerifiedRootCaBytes(File.ReadAllBytes(certPath), dataDir);
+                    return;
+                }
+            }
+
+            var asm = System.Reflection.Assembly.GetExecutingAssembly();
+            using (Stream certStream = asm.GetManifestResourceStream("bvdkkh-root-ca.crt"))
+            using (Stream shaStream = asm.GetManifestResourceStream("bvdkkh-root-ca.crt.sha256"))
+            {
+                if (certStream == null || shaStream == null) return;
+                byte[] certBytes;
+                using (var ms = new MemoryStream())
+                {
+                    certStream.CopyTo(ms);
+                    certBytes = ms.ToArray();
+                }
+                string shaText;
+                using (var sr = new StreamReader(shaStream, Encoding.UTF8))
+                {
+                    shaText = sr.ReadToEnd();
+                }
+                if (!VerifyBytesSha256FromManifestText(certBytes, shaText, "bvdkkh-root-ca.crt"))
+                    throw new InvalidOperationException("Không xác minh được SHA-256 của chứng chỉ Root CA nội bộ nhúng trong bộ cài.");
+
+                InstallVerifiedRootCaBytes(certBytes, dataDir);
+            }
+        }
+
+        public static void WriteWorkspaceConfig(string dataDir, string serverOrigin)
+        {
+            string validated = NormalizeAndValidateServerOrigin(serverOrigin);
+            if (validated == null)
+                throw new InvalidOperationException("Địa chỉ máy chủ LAN không hợp lệ: " + serverOrigin);
+
+            Uri uri = new Uri(validated);
+            string host = uri.Host;
+            string wsBase = "wss://" + uri.Authority + "/ws/bvdkkh";
+
+            Directory.CreateDirectory(dataDir);
+            string cfgPath = Path.Combine(dataDir, "workspace_config.json");
             string json = "{\n" +
                 "  \"product\": \"BVDKKH Workspace\",\n" +
                 "  \"protocol_version\": \"v2-workspace\",\n" +
-                "  \"internal_api\": \"https://172.16.3.28\",\n" +
-                "  \"relay_ws_url\": \"wss://172.16.3.28/ws/bvdkkh\",\n" +
-                "  \"relay_host\": \"172.16.3.28\",\n" +
+                "  \"internal_api\": \"" + validated + "\",\n" +
+                "  \"relay_ws_url\": \"" + wsBase + "\",\n" +
+                "  \"relay_host\": \"" + host + "\",\n" +
                 "  \"tcp_signal_port\": 21126,\n" +
                 "  \"tcp_relay_port\": 21127,\n" +
                 "  \"ws_relay_port\": 21128\n" +
                 "}\n";
             File.WriteAllText(cfgPath, json, new UTF8Encoding(false));
+
+            string hostSettingsPath = Path.Combine(dataDir, "bvdkkh_settings.json");
+            if (!File.Exists(hostSettingsPath))
+            {
+                string settingsJson = "{\n" +
+                    "  \"api_internal\": \"" + validated + "\",\n" +
+                    "  \"relay_host\": \"" + host + "\"\n" +
+                    "}\n";
+                File.WriteAllText(hostSettingsPath, settingsJson, new UTF8Encoding(false));
+            }
+            else if (!string.Equals(validated, "https://172.16.3.28", StringComparison.OrdinalIgnoreCase))
+            {
+                string existing = File.ReadAllText(hostSettingsPath, Encoding.UTF8);
+                string updated = existing
+                    .Replace("\"https://172.16.3.28\"", "\"" + validated + "\"")
+                    .Replace("\"172.16.3.28\"", "\"" + host + "\"");
+                if (!string.Equals(existing, updated, StringComparison.Ordinal))
+                    File.WriteAllText(hostSettingsPath, updated, new UTF8Encoding(false));
+            }
         }
 
         private static void MigrateAndCleanLegacyDirectories(string targetDir)
