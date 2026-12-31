@@ -219,6 +219,7 @@ impl VideoEncoder for DynamicVideoEncoder {
 
 /// Returns `(supported_codecs, hw_codecs)` for this client's native decoder stack.
 /// Always includes `"h264"` backed by `OpenH264Decoder`.
+#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn probe_host_decoder_capabilities() -> (Vec<String>, Vec<String>) {
     let mut supported = vec!["h264".to_string()];
     let mut hw = Vec::new();

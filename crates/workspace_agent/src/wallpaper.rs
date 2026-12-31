@@ -494,6 +494,7 @@ pub fn normalize_adapter_guid(raw: &str) -> Option<String> {
 
 /// Enumerates normalized uppercase GUIDs of active, non-virtual wired Ethernet adapters
 /// that carry a hospital LAN IPv4 (`10.0.0.0/16` or `172.16.0.0/12`).
+#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn hospital_ethernet_adapter_guids() -> std::collections::HashSet<String> {
     let mut guids = std::collections::HashSet::new();
     #[cfg(windows)]
