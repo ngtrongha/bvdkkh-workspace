@@ -7,6 +7,7 @@ pub mod devices;
 pub mod hub;
 pub mod support_and_duty;
 pub mod tasks;
+pub mod users_compat;
 pub mod wallpaper_privacy_settings;
 
 use crate::error::AppError;
@@ -241,6 +242,11 @@ pub fn resolve_confined_path(root: &Path, filename: &str) -> Result<PathBuf, App
 pub fn it_ops_routes() -> Router<AppState> {
     Router::new()
         // T3.2: Devices, Groups, Sessions, Audit, Peers, Sysinfo, WebRTC
+        .route("/admin/users/list", get(users_compat::list_users))
+        .route("/admin/users/add", post(users_compat::add_user))
+        .route("/admin/users/edit", post(users_compat::edit_user))
+        .route("/admin/users/delete", post(users_compat::delete_users))
+        .route("/admin/users/totp", post(users_compat::generate_totp))
         .route("/admin/devices/list", get(devices::list_devices))
         .route("/admin/devices/versions", get(devices::device_versions))
         .route("/admin/devices/update-note", post(devices::update_note))
@@ -450,6 +456,7 @@ pub fn it_ops_routes() -> Router<AppState> {
         .route(
             "/admin/settings/privacy-screen",
             get(wallpaper_privacy_settings::admin_get_privacy_screen)
+                .post(wallpaper_privacy_settings::admin_update_privacy_screen)
                 .put(wallpaper_privacy_settings::admin_update_privacy_screen),
         )
         .route(
@@ -459,6 +466,7 @@ pub fn it_ops_routes() -> Router<AppState> {
         .route(
             "/admin/settings/security",
             get(wallpaper_privacy_settings::admin_get_security_settings)
+                .post(wallpaper_privacy_settings::admin_update_security_settings)
                 .put(wallpaper_privacy_settings::admin_update_security_settings),
         )
         .route(

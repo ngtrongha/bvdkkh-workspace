@@ -53,7 +53,61 @@ pub struct StoredUser {
     pub status: AccountStatus,
     pub must_change_password: bool,
     pub storage_quota_bytes: u64,
+    pub legacy_remote_user_id: i32,
+    pub email: String,
+    pub note: String,
+    pub it_duty_eligible: bool,
+    pub totp_enabled: bool,
+    pub totp_secret_enc: Option<Vec<u8>>,
+    pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebAdminUserRecord {
+    pub legacy_id: i32,
+    pub id: Uuid,
+    pub employee_code: String,
+    pub full_name: String,
+    pub email: String,
+    pub department_name: String,
+    pub note: String,
+    pub totp_enabled: bool,
+    pub status: AccountStatus,
+    pub role: UserRole,
+    pub it_duty_eligible: bool,
+    pub permissions: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct WebAdminUserAddInput {
+    pub employee_code: String,
+    pub full_name: String,
+    pub password_hash: String,
+    pub email: String,
+    pub department_name: String,
+    pub note: String,
+    pub is_admin: bool,
+    pub it_duty_eligible: bool,
+    pub permissions: Vec<String>,
+    pub status: AccountStatus,
+    pub totp_enabled: bool,
+    pub totp_secret_enc: Option<Vec<u8>>,
+}
+
+pub struct WebAdminUserEditInput {
+    pub legacy_id: Option<i32>,
+    pub employee_code: Option<String>,
+    pub full_name: Option<String>,
+    pub password_hash: Option<String>,
+    pub email: Option<String>,
+    pub department_name: Option<String>,
+    pub note: Option<String>,
+    pub is_admin: Option<bool>,
+    pub it_duty_eligible: Option<bool>,
+    pub permissions: Option<Vec<String>>,
+    pub status: Option<AccountStatus>,
+    pub totp_update: Option<(bool, Option<Vec<u8>>)>,
 }
 
 #[derive(Clone)]
@@ -191,6 +245,7 @@ struct MemoryDb {
     device_active_users: HashMap<String, DeviceActiveUserRecord>,
     device_vip_allowlist: HashSet<(String, Uuid)>,
     remote_sessions: HashMap<Uuid, RemoteSessionRecord>,
+    next_web_user_id: i32,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -406,8 +461,16 @@ impl MemoryStore {
             status: AccountStatus::Active,
             must_change_password: false,
             storage_quota_bytes: DEFAULT_STORAGE_QUOTA_BYTES,
+            legacy_remote_user_id: 1,
+            email: String::new(),
+            note: String::new(),
+            it_duty_eligible: true,
+            totp_enabled: false,
+            totp_secret_enc: None,
+            created_at: now,
             updated_at: now,
         };
+        db.next_web_user_id = 1;
         db.employee_code_index
             .insert(admin_user.employee_code.clone(), admin_id);
         db.users.insert(admin_id, admin_user);
@@ -947,6 +1010,15 @@ impl MemoryStore {
             ));
         }
 
+        let legacy_id = db
+            .users
+            .values()
+            .map(|u| u.legacy_remote_user_id)
+            .max()
+            .unwrap_or(0)
+            .max(db.next_web_user_id)
+            + 1;
+        db.next_web_user_id = legacy_id;
         let user = StoredUser {
             id: user_id,
             employee_code: employee_code.clone(),
@@ -966,6 +1038,13 @@ impl MemoryStore {
             status: AccountStatus::PendingActivation,
             must_change_password: true,
             storage_quota_bytes: quota_bytes,
+            legacy_remote_user_id: legacy_id,
+            email: String::new(),
+            note: String::new(),
+            it_duty_eligible: false,
+            totp_enabled: false,
+            totp_secret_enc: None,
+            created_at: now,
             updated_at: now,
         };
         db.employee_code_index
@@ -3744,6 +3823,350 @@ impl MemoryStore {
     pub async fn record_remote_session(&self, rec: RemoteSessionRecord) {
         let mut db = self.inner.write().await;
         db.remote_sessions.insert(rec.id, rec);
+    }
+
+    pub async fn webadmin_list_users(&self) -> Vec<WebAdminUserRecord> {
+        let db = self.inner.read().await;
+        let mut list: Vec<WebAdminUserRecord> = db
+            .users
+            .values()
+            .filter(|u| u.status != AccountStatus::Deactivated)
+            .map(|u| {
+                let dept_name = db
+                    .departments
+                    .get(&u.department_id)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default();
+                let perms = if u.role.is_admin() {
+                    vec!["*".to_string()]
+                } else {
+                    u.position_id
+                        .and_then(|pid| db.positions.get(&pid))
+                        .map(|p| {
+                            p.permissions
+                                .iter()
+                                .map(|perm| perm.as_str().to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                WebAdminUserRecord {
+                    legacy_id: u.legacy_remote_user_id,
+                    id: u.id,
+                    employee_code: u.employee_code.clone(),
+                    full_name: u.full_name.clone(),
+                    email: u.email.clone(),
+                    department_name: dept_name,
+                    note: u.note.clone(),
+                    totp_enabled: u.totp_enabled,
+                    status: u.status,
+                    role: u.role,
+                    it_duty_eligible: u.it_duty_eligible,
+                    permissions: perms,
+                    created_at: u.created_at,
+                }
+            })
+            .collect();
+        list.sort_by_key(|u| u.legacy_id);
+        list
+    }
+
+    fn resolve_or_create_custom_position(db: &mut MemoryDb, perms: &[String]) -> Option<Uuid> {
+        let mut parsed: Vec<Permission> = perms
+            .iter()
+            .filter_map(|p| Permission::from_str_opt(p.trim()))
+            .collect();
+        parsed.sort_by_key(|p| p.as_str());
+        parsed.dedup();
+        if parsed.is_empty() {
+            return None;
+        }
+        let code = format!(
+            "WA_PERM_{}",
+            &sha256_hex(
+                parsed
+                    .iter()
+                    .map(Permission::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+                    .as_bytes()
+            )[..12]
+        );
+        if let Some(pos) = db.positions.values().find(|p| p.code == code) {
+            return Some(pos.id);
+        }
+        let id = Uuid::now_v7();
+        db.positions.insert(
+            id,
+            PositionDto {
+                id,
+                code: code.clone(),
+                name: format!("Quyền tùy chỉnh ({code})"),
+                description: "WebAdmin custom permission set".to_string(),
+                level: 0,
+                default_visibility_scope: VisibilityScope::SameDepartment,
+                default_visible_department_ids: Vec::new(),
+                permissions: parsed,
+                is_system: false,
+                user_count: 0,
+            },
+        );
+        Some(id)
+    }
+
+    pub async fn webadmin_add_user(
+        &self,
+        input: WebAdminUserAddInput,
+    ) -> Result<(i32, Uuid), AppError> {
+        let mut db = self.inner.write().await;
+        Self::ensure_positions_seeded(&mut db);
+        let code = input.employee_code.trim().to_ascii_uppercase();
+        if code.is_empty() {
+            return Err(AppError::BadRequest("username is required".to_string()));
+        }
+        if db
+            .employee_code_index
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(&code))
+        {
+            return Err(AppError::Conflict(format!("Tài khoản {code} đã tồn tại")));
+        }
+
+        let dept_needle = input.department_name.trim().to_lowercase();
+        let department_id = db
+            .departments
+            .values()
+            .find(|d| !dept_needle.is_empty() && d.name.to_lowercase() == dept_needle)
+            .or_else(|| db.departments.values().next())
+            .map(|d| d.id)
+            .ok_or_else(|| AppError::BadRequest("no department available".to_string()))?;
+
+        let now = Utc::now();
+        let position_id = if input.is_admin {
+            Some(POS_ADMIN_IT)
+        } else {
+            Self::resolve_or_create_custom_position(&mut db, &input.permissions)
+        };
+        let legacy_id = db
+            .users
+            .values()
+            .map(|u| u.legacy_remote_user_id)
+            .max()
+            .unwrap_or(0)
+            .max(db.next_web_user_id)
+            + 1;
+        db.next_web_user_id = legacy_id;
+        let user_id = Uuid::now_v7();
+        let full_name = if input.full_name.trim().is_empty() {
+            code.clone()
+        } else {
+            input.full_name.trim().to_string()
+        };
+        db.employee_code_index.insert(code.clone(), user_id);
+        db.users.insert(
+            user_id,
+            StoredUser {
+                id: user_id,
+                employee_code: code,
+                password_hash: Some(input.password_hash),
+                full_name_normalized: normalize_vietnamese(&full_name),
+                full_name,
+                title: String::new(),
+                department_id,
+                role: if input.is_admin {
+                    UserRole::Admin
+                } else {
+                    UserRole::Staff
+                },
+                position_id,
+                visibility_scope_override: None,
+                visible_department_ids_override: None,
+                avatar_version: 0,
+                avatar_object_key: None,
+                avatar_mime_type: None,
+                presence_preference: PresenceStatus::Online,
+                status: input.status,
+                must_change_password: false,
+                storage_quota_bytes: DEFAULT_STORAGE_QUOTA_BYTES,
+                legacy_remote_user_id: legacy_id,
+                email: input.email.trim().to_string(),
+                note: input.note.trim().to_string(),
+                it_duty_eligible: input.it_duty_eligible,
+                totp_enabled: input.totp_enabled,
+                totp_secret_enc: input.totp_secret_enc,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+        Ok((legacy_id, user_id))
+    }
+
+    pub async fn webadmin_edit_user(
+        &self,
+        input: WebAdminUserEditInput,
+    ) -> Result<(i32, Uuid), AppError> {
+        let mut db = self.inner.write().await;
+        Self::ensure_positions_seeded(&mut db);
+        let user_id = if let Some(lid) = input.legacy_id {
+            db.users
+                .values()
+                .find(|u| u.legacy_remote_user_id == lid)
+                .map(|u| u.id)
+        } else if let Some(ref emp) = input.employee_code {
+            let needle = emp.trim().to_ascii_uppercase();
+            db.users
+                .values()
+                .find(|u| u.employee_code.eq_ignore_ascii_case(&needle))
+                .map(|u| u.id)
+        } else {
+            None
+        }
+        .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+        let (is_root, cur_is_admin) = {
+            let u = &db.users[&user_id];
+            (
+                u.employee_code.eq_ignore_ascii_case("ADMIN001") || u.legacy_remote_user_id == 1,
+                u.role.is_admin(),
+            )
+        };
+        if is_root && input.is_admin == Some(false) {
+            return Err(AppError::BadRequest(
+                "Không thể hạ quyền tài khoản Root/Admin hệ thống".to_string(),
+            ));
+        }
+        if is_root
+            && matches!(
+                input.status,
+                Some(AccountStatus::Suspended | AccountStatus::Deactivated)
+            )
+        {
+            return Err(AppError::BadRequest(
+                "Không thể khóa tài khoản Root/Admin hệ thống".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        let resolved_dept = input.department_name.as_deref().and_then(|name| {
+            let needle = name.trim().to_lowercase();
+            if needle.is_empty() {
+                None
+            } else {
+                db.departments
+                    .values()
+                    .find(|d| d.name.to_lowercase() == needle)
+                    .map(|d| d.id)
+            }
+        });
+        let next_is_admin = input.is_admin.unwrap_or(cur_is_admin);
+        let next_pos = if next_is_admin {
+            Some(Some(POS_ADMIN_IT))
+        } else {
+            input
+                .permissions
+                .as_deref()
+                .map(|p| Self::resolve_or_create_custom_position(&mut db, p))
+        };
+
+        let mut revoke_sessions = false;
+        let legacy_id = {
+            let u = db.users.get_mut(&user_id).expect("user exists");
+            if let Some(ref name) = input.full_name
+                && !name.trim().is_empty()
+            {
+                u.full_name = name.trim().to_string();
+                u.full_name_normalized = normalize_vietnamese(&u.full_name);
+            }
+            if let Some(ref email) = input.email {
+                u.email = email.trim().to_string();
+            }
+            if let Some(ref note) = input.note {
+                u.note = note.trim().to_string();
+            }
+            if let Some(dept_id) = resolved_dept {
+                u.department_id = dept_id;
+            }
+            if let Some(is_admin) = input.is_admin {
+                u.role = if is_admin {
+                    UserRole::Admin
+                } else {
+                    UserRole::Staff
+                };
+            }
+            if let Some(pos_opt) = next_pos {
+                u.position_id = pos_opt;
+            }
+            if let Some(eligible) = input.it_duty_eligible {
+                u.it_duty_eligible = eligible;
+            }
+            if let Some(status) = input.status {
+                if status != AccountStatus::Active {
+                    revoke_sessions = true;
+                }
+                u.status = status;
+            }
+            if let Some(pw_hash) = input.password_hash {
+                u.password_hash = Some(pw_hash);
+                u.must_change_password = false;
+                revoke_sessions = true;
+            }
+            if let Some((enabled, secret_opt)) = input.totp_update {
+                u.totp_enabled = enabled;
+                u.totp_secret_enc = secret_opt;
+            }
+            u.updated_at = now;
+            u.legacy_remote_user_id
+        };
+
+        if revoke_sessions {
+            for dev in db.devices.values_mut() {
+                if dev.user_id == user_id && dev.revoked_at.is_none() {
+                    dev.revoked_at = Some(now);
+                    dev.refresh_token_hash = String::new();
+                }
+            }
+        }
+        Ok((legacy_id, user_id))
+    }
+
+    pub async fn webadmin_delete_users(
+        &self,
+        actor_id: Uuid,
+        ids: &[i32],
+    ) -> Result<usize, AppError> {
+        let mut db = self.inner.write().await;
+        let mut targets = Vec::new();
+        for lid in ids {
+            if let Some(u) = db.users.values().find(|u| u.legacy_remote_user_id == *lid) {
+                if u.employee_code.eq_ignore_ascii_case("ADMIN001") || u.legacy_remote_user_id == 1
+                {
+                    return Err(AppError::BadRequest(
+                        "Không thể xóa tài khoản Root/Admin hệ thống".to_string(),
+                    ));
+                }
+                if u.id == actor_id {
+                    return Err(AppError::BadRequest(
+                        "Không thể tự xóa tài khoản đang đăng nhập".to_string(),
+                    ));
+                }
+                targets.push((u.id, u.employee_code.clone()));
+            }
+        }
+        let now = Utc::now();
+        let mut deleted = 0usize;
+        for (uid, code) in targets {
+            for dev in db.devices.values_mut() {
+                if dev.user_id == uid && dev.revoked_at.is_none() {
+                    dev.revoked_at = Some(now);
+                    dev.refresh_token_hash = String::new();
+                }
+            }
+            db.employee_code_index.remove(&code);
+            if db.users.remove(&uid).is_some() {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
     }
 }
 
