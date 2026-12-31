@@ -50,13 +50,13 @@ class AuthRepository {
       'password': password,
       'device': {
         'device_id': deviceId,
-        'device_name': 'BVDKKH Workspace WebAdmin',
+        'machine_name': 'BVDKKH Workspace WebAdmin',
         'os_platform': 'web',
         'app_version': '1.0.0',
       },
     };
     if (tfaCode != null && tfaCode.trim().isNotEmpty) {
-      payload['tfaCode'] = tfaCode.trim();
+      payload['totp_code'] = tfaCode.trim();
     }
     if (tfaTicket != null && tfaTicket.trim().isNotEmpty) {
       payload['tfaTicket'] = tfaTicket.trim();

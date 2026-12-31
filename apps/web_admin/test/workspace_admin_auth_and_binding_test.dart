@@ -50,10 +50,12 @@ void main() {
       baseUrl: internalApiOrigin,
       interceptor: interceptor,
     );
+    Map<String, dynamic>? loginPayload;
     client.dio.httpClientAdapter = _MemoryAdapter((options) async {
       seen.add('${options.method} ${options.path}');
       lastAuthHeader = options.headers['Authorization']?.toString();
       if (options.path == '/api/v1/auth/login') {
+        loginPayload = Map<String, dynamic>.from(options.data as Map);
         return ResponseBody.fromString(
           jsonEncode({
             'access_token': 'initial-access-jwt',
@@ -95,6 +97,13 @@ void main() {
     final repo = AuthRepository(client);
     final loginRes =
         await repo.login(username: 'admin01', password: 'StrongPassword!');
+    expect(loginPayload?['employee_code'], 'ADMIN01');
+    final devicePayload = loginPayload?['device'] as Map<String, dynamic>;
+    expect(devicePayload['machine_name'], 'BVDKKH Workspace WebAdmin');
+    expect(devicePayload['os_platform'], 'web');
+    expect(devicePayload['device_id'], isA<String>());
+    expect((devicePayload['device_id'] as String).isNotEmpty, isTrue);
+    expect(devicePayload.containsKey('device_name'), isFalse);
     expect(loginRes?.token, 'initial-access-jwt');
     expect(loginRes?.userInfo?.isAdmin, isTrue);
     expect(loginRes?.userInfo?.uuid, '11111111-1111-4111-8111-111111111111');
