@@ -21,11 +21,11 @@ class DeploymentRepository {
 
     final response = await _client.dio
         .get('/admin/deployment/packages', queryParameters: params);
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<PackageModel>.fromJson(
-      innerData,
+    return PaginatedRecords<PackageModel>.fromResponse(
+      response.data,
       (json) => PackageModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 
@@ -93,11 +93,11 @@ class DeploymentRepository {
 
     final response = await _client.dio
         .get('/admin/deployment/jobs', queryParameters: params);
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<JobModel>.fromJson(
-      innerData,
+    return PaginatedRecords<JobModel>.fromResponse(
+      response.data,
       (json) => JobModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 

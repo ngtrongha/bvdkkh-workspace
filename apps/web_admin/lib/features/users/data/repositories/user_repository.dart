@@ -29,11 +29,11 @@ class UserRepository {
 
     final response =
         await _client.dio.get('/admin/users/list', queryParameters: params);
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<UserModel>.fromJson(
-      innerData,
+    return PaginatedRecords<UserModel>.fromResponse(
+      response.data,
       (json) => UserModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 

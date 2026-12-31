@@ -84,11 +84,11 @@ class DeviceRepository {
 
     final response =
         await _client.dio.get('/admin/devices/list', queryParameters: params);
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<DeviceModel>.fromJson(
-      innerData,
+    return PaginatedRecords<DeviceModel>.fromResponse(
+      response.data,
       (json) => DeviceModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 
@@ -134,7 +134,9 @@ class DeviceRepository {
       final data = response.data as Map<String, dynamic>;
       final inner = (data['data'] as List?) ?? [];
       return inner
-          .map((e) => e.toString().trim())
+          .map((e) => e is Map
+              ? (e['version']?.toString() ?? '').trim()
+              : e.toString().trim())
           .where((s) => s.isNotEmpty)
           .toList();
     } catch (_) {

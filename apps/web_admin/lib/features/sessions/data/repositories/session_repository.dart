@@ -21,11 +21,11 @@ class SessionRepository {
 
     final response =
         await _client.dio.get('/admin/sessions/list', queryParameters: params);
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<SessionModel>.fromJson(
-      innerData,
+    return PaginatedRecords<SessionModel>.fromResponse(
+      response.data,
       (json) => SessionModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 

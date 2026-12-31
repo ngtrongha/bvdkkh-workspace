@@ -42,11 +42,11 @@ class AuditRepository {
       '/admin/audit/list',
       queryParameters: params,
     );
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<AuditModel>.fromJson(
-      innerData,
+    return PaginatedRecords<AuditModel>.fromResponse(
+      response.data,
       (json) => AuditModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 
@@ -77,11 +77,11 @@ class AuditRepository {
       '/admin/audit/file-transfer-list',
       queryParameters: params,
     );
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<FileTransferModel>.fromJson(
-      innerData,
+    return PaginatedRecords<FileTransferModel>.fromResponse(
+      response.data,
       (json) => FileTransferModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 
@@ -120,11 +120,11 @@ class AuditRepository {
       '/admin/devices/wol/logs',
       queryParameters: params,
     );
-    final data = response.data as Map<String, dynamic>;
-    final innerData = (data['data'] as Map<String, dynamic>?) ?? data;
-    return PaginatedRecords<WolLogModel>.fromJson(
-      innerData,
+    return PaginatedRecords<WolLogModel>.fromResponse(
+      response.data,
       (json) => WolLogModel.fromJson(json as Map<String, dynamic>),
+      current: current,
+      size: size,
     );
   }
 }
