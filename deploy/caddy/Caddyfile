@@ -66,6 +66,22 @@ https://:443 {
         }
     }
 
+    @install_direct path /install /install/
+    handle @install_direct {
+        rewrite * /api/v1/releases/install
+        reverse_proxy workspace_server:8080 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
+    @android_direct path /android /android/
+    handle @android_direct {
+        rewrite * /api/v1/releases/android
+        reverse_proxy workspace_server:8080 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
     handle {
         root * /srv/web_admin
         try_files {path} /index.html

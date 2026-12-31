@@ -34,6 +34,14 @@ pub fn build_router(state: AppState) -> Router {
             get(releases::get_agent_update_latest),
         )
         .route(
+            "/api/v1/releases/install",
+            get(releases::download_auto_installer),
+        )
+        .route(
+            "/api/v1/releases/android",
+            get(releases::download_latest_android_apk),
+        )
+        .route(
             "/api/v1/releases/download/{filename}",
             get(releases::download_release_file),
         )

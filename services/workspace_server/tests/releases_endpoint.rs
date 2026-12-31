@@ -135,7 +135,7 @@ async fn download_release_rejects_traversal_and_disallowed_extensions() {
     let temp = TempDirGuard::new("bvdkkh_rel_sec");
     let app = app_with_releases_dir(temp.path().clone());
 
-    for bad_name in ["..%2Fsecret.txt", "script.ps1", "bad..file.exe"] {
+    for bad_name in ["..%2Fsecret.txt", "script.ps1", "shell.sh", "bad..file.exe"] {
         let res = app
             .clone()
             .oneshot(
@@ -152,4 +152,185 @@ async fn download_release_rejects_traversal_and_disallowed_extensions() {
             res.status()
         );
     }
+}
+
+#[tokio::test]
+async fn install_endpoint_returns_404_when_missing_and_streams_auto_installer_when_present() {
+    let temp = TempDirGuard::new("bvdkkh_rel_install");
+    let app = app_with_releases_dir(temp.path().clone());
+
+    let missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/releases/install")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let exe_bytes = b"MZfake-auto-installer-binary".to_vec();
+    std::fs::write(
+        temp.path().join("BVDKKH-Workspace-AutoInstall.exe"),
+        &exe_bytes,
+    )
+    .expect("write installer");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/releases/install")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"BVDKKH-Workspace-AutoInstall.exe\"")
+    );
+    assert_eq!(
+        res.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), exe_bytes.as_slice());
+}
+
+#[tokio::test]
+async fn android_endpoint_returns_404_when_missing_and_picks_highest_semver_apk() {
+    let temp = TempDirGuard::new("bvdkkh_rel_android_semver");
+    let app = app_with_releases_dir(temp.path().clone());
+
+    let missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/releases/android")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    std::fs::write(
+        temp.path().join("bvdkkh-workspace-android-v1.0.2.apk"),
+        b"apk-1.0.2",
+    )
+    .expect("write old apk");
+    std::fs::write(
+        temp.path().join("bvdkkh-workspace-android-v1.0.10.apk"),
+        b"apk-1.0.10",
+    )
+    .expect("write new apk");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/releases/android")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/vnd.android.package-archive")
+    );
+    assert_eq!(
+        res.headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"bvdkkh-workspace-android-v1.0.10.apk\"")
+    );
+    assert_eq!(
+        res.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), b"apk-1.0.10");
+}
+
+#[tokio::test]
+async fn android_endpoint_and_latest_manifest_respect_android_apk_entry() {
+    let temp = TempDirGuard::new("bvdkkh_rel_android_manifest");
+    let chosen_apk = "bvdkkh-workspace-android-v1.0.1.apk";
+    std::fs::write(temp.path().join(chosen_apk), b"apk-from-manifest").expect("write manifest apk");
+    std::fs::write(
+        temp.path().join("bvdkkh-workspace-android-v9.9.9.apk"),
+        b"apk-other",
+    )
+    .expect("write other apk");
+
+    let manifest = serde_json::json!({
+        "version": "1.0.1",
+        "build_number": 3,
+        "tag": "v1.0.1",
+        "artifacts": {
+            "android_apk": {
+                "filename": chosen_apk,
+                "url": format!("https://github.com/org/repo/releases/download/v1.0.1/{chosen_apk}"),
+                "sha256": "deadbeef",
+                "size_bytes": 17
+            }
+        }
+    });
+    std::fs::write(
+        temp.path().join("latest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .expect("write latest.json");
+
+    let app = app_with_releases_dir(temp.path().clone());
+
+    let latest_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/releases/latest")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(latest_res.status(), StatusCode::OK);
+    let latest_body = latest_res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&latest_body).unwrap();
+    assert_eq!(
+        json["artifacts"]["android_apk"]["url"],
+        format!("/api/v1/releases/download/{chosen_apk}")
+    );
+
+    let android_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/releases/android")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(android_res.status(), StatusCode::OK);
+    assert_eq!(
+        android_res
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"bvdkkh-workspace-android-v1.0.1.apk\"")
+    );
+    let body = android_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), b"apk-from-manifest");
 }

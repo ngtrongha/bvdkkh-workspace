@@ -13,7 +13,8 @@ use std::io;
 use tokio::io::AsyncReadExt;
 
 const CHUNK_SIZE: usize = 64 * 1024;
-const ALLOWED_EXTENSIONS: &[&str] = &[".exe", ".msi", ".zip", ".json", ".txt"];
+const AUTO_INSTALLER_FILENAME: &str = "BVDKKH-Workspace-AutoInstall.exe";
+const ALLOWED_EXTENSIONS: &[&str] = &[".exe", ".msi", ".zip", ".apk", ".json", ".txt"];
 
 fn is_valid_release_filename(name: &str) -> bool {
     if name.is_empty() || name.len() > 200 || name.contains("..") {
@@ -35,9 +36,25 @@ fn content_type_for_filename(name: &str) -> &'static str {
         "application/json; charset=utf-8"
     } else if lower.ends_with(".txt") {
         "text/plain; charset=utf-8"
+    } else if lower.ends_with(".apk") {
+        "application/vnd.android.package-archive"
     } else {
         "application/octet-stream"
     }
+}
+
+fn parse_apk_semver(name: &str) -> Option<(u64, u64, u64)> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".apk")?;
+    let (_, ver_part) = stem.rsplit_once("-v")?;
+    let mut parts = ver_part.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
 }
 
 /// Returns `latest.json` from `config.releases_dir`, rewriting artifact URLs
@@ -59,7 +76,7 @@ pub async fn get_latest_release(State(state): State<AppState>) -> Result<Json<Va
         .map_err(|err| AppError::Internal(format!("invalid latest.json manifest: {err}")))?;
 
     if let Some(artifacts) = manifest.get_mut("artifacts").and_then(Value::as_object_mut) {
-        for key in ["windows_exe", "windows_msi", "windows_zip"] {
+        for key in ["windows_exe", "windows_msi", "windows_zip", "android_apk"] {
             if let Some(entry) = artifacts.get_mut(key).and_then(Value::as_object_mut) {
                 let filename = entry
                     .get("filename")
@@ -81,18 +98,32 @@ pub async fn get_latest_release(State(state): State<AppState>) -> Result<Json<Va
     Ok(Json(manifest))
 }
 
-/// Streams a validated release artifact from `config.releases_dir` in 64 KiB chunks.
-pub async fn download_release_file(
-    State(state): State<AppState>,
-    Path(filename): Path<String>,
+async fn stream_release_file(
+    releases_dir: &std::path::Path,
+    filename: &str,
 ) -> Result<Response, AppError> {
-    if !is_valid_release_filename(&filename) {
+    if !is_valid_release_filename(filename) {
         return Err(AppError::BadRequest(
             "Tên tệp phát hành không hợp lệ".to_string(),
         ));
     }
 
-    let file_path = state.config.releases_dir.join(&filename);
+    let file_path = releases_dir.join(filename);
+    let metadata = tokio::fs::symlink_metadata(&file_path)
+        .await
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                AppError::NotFound("Không tìm thấy tệp phát hành trên máy chủ LAN".to_string())
+            } else {
+                AppError::Internal(format!("failed to stat release file: {err}"))
+            }
+        })?;
+    if !metadata.file_type().is_file() {
+        return Err(AppError::NotFound(
+            "Không tìm thấy tệp phát hành trên máy chủ LAN".to_string(),
+        ));
+    }
+
     let file = tokio::fs::File::open(&file_path).await.map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
             AppError::NotFound("Không tìm thấy tệp phát hành trên máy chủ LAN".to_string())
@@ -100,16 +131,6 @@ pub async fn download_release_file(
             AppError::Internal(format!("failed to open release file: {err}"))
         }
     })?;
-
-    let metadata = file
-        .metadata()
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to stat release file: {err}")))?;
-    if !metadata.is_file() {
-        return Err(AppError::NotFound(
-            "Không tìm thấy tệp phát hành trên máy chủ LAN".to_string(),
-        ));
-    }
 
     let file_len = metadata.len();
     let chunk_stream = stream::try_unfold(file, |mut f| async move {
@@ -123,7 +144,7 @@ pub async fn download_release_file(
     });
 
     let body = Body::from_stream(chunk_stream);
-    let content_type = content_type_for_filename(&filename);
+    let content_type = content_type_for_filename(filename);
     let disposition = format!("attachment; filename=\"{filename}\"");
 
     Response::builder()
@@ -135,8 +156,94 @@ pub async fn download_release_file(
             HeaderValue::from_str(&disposition)
                 .map_err(|err| AppError::Internal(format!("invalid header value: {err}")))?,
         )
+        .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
         .body(body)
         .map_err(|err| AppError::Internal(format!("failed to build response: {err}")))
+}
+
+/// Streams a validated release artifact from `config.releases_dir` in 64 KiB chunks.
+pub async fn download_release_file(
+    State(state): State<AppState>,
+    Path(filename): Path<String>,
+) -> Result<Response, AppError> {
+    stream_release_file(&state.config.releases_dir, &filename).await
+}
+
+/// Streams the Windows Auto-Installer executable (`GET /api/v1/releases/install`).
+pub async fn download_auto_installer(State(state): State<AppState>) -> Result<Response, AppError> {
+    stream_release_file(&state.config.releases_dir, AUTO_INSTALLER_FILENAME).await
+}
+
+/// Streams the latest Android APK (`GET /api/v1/releases/android`), preferring
+/// `latest.json` -> `artifacts.android_apk.filename` when present as a regular file,
+/// otherwise selecting the highest-version `.apk` inside `config.releases_dir`.
+pub async fn download_latest_android_apk(
+    State(state): State<AppState>,
+) -> Result<Response, AppError> {
+    let releases_dir = &state.config.releases_dir;
+
+    let manifest_path = releases_dir.join("latest.json");
+    if let Ok(raw) = tokio::fs::read_to_string(&manifest_path).await
+        && let Ok(manifest) = serde_json::from_str::<Value>(&raw)
+        && let Some(name) = manifest
+            .get("artifacts")
+            .and_then(|a| a.get("android_apk"))
+            .and_then(|e| e.get("filename"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+        && is_valid_release_filename(name)
+        && name.to_ascii_lowercase().ends_with(".apk")
+        && let Ok(meta) = tokio::fs::symlink_metadata(releases_dir.join(name)).await
+        && meta.file_type().is_file()
+    {
+        return stream_release_file(releases_dir, name).await;
+    }
+
+    let mut entries = tokio::fs::read_dir(releases_dir).await.map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            AppError::NotFound("Chưa có tệp cài đặt Android (.apk) trên máy chủ LAN".to_string())
+        } else {
+            AppError::Internal(format!("failed to read releases dir: {err}"))
+        }
+    })?;
+
+    let mut best: Option<(bool, Option<(u64, u64, u64)>, String)> = None;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to iterate releases dir: {err}")))?
+    {
+        let ft = entry
+            .file_type()
+            .await
+            .map_err(|err| AppError::Internal(format!("failed to stat release entry: {err}")))?;
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".apk") || !is_valid_release_filename(&name) {
+            continue;
+        }
+        let key = (
+            lower.starts_with("bvdkkh-workspace-android-"),
+            parse_apk_semver(&name),
+            name,
+        );
+        if best.as_ref().is_none_or(|cur| key > *cur) {
+            best = Some(key);
+        }
+    }
+
+    let Some((_, _, chosen)) = best else {
+        return Err(AppError::NotFound(
+            "Chưa có tệp cài đặt Android (.apk) trên máy chủ LAN".to_string(),
+        ));
+    };
+
+    stream_release_file(releases_dir, &chosen).await
 }
 
 /// Adapts `config.releases_dir/latest.json` to the `ServerUpdateManifest` shape
