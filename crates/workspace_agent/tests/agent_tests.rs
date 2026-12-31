@@ -16,9 +16,9 @@ use workspace_agent::updater::{
     validate_update_manifest, verify_sha256_constant_time,
 };
 use workspace_agent::wallpaper::{
-    PrimaryIpCandidate, WallpaperRenderConfig, format_wallpaper_label, is_gpo_wallpaper_locked,
-    is_hospital_lan_ipv4, normalize_adapter_guid, parse_hex_color_argb,
-    parse_wallpaper_config_json, resolve_remote_image_url, select_primary_ipv4_from_candidates,
+    PrimaryIpCandidate, format_wallpaper_label, is_gpo_wallpaper_locked, is_hospital_lan_ipv4,
+    normalize_adapter_guid, parse_hex_color_argb, parse_wallpaper_config_json,
+    resolve_remote_image_url, select_primary_ipv4_from_candidates,
 };
 use workspace_agent::wol::{
     NetworkAdapterInfo, build_magic_packet, is_virtual_adapter, parse_mac, select_broadcast_targets,
@@ -533,7 +533,7 @@ fn test_primary_ipv4_selection_excludes_virtual_and_apipa() {
 #[cfg(windows)]
 #[test]
 fn test_render_stamped_wallpaper_gdiplus_on_template() {
-    use workspace_agent::wallpaper::render_stamped_wallpaper;
+    use workspace_agent::wallpaper::{WallpaperRenderConfig, render_stamped_wallpaper};
 
     let tpl = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
