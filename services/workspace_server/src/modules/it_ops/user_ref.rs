@@ -161,7 +161,7 @@ pub async fn load_user_directory(
                           u.role,
                           u.status,
                           COALESCE(u.it_duty_eligible, FALSE) AS it_duty_eligible,
-                          p.permissions_json,
+                          p.permissions AS pos_permissions,
                           u.created_at
                    FROM users u
                    LEFT JOIN departments d ON d.id = u.department_id
@@ -179,7 +179,7 @@ pub async fn load_user_directory(
                 let is_admin = role.is_admin();
                 let status_raw: String = r.get("status");
                 let active = status_raw.eq_ignore_ascii_case("active");
-                let perms_json: Option<serde_json::Value> = r.try_get("permissions_json").ok();
+                let perms_json: Option<serde_json::Value> = r.try_get("pos_permissions").ok();
                 let permissions = if is_admin {
                     vec!["*".to_string()]
                 } else {
