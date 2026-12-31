@@ -359,4 +359,104 @@ async fn webadmin_users_crud_security_and_settings_post_routes() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{sec_resp}");
+
+    // 8. Super Admin persistence & privilege escalation guards
+    let (st, sub_admin) = json_call(
+        &app,
+        "POST",
+        "/admin/users/add",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "username": "ADM_REG",
+            "name": "Regular Admin",
+            "password": "StrongPassword#1",
+            "is_admin": true,
+            "is_super_admin": false,
+            "status": 1,
+            "login_verify": "access_token"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{sub_admin}");
+    let sub_admin_id = sub_admin["data"]["id"].as_i64().unwrap();
+
+    // Negative: regular admin MUST get 403 trying to create or promote a Super Admin
+    let reg_auth = login(&app, "ADM_REG", "StrongPassword#1").await;
+    let (st_esc_add, _) = json_call(
+        &app,
+        "POST",
+        "/admin/users/add",
+        Some(&reg_auth.access_token),
+        Some(serde_json::json!({
+            "username": "ESC_ADM",
+            "password": "StrongPassword#1",
+            "is_admin": true,
+            "is_super_admin": true,
+            "status": 1
+        })),
+    )
+    .await;
+    assert_eq!(st_esc_add, StatusCode::FORBIDDEN);
+    let (st_esc_edit, _) = json_call(
+        &app,
+        "POST",
+        "/admin/users/edit",
+        Some(&reg_auth.access_token),
+        Some(serde_json::json!({
+            "id": sub_admin_id,
+            "is_admin": true,
+            "is_super_admin": true
+        })),
+    )
+    .await;
+    assert_eq!(st_esc_edit, StatusCode::FORBIDDEN);
+
+    // Super Admin promotes ADM_REG -> is_super_admin persists as true
+    let (st_promo, promo_json) = json_call(
+        &app,
+        "POST",
+        "/admin/users/edit",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "id": sub_admin_id,
+            "is_admin": true,
+            "is_super_admin": true
+        })),
+    )
+    .await;
+    assert_eq!(st_promo, StatusCode::OK, "{promo_json}");
+    let (st_list2, list2) = json_call(
+        &app,
+        "GET",
+        "/admin/users/list?current=1&size=10&keyword=adm_reg",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_list2, StatusCode::OK);
+    assert_eq!(list2["data"]["records"][0]["is_super_admin"], true);
+
+    // Demoting is_admin -> false automatically clears is_super_admin
+    let (st_demote, _) = json_call(
+        &app,
+        "POST",
+        "/admin/users/edit",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "id": sub_admin_id,
+            "is_admin": false
+        })),
+    )
+    .await;
+    assert_eq!(st_demote, StatusCode::OK);
+    let (_, list3) = json_call(
+        &app,
+        "GET",
+        "/admin/users/list?current=1&size=10&keyword=adm_reg",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(list3["data"]["records"][0]["is_admin"], false);
+    assert_eq!(list3["data"]["records"][0]["is_super_admin"], false);
 }

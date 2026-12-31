@@ -38,6 +38,7 @@ pub struct UserDirEntry {
     pub active: bool,
     pub it_duty_eligible: bool,
     pub is_admin: bool,
+    pub is_super_admin: bool,
     pub permissions: Vec<String>,
     pub created_at: DateTime<Utc>,
 }
@@ -78,6 +79,7 @@ impl UserDirEntry {
             "group_name": self.department_name,
             "status": if self.active { 1 } else { 0 },
             "is_admin": self.is_admin,
+            "is_super_admin": self.is_super_admin,
             "it_duty_eligible": self.it_duty_eligible,
             "permissions": self.permissions,
             "created_at": self.created_at,
@@ -144,6 +146,7 @@ pub async fn load_user_directory(
                         active: u.status == AccountStatus::Active,
                         it_duty_eligible: u.it_duty_eligible,
                         is_admin: u.role.is_admin(),
+                        is_super_admin: u.is_super_admin,
                         permissions: u.permissions,
                         created_at: u.created_at,
                     },
@@ -159,6 +162,7 @@ pub async fn load_user_directory(
                           COALESCE(u.email, '') AS email,
                           COALESCE(d.name, '') AS department_name,
                           u.role,
+                          COALESCE(u.is_super_admin, FALSE) AS is_super_admin,
                           u.status,
                           COALESCE(u.it_duty_eligible, FALSE) AS it_duty_eligible,
                           p.permissions AS pos_permissions,
@@ -177,6 +181,12 @@ pub async fn load_user_directory(
                 let role_raw: String = r.get("role");
                 let role = UserRole::from_db_str(&role_raw);
                 let is_admin = role.is_admin();
+                let emp_code: String = r.get("employee_code");
+                let web_id: i64 = r.get("web_id");
+                let is_super_admin = is_admin
+                    && (r.get::<bool, _>("is_super_admin")
+                        || emp_code.eq_ignore_ascii_case("ADMIN001")
+                        || web_id == 1);
                 let status_raw: String = r.get("status");
                 let active = status_raw.eq_ignore_ascii_case("active");
                 let perms_json: Option<serde_json::Value> = r.try_get("pos_permissions").ok();
@@ -197,14 +207,15 @@ pub async fn load_user_directory(
                     uuid,
                     UserDirEntry {
                         uuid,
-                        web_id: r.get("web_id"),
-                        employee_code: r.get("employee_code"),
+                        web_id,
+                        employee_code: emp_code,
                         full_name: r.get("full_name"),
                         email: r.get("email"),
                         department_name: r.get("department_name"),
                         active,
                         it_duty_eligible: r.get("it_duty_eligible"),
                         is_admin,
+                        is_super_admin,
                         permissions,
                         created_at: r.get("created_at"),
                     },

@@ -592,6 +592,8 @@ pub async fn admin_userinfo(
     RequireAuth(claims): RequireAuth,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let access = resolve_user_access(&state, claims.sub).await?;
+    let dir = load_user_directory(&state.store).await?;
+    let is_super = dir.get(&claims.sub).is_some_and(|u| u.is_super_admin);
     Ok(admin_ok(
         serde_json::json!({
             "user_id": access.user_id,
@@ -600,6 +602,7 @@ pub async fn admin_userinfo(
             "full_name": access.full_name,
             "role": access.role,
             "is_admin": access.role.is_admin(),
+            "is_super_admin": is_super,
             "position_name": access.position_name,
             "permissions": access.permissions_vec(),
         }),

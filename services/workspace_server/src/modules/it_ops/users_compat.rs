@@ -246,6 +246,27 @@ struct WebUserDto {
     created_at: String,
 }
 
+async fn caller_is_super_admin(store: &DataStore, user_id: Uuid) -> Result<bool, AppError> {
+    match store {
+        DataStore::Memory(mem) => Ok(mem.is_user_super_admin(user_id).await),
+        DataStore::Postgres(pool) => {
+            let is_super: Option<bool> = sqlx::query_scalar(
+                r#"SELECT (role IN ('admin', 'super_admin')
+                           AND (COALESCE(is_super_admin, FALSE) = TRUE
+                                OR UPPER(employee_code) = 'ADMIN001'
+                                OR legacy_remote_user_id = 1))
+                   FROM users
+                   WHERE id = $1"#,
+            )
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(is_super.unwrap_or(false))
+        }
+    }
+}
+
 pub async fn list_users(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
@@ -283,8 +304,7 @@ pub async fn list_users(
             .into_iter()
             .map(|u| {
                 let is_admin = u.role.is_admin();
-                let is_super = is_admin
-                    && (u.employee_code.eq_ignore_ascii_case("ADMIN001") || u.legacy_id == 1);
+                let is_super = is_admin && u.is_super_admin;
                 WebUserDto {
                     id: u.legacy_id,
                     uuid: u.id.to_string(),
@@ -315,7 +335,8 @@ pub async fn list_users(
                 SELECT u.id, COALESCE(u.legacy_remote_user_id, 0) AS legacy_id,
                        u.employee_code, u.full_name, u.email, u.note,
                        COALESCE(d.name, '') AS department_name,
-                       u.role, u.status, u.totp_enabled, u.it_duty_eligible,
+                       u.role, COALESCE(u.is_super_admin, FALSE) AS is_super_admin,
+                       u.status, u.totp_enabled, u.it_duty_eligible,
                        p.permissions AS pos_permissions, u.created_at
                 FROM users u
                 LEFT JOIN departments d ON d.id = u.department_id
@@ -335,8 +356,11 @@ pub async fn list_users(
                     let employee_code: String = r.get("employee_code");
                     let role = UserRole::from_db_str(&r.get::<String, _>("role"));
                     let is_admin = role.is_admin();
+                    let db_is_super: bool = r.get("is_super_admin");
                     let is_super = is_admin
-                        && (employee_code.eq_ignore_ascii_case("ADMIN001") || legacy_id == 1);
+                        && (db_is_super
+                            || employee_code.eq_ignore_ascii_case("ADMIN001")
+                            || legacy_id == 1);
                     let perms = if is_admin {
                         vec!["*".to_string()]
                     } else {
@@ -445,6 +469,8 @@ pub struct AddUserBody {
     #[serde(default)]
     pub is_admin: bool,
     #[serde(default)]
+    pub is_super_admin: bool,
+    #[serde(default)]
     pub it_duty_eligible: bool,
     #[serde(default)]
     pub permissions: Vec<String>,
@@ -544,6 +570,14 @@ pub async fn add_user(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::ManageUsers).await?;
 
+    let wants_super = body.is_admin && body.is_super_admin;
+    if wants_super && !caller_is_super_admin(&state.store, claims.sub).await? {
+        return Err(AppError::Forbidden(
+            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền cấp quyền Super Admin"
+                .to_string(),
+        ));
+    }
+
     let employee_code = body.username.trim().to_ascii_uppercase();
     if employee_code.is_empty() || employee_code.len() > 64 {
         return Err(AppError::BadRequest(
@@ -585,6 +619,7 @@ pub async fn add_user(
                 department_name: body.department,
                 note: body.note,
                 is_admin: body.is_admin,
+                is_super_admin: wants_super,
                 it_duty_eligible: body.it_duty_eligible,
                 permissions: body.permissions,
                 status,
@@ -636,11 +671,11 @@ pub async fn add_user(
                 r#"
                 INSERT INTO users (
                     id, employee_code, password_hash, full_name, full_name_normalized,
-                    title, department_id, role, status, totp_secret_enc, totp_enabled,
+                    title, department_id, role, is_super_admin, status, totp_secret_enc, totp_enabled,
                     must_change_password, position_id, it_duty_eligible, email, note,
                     created_at, updated_at
                 )
-                VALUES ($1,$2,$3,$4,$5,'',$6,$7,$8,$9,$10,FALSE,$11,$12,$13,$14,NOW(),NOW())
+                VALUES ($1,$2,$3,$4,$5,'',$6,$7,$8,$9,$10,$11,FALSE,$12,$13,$14,$15,NOW(),NOW())
                 RETURNING COALESCE(legacy_remote_user_id, 0)
                 "#,
             )
@@ -651,6 +686,7 @@ pub async fn add_user(
             .bind(&full_norm)
             .bind(dept_id)
             .bind(role.as_str())
+            .bind(wants_super)
             .bind(status.as_str())
             .bind(totp_secret_enc.as_deref())
             .bind(totp_enabled)
@@ -679,6 +715,7 @@ pub async fn add_user(
             "employee_code": employee_code,
             "legacy_id": legacy_id,
             "is_admin": body.is_admin,
+            "is_super_admin": wants_super,
         }),
     )
     .await;
@@ -699,6 +736,7 @@ pub struct EditUserBody {
     pub department: Option<String>,
     pub note: Option<String>,
     pub is_admin: Option<bool>,
+    pub is_super_admin: Option<bool>,
     pub it_duty_eligible: Option<bool>,
     pub permissions: Option<Vec<String>>,
     pub status: Option<i32>,
@@ -743,8 +781,35 @@ pub async fn edit_user(
 
     let status_opt = body.status.map(status_from_web_int);
 
+    let caller_super = caller_is_super_admin(&state.store, claims.sub).await?;
+    if body.is_super_admin == Some(true) && !caller_super {
+        return Err(AppError::Forbidden(
+            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền cấp quyền Super Admin"
+                .to_string(),
+        ));
+    }
+
     let (legacy_id, user_id) = match &state.store {
         DataStore::Memory(mem) => {
+            if !caller_super {
+                let target_is_super =
+                    mem.webadmin_list_users()
+                        .await
+                        .into_iter()
+                        .find(|u| {
+                            body.id == Some(u.legacy_id)
+                                || body.username.as_deref().is_some_and(|e| {
+                                    e.trim().eq_ignore_ascii_case(&u.employee_code)
+                                })
+                        })
+                        .is_some_and(|u| u.is_super_admin);
+                if target_is_super {
+                    return Err(AppError::Forbidden(
+                        "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền chỉnh sửa tài khoản Super Admin"
+                            .to_string(),
+                    ));
+                }
+            }
             mem.webadmin_edit_user(WebAdminUserEditInput {
                 legacy_id: body.id,
                 employee_code: body.username.clone(),
@@ -754,6 +819,7 @@ pub async fn edit_user(
                 department_name: body.department.clone(),
                 note: body.note.clone(),
                 is_admin: body.is_admin,
+                is_super_admin: body.is_super_admin,
                 it_duty_eligible: body.it_duty_eligible,
                 permissions: body.permissions.clone(),
                 status: status_opt,
@@ -764,14 +830,14 @@ pub async fn edit_user(
         DataStore::Postgres(pool) => {
             let row = if let Some(lid) = body.id {
                 sqlx::query(
-                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, role FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
+                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
                 )
                 .bind(lid)
                 .fetch_optional(pool)
                 .await
             } else if let Some(ref emp) = body.username {
                 sqlx::query(
-                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, role FROM users WHERE UPPER(employee_code) = $1 LIMIT 1",
+                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE UPPER(employee_code) = $1 LIMIT 1",
                 )
                 .bind(emp.trim().to_ascii_uppercase())
                 .fetch_optional(pool)
@@ -787,8 +853,15 @@ pub async fn edit_user(
             let emp_code: String = row.get("employee_code");
             let cur_role = UserRole::from_db_str(&row.get::<String, _>("role"));
             let is_root = emp_code.eq_ignore_ascii_case("ADMIN001") || legacy_id == 1;
+            let cur_is_super: bool = row.get::<bool, _>("is_super_admin") || is_root;
 
-            if is_root && body.is_admin == Some(false) {
+            if cur_is_super && !caller_super {
+                return Err(AppError::Forbidden(
+                    "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền chỉnh sửa tài khoản Super Admin"
+                        .to_string(),
+                ));
+            }
+            if is_root && (body.is_admin == Some(false) || body.is_super_admin == Some(false)) {
                 return Err(AppError::BadRequest(
                     "Không thể hạ quyền tài khoản Root/Admin hệ thống".to_string(),
                 ));
@@ -832,6 +905,14 @@ pub async fn edit_user(
                     Some(AccountStatus::Suspended | AccountStatus::Deactivated)
                 );
 
+            let next_is_super = if !next_is_admin {
+                false
+            } else if is_root {
+                true
+            } else {
+                body.is_super_admin.unwrap_or(cur_is_super)
+            };
+
             sqlx::query(
                 r#"
                 UPDATE users
@@ -841,6 +922,7 @@ pub async fn edit_user(
                     note = COALESCE($5, note),
                     department_id = COALESCE($6, department_id),
                     role = COALESCE($7, role),
+                    is_super_admin = $16,
                     it_duty_eligible = COALESCE($8, it_duty_eligible),
                     status = COALESCE($9, status),
                     password_hash = COALESCE($10, password_hash),
@@ -867,6 +949,7 @@ pub async fn edit_user(
             .bind(totp_update.is_some())
             .bind(totp_update.as_ref().map(|(e, _)| *e).unwrap_or(false))
             .bind(totp_update.as_ref().and_then(|(_, s)| s.as_deref()))
+            .bind(next_is_super)
             .execute(pool)
             .await
             .map_err(|e| AppError::Internal(format!("update user failed: {e}")))?;
@@ -915,13 +998,29 @@ pub async fn delete_users(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::ManageUsers).await?;
 
+    let caller_super = caller_is_super_admin(&state.store, claims.sub).await?;
     let deleted = match &state.store {
-        DataStore::Memory(mem) => mem.webadmin_delete_users(claims.sub, &body.ids).await?,
+        DataStore::Memory(mem) => {
+            if !caller_super {
+                let target_is_super = mem
+                    .webadmin_list_users()
+                    .await
+                    .into_iter()
+                    .any(|u| body.ids.contains(&u.legacy_id) && u.is_super_admin);
+                if target_is_super {
+                    return Err(AppError::Forbidden(
+                        "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền xóa tài khoản Super Admin"
+                            .to_string(),
+                    ));
+                }
+            }
+            mem.webadmin_delete_users(claims.sub, &body.ids).await?
+        }
         DataStore::Postgres(pool) => {
             let mut targets = Vec::new();
             for lid in &body.ids {
                 if let Some(r) = sqlx::query(
-                    "SELECT id, employee_code, COALESCE(legacy_remote_user_id, 0) AS legacy_id FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
+                    "SELECT id, employee_code, COALESCE(legacy_remote_user_id, 0) AS legacy_id, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
                 )
                 .bind(*lid)
                 .fetch_optional(pool)
@@ -931,9 +1030,16 @@ pub async fn delete_users(
                     let uid: Uuid = r.get("id");
                     let code: String = r.get("employee_code");
                     let leg: i32 = r.get("legacy_id");
+                    let target_super: bool = r.get("is_super_admin");
                     if code.eq_ignore_ascii_case("ADMIN001") || leg == 1 {
                         return Err(AppError::BadRequest(
                             "Không thể xóa tài khoản Root/Admin hệ thống".to_string(),
+                        ));
+                    }
+                    if target_super && !caller_super {
+                        return Err(AppError::Forbidden(
+                            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền xóa tài khoản Super Admin"
+                                .to_string(),
                         ));
                     }
                     if uid == claims.sub {

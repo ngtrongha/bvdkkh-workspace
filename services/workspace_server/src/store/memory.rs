@@ -43,6 +43,7 @@ pub struct StoredUser {
     pub title: String,
     pub department_id: Uuid,
     pub role: UserRole,
+    pub is_super_admin: bool,
     pub position_id: Option<Uuid>,
     pub visibility_scope_override: Option<VisibilityScope>,
     pub visible_department_ids_override: Option<Vec<Uuid>>,
@@ -75,6 +76,7 @@ pub struct WebAdminUserRecord {
     pub totp_enabled: bool,
     pub status: AccountStatus,
     pub role: UserRole,
+    pub is_super_admin: bool,
     pub it_duty_eligible: bool,
     pub permissions: Vec<String>,
     pub created_at: DateTime<Utc>,
@@ -88,6 +90,7 @@ pub struct WebAdminUserAddInput {
     pub department_name: String,
     pub note: String,
     pub is_admin: bool,
+    pub is_super_admin: bool,
     pub it_duty_eligible: bool,
     pub permissions: Vec<String>,
     pub status: AccountStatus,
@@ -104,6 +107,7 @@ pub struct WebAdminUserEditInput {
     pub department_name: Option<String>,
     pub note: Option<String>,
     pub is_admin: Option<bool>,
+    pub is_super_admin: Option<bool>,
     pub it_duty_eligible: Option<bool>,
     pub permissions: Option<Vec<String>>,
     pub status: Option<AccountStatus>,
@@ -451,6 +455,7 @@ impl MemoryStore {
             title: "Trưởng phòng CNTT".to_string(),
             department_id: cntt_id,
             role: UserRole::Admin,
+            is_super_admin: true,
             position_id: Some(POS_ADMIN_IT),
             visibility_scope_override: None,
             visible_department_ids_override: None,
@@ -1028,6 +1033,7 @@ impl MemoryStore {
             title: req.title.trim().to_string(),
             department_id: req.department_id,
             role: req.role,
+            is_super_admin: false,
             position_id: Some(position_id),
             visibility_scope_override: req.visibility_scope_override,
             visible_department_ids_override: req.visible_department_ids_override.clone(),
@@ -3825,6 +3831,16 @@ impl MemoryStore {
         db.remote_sessions.insert(rec.id, rec);
     }
 
+    pub async fn is_user_super_admin(&self, user_id: Uuid) -> bool {
+        let db = self.inner.read().await;
+        db.users.get(&user_id).is_some_and(|u| {
+            u.role.is_admin()
+                && (u.is_super_admin
+                    || u.employee_code.eq_ignore_ascii_case("ADMIN001")
+                    || u.legacy_remote_user_id == 1)
+        })
+    }
+
     pub async fn webadmin_list_users(&self) -> Vec<WebAdminUserRecord> {
         let db = self.inner.read().await;
         let mut list: Vec<WebAdminUserRecord> = db
@@ -3861,6 +3877,10 @@ impl MemoryStore {
                     totp_enabled: u.totp_enabled,
                     status: u.status,
                     role: u.role,
+                    is_super_admin: u.role.is_admin()
+                        && (u.is_super_admin
+                            || u.employee_code.eq_ignore_ascii_case("ADMIN001")
+                            || u.legacy_remote_user_id == 1),
                     it_duty_eligible: u.it_duty_eligible,
                     permissions: perms,
                     created_at: u.created_at,
@@ -4006,6 +4026,7 @@ impl MemoryStore {
                 } else {
                     UserRole::Staff
                 },
+                is_super_admin: input.is_admin && input.is_super_admin,
                 position_id,
                 visibility_scope_override: None,
                 visible_department_ids_override: None,
@@ -4051,14 +4072,13 @@ impl MemoryStore {
         }
         .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
 
-        let (is_root, cur_is_admin) = {
+        let (is_root, cur_is_admin, cur_is_super) = {
             let u = &db.users[&user_id];
-            (
-                u.employee_code.eq_ignore_ascii_case("ADMIN001") || u.legacy_remote_user_id == 1,
-                u.role.is_admin(),
-            )
+            let root =
+                u.employee_code.eq_ignore_ascii_case("ADMIN001") || u.legacy_remote_user_id == 1;
+            (root, u.role.is_admin(), u.is_super_admin || root)
         };
-        if is_root && input.is_admin == Some(false) {
+        if is_root && (input.is_admin == Some(false) || input.is_super_admin == Some(false)) {
             return Err(AppError::BadRequest(
                 "Không thể hạ quyền tài khoản Root/Admin hệ thống".to_string(),
             ));
@@ -4144,6 +4164,13 @@ impl MemoryStore {
                     UserRole::Staff
                 };
             }
+            u.is_super_admin = if !next_is_admin {
+                false
+            } else if is_root {
+                true
+            } else {
+                input.is_super_admin.unwrap_or(cur_is_super)
+            };
             if let Some(pos_opt) = next_pos {
                 u.position_id = pos_opt;
             }
