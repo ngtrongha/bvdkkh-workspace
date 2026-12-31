@@ -27,8 +27,10 @@ jobs:
           flutter-version: "3.47.7"
           cache: true
 
-      - name: Build workspace-host.exe (x64)
-        run: cargo build --release --locked -p workspace-host
+      - name: Build workspace-host.exe & release-signer.exe (x64)
+        run: |
+          cargo build --release --locked -p workspace-host
+          cargo build --release --locked -p workspace-crypto --bin release-signer
 
       - name: Build Flutter client Windows x64 release
         working-directory: apps/client
@@ -42,6 +44,8 @@ jobs:
 
       - name: Package Windows x64 LAN release & SHA256SUMS
         shell: pwsh
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY_B64: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 }}
         run: |
           $ver = "${{ github.ref_name }}".TrimStart('v')
           if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq 'main') { $ver = '1.0.0' }
@@ -73,11 +77,22 @@ jobs:
           flutter pub get
           flutter build web --release
 
+      - name: Archive WebAdmin bundle
+        run: |
+          mkdir -p dist/web-admin
+          (cd apps/web_admin/build/web && zip -r "${GITHUB_WORKSPACE}/dist/web-admin/bvdkkh-workspace-web-admin.zip" .)
+
       - name: Upload WebAdmin artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bvdkkh-workspace-web-admin
           path: apps/web_admin/build/web
+
+      - name: Upload WebAdmin archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bvdkkh-workspace-web-admin-zip
+          path: dist/web-admin/bvdkkh-workspace-web-admin.zip
 
   build-android-apk:
     name: Build Android APK
@@ -120,3 +135,59 @@ jobs:
 
       - name: Build workspace-relay image
         run: docker build -f deploy/Dockerfile.relay -t bvdkkh/workspace-relay:ci .
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows-x64, build-web-admin, build-android-apk, validate-docker-images]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build-windows-x64.result == 'success' && needs.build-web-admin.result == 'success' && needs.validate-docker-images.result == 'success' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows x64 artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bvdkkh-workspace-windows-x64
+          path: release-assets/windows
+
+      - name: Download WebAdmin zip artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bvdkkh-workspace-web-admin-zip
+          path: release-assets/web
+
+      - name: Download Android APK artifact
+        if: needs.build-android-apk.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bvdkkh-workspace-android-apk
+          path: release-assets/android
+
+      - name: Assemble release assets & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-upload
+          for f in bvdkkh-workspace-win10-x64.zip BVDKKH-Workspace-AutoInstall.exe SHA256SUMS.txt latest.json latest.json.sig; do
+            if [ -f "release-assets/windows/$f" ]; then
+              cp "release-assets/windows/$f" "release-upload/$f"
+            fi
+          done
+          if [ -f "release-assets/web/bvdkkh-workspace-web-admin.zip" ]; then
+            cp "release-assets/web/bvdkkh-workspace-web-admin.zip" "release-upload/bvdkkh-workspace-web-admin.zip"
+          fi
+          if [ -f "release-assets/android/app-release.apk" ]; then
+            cp "release-assets/android/app-release.apk" "release-upload/bvdkkh-workspace-android-${TAG}.apk"
+          fi
+          ls -lh release-upload/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-upload/* --clobber
+          else
+            gh release create "$TAG" release-upload/* \
+              --verify-tag \
+              --title "BVDKKH Workspace $TAG" \
+              --generate-notes
+          fi
