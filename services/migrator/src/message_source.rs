@@ -272,7 +272,9 @@ async fn migrate_users(
     let sql = format!(
         "SELECT id, employee_code, password_hash, full_name, full_name_normalized, title, department_id, role, status, totp_secret_enc, totp_enabled, must_change_password, {pos_expr}, {vis_expr}, {avatar_expr}, {quota_expr}, {presence_expr}, created_at, updated_at FROM users"
     );
-    let rows = sqlx::query(&sql).fetch_all(src).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_all(src)
+        .await?;
     let mut ids = Vec::with_capacity(rows.len());
     let mut src_hashes = Vec::with_capacity(rows.len());
 

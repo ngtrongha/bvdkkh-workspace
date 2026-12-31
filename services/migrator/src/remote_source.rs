@@ -195,7 +195,9 @@ impl RemoteSourcePool {
         match self {
             Self::Sqlite(pool) => {
                 let sql = format!("PRAGMA table_info(\"{table}\")");
-                let rows = sqlx::query(&sql).fetch_all(pool).await?;
+                let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .fetch_all(pool)
+                    .await?;
                 Ok(rows.iter().any(|r| {
                     let name: String = r.get("name");
                     name.eq_ignore_ascii_case(col)
@@ -221,7 +223,9 @@ impl RemoteSourcePool {
                     "SELECT json_object({}) AS row_json FROM ({sql})",
                     sqlite_column_projection(pool, sql).await?
                 );
-                let rows = sqlx::query(&wrapped).fetch_all(pool).await?;
+                let rows = sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str()))
+                    .fetch_all(pool)
+                    .await?;
                 let mut out = Vec::with_capacity(rows.len());
                 for r in rows {
                     let raw: String = r.get("row_json");
@@ -231,7 +235,9 @@ impl RemoteSourcePool {
             }
             Self::Postgres(pool) => {
                 let wrapped = format!("SELECT row_to_json(t)::text AS row_json FROM ({sql}) t");
-                let rows = sqlx::query(&wrapped).fetch_all(pool).await?;
+                let rows = sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str()))
+                    .fetch_all(pool)
+                    .await?;
                 let mut out = Vec::with_capacity(rows.len());
                 for r in rows {
                     let raw: String = r.get("row_json");
@@ -252,7 +258,9 @@ async fn sqlite_column_projection(pool: &SqlitePool, sql: &str) -> Result<String
         .map(|w| w[1].trim_matches(|c| c == '"' || c == '`'))
         .context("unable to determine table name for SQLite query")?;
     let pragma = format!("PRAGMA table_info(\"{table_name}\")");
-    let rows = sqlx::query(&pragma).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(pragma.as_str()))
+        .fetch_all(pool)
+        .await?;
     let pairs: Vec<String> = rows
         .into_iter()
         .map(|r| {
@@ -351,7 +359,9 @@ async fn sync_bigserial(tx: &mut Transaction<'_, Postgres>, table: &str) -> Resu
     let sql = format!(
         "SELECT setval(pg_get_serial_sequence('{table}', 'id'), COALESCE((SELECT MAX(id) FROM {table}), 1), (SELECT COUNT(*) > 0 FROM {table}))"
     );
-    sqlx::query(&sql).execute(&mut **tx).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

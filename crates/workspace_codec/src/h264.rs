@@ -1,7 +1,7 @@
 use crate::color::{bgra_to_i420, i420_to_bgra, i420_to_rgba};
 use crate::{CodecError, DecodedFrame, EncodedFrame, VideoDecoder, VideoEncoder};
 use openh264::decoder::Decoder;
-use openh264::encoder::{Encoder, EncoderConfig, FrameType};
+use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType};
 use openh264::formats::{YUVSlices, YUVSource};
 use workspace_proto::VideoCodec;
 
@@ -31,8 +31,8 @@ impl OpenH264Encoder {
             return Ok(());
         }
         let cfg = EncoderConfig::new()
-            .set_bitrate_bps(self.bitrate_bps)
-            .max_frame_rate(60.0);
+            .bitrate(BitRate::from_bps(self.bitrate_bps))
+            .max_frame_rate(FrameRate::from_hz(60.0));
         let api = openh264::OpenH264API::from_source();
         let enc = Encoder::with_api_config(api, cfg)
             .map_err(|e| CodecError::Encode(format!("init openh264 encoder: {e:?}")))?;

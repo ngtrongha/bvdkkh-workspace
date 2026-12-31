@@ -33,11 +33,11 @@ async fn migrator_dry_run_apply_security_filters_and_idempotency_e2e() {
         .expect("connect to test PG admin");
 
     // Ensure scratch databases are freshly created.
-    sqlx::query(&format!("CREATE DATABASE \"{src_db}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{src_db}\"")))
         .execute(&admin_pool)
         .await
         .expect("create src scratch db");
-    sqlx::query(&format!("CREATE DATABASE \"{dst_db}\""))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{dst_db}\"")))
         .execute(&admin_pool)
         .await
         .expect("create dst scratch db");
@@ -48,17 +48,21 @@ async fn migrator_dry_run_apply_security_filters_and_idempotency_e2e() {
     let test_result = run_e2e_inner(&src_url, &dst_url, &sqlite_path).await;
 
     // Always clean up scratch DBs and SQLite file (never touch bvdkkh_chat).
-    let _ = sqlx::query(&format!(
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('{src_db}','{dst_db}') AND pid <> pg_backend_pid()"
-    ))
+    )))
     .execute(&admin_pool)
     .await;
-    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{src_db}\""))
-        .execute(&admin_pool)
-        .await;
-    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{dst_db}\""))
-        .execute(&admin_pool)
-        .await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{src_db}\""
+    )))
+    .execute(&admin_pool)
+    .await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{dst_db}\""
+    )))
+    .execute(&admin_pool)
+    .await;
     let _ = std::fs::remove_file(&sqlite_path);
 
     test_result.unwrap();
@@ -80,7 +84,9 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
     ] {
         let path = format!("../workspace_server/migrations/{mig_file}");
         let sql = std::fs::read_to_string(&path)?;
-        sqlx::raw_sql(&sql).execute(&src_pg).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&src_pg)
+            .await?;
     }
 
     let dept_id = Uuid::now_v7();
@@ -213,7 +219,9 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
         INSERT INTO system_settings VALUES (3, 'TS', 'turnstile_secret_key', 'SECRET_TS');
         "#
     );
-    sqlx::raw_sql(&seed_sql).execute(&sqlite).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(seed_sql.as_str()))
+        .execute(&sqlite)
+        .await?;
     sqlite.close().await;
 
     // 3. Dry-run MUST rollback all rows while reporting matching checksums
@@ -236,9 +244,10 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
         .connect(dst_url)
         .await?;
     for tbl in ["devices", "support_tickets", "manual_tasks", "messages"] {
-        let cnt: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {tbl}"))
-            .fetch_one(&dst_pg)
-            .await?;
+        let cnt: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {tbl}")))
+                .fetch_one(&dst_pg)
+                .await?;
         assert_eq!(cnt, 0, "dry-run must leave {tbl} empty");
     }
 
@@ -349,9 +358,10 @@ async fn run_e2e_inner(src_url: &str, dst_url: &str, sqlite_path: &PathBuf) -> a
         ("messages", 1),
         ("audit_logs", 1),
     ] {
-        let cnt: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {tbl}"))
-            .fetch_one(&dst_pg)
-            .await?;
+        let cnt: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {tbl}")))
+                .fetch_one(&dst_pg)
+                .await?;
         assert_eq!(cnt, expected, "idempotency mismatch on {tbl}");
     }
 

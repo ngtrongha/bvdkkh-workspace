@@ -360,7 +360,7 @@ pub async fn record_audit_event_ex(
     result
 }
 
-fn push_audit_filters<'a>(qb: &mut QueryBuilder<'a, Postgres>, filter: &'a AuditQueryFilter) {
+fn push_audit_filters(qb: &mut QueryBuilder<Postgres>, filter: &AuditQueryFilter) {
     qb.push(" WHERE 1=1");
     if let Some(cat) = filter.category {
         qb.push(" AND a.category = ").push_bind(cat.as_str());
