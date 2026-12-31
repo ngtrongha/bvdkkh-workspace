@@ -40,8 +40,84 @@ jobs:
           flutter build windows --release
 
       - name: Build Auto-Installer (x64)
-        shell: cmd
-        run: tools\auto-installer\build.bat
+        shell: pwsh
+        env:
+          BVDKKH_ROOT_CA_B64: ${{ secrets.BVDKKH_ROOT_CA_B64 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $embedDir = $null
+          $caHash = $null
+          try {
+            if (-not [string]::IsNullOrWhiteSpace($env:BVDKKH_ROOT_CA_B64)) {
+              $cleanB64 = ($env:BVDKKH_ROOT_CA_B64 -replace '\s+', '')
+              $caBytes = [Convert]::FromBase64String($cleanB64)
+              $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($caBytes)
+              try {
+                $bc = $cert.Extensions | Where-Object { $_ -is [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension] } | Select-Object -First 1
+                if (-not $bc -or -not $bc.CertificateAuthority) {
+                  throw "BVDKKH_ROOT_CA_B64 does not contain a valid CA certificate (BasicConstraints CA:TRUE required)."
+                }
+              } finally {
+                $cert.Dispose()
+              }
+
+              $embedDir = Join-Path $env:RUNNER_TEMP "bvdkkh-embed-ca"
+              if (Test-Path -LiteralPath $embedDir) {
+                Remove-Item -LiteralPath $embedDir -Recurse -Force
+              }
+              New-Item -ItemType Directory -Force -Path $embedDir | Out-Null
+
+              $caPath = Join-Path $embedDir "bvdkkh-root-ca.crt"
+              [System.IO.File]::WriteAllBytes($caPath, $caBytes)
+              $caHash = (Get-FileHash -LiteralPath $caPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              [System.IO.File]::WriteAllText(
+                (Join-Path $embedDir "bvdkkh-root-ca.crt.sha256"),
+                "$caHash  bvdkkh-root-ca.crt`n",
+                [System.Text.UTF8Encoding]::new($false)
+              )
+              $env:BVDKKH_EMBED_CA_DIR = $embedDir
+              Write-Output "Embedding internal Root CA from BVDKKH_ROOT_CA_B64 secret (verified CA:TRUE)."
+            } else {
+              Write-Output "::warning::BVDKKH_ROOT_CA_B64 secret is not set; Auto-Installer will be built without an embedded Root CA."
+            }
+
+            cmd.exe /c "tools\auto-installer\build.bat"
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+
+            if ($null -ne $caHash) {
+              $outExe = (Resolve-Path "tools\auto-installer\BVDKKH-Workspace-AutoInstall.exe").Path
+              $asm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($outExe))
+              $resNames = $asm.GetManifestResourceNames()
+              if (-not ($resNames -contains "bvdkkh-root-ca.crt") -or -not ($resNames -contains "bvdkkh-root-ca.crt.sha256")) {
+                throw "Built Auto-Installer is missing embedded Root CA manifest resources."
+              }
+              $rs = $asm.GetManifestResourceStream("bvdkkh-root-ca.crt")
+              $ms = New-Object System.IO.MemoryStream
+              try {
+                $rs.CopyTo($ms)
+                $sha = [System.Security.Cryptography.SHA256]::Create()
+                try {
+                  $embHash = ([System.BitConverter]::ToString($sha.ComputeHash($ms.ToArray())) -replace '-', '').ToLowerInvariant()
+                } finally {
+                  $sha.Dispose()
+                }
+              } finally {
+                $rs.Dispose()
+                $ms.Dispose()
+              }
+              if ($embHash -ne $caHash) {
+                throw "Embedded Root CA SHA-256 verification failed."
+              }
+              Write-Output "Verified embedded Root CA manifest resources in Auto-Installer."
+            }
+          } finally {
+            Remove-Item Env:BVDKKH_EMBED_CA_DIR -ErrorAction SilentlyContinue
+            if ($null -ne $embedDir -and (Test-Path -LiteralPath $embedDir)) {
+              Remove-Item -LiteralPath $embedDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Package Windows x64 LAN release & SHA256SUMS
         shell: pwsh
