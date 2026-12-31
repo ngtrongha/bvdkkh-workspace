@@ -64,7 +64,9 @@ void main() {
             'employee_code': 'ADMIN01',
             'full_name': 'Quan tri vien',
             'role': 'admin',
-            'permissions': ['*'],
+            'position_code': 'ADMIN_IT',
+            'position_level': 10,
+            'permissions': ['users:manage', 'dashboard:view'],
           }),
           200,
           headers: {
@@ -83,7 +85,9 @@ void main() {
             'employee_code': 'ADMIN01',
             'full_name': 'Quan tri vien',
             'role': 'admin',
-            'permissions': ['*'],
+            'position_code': 'ADMIN_IT',
+            'position_level': 10,
+            'permissions': ['users:manage', 'dashboard:view'],
           }),
           200,
           headers: {

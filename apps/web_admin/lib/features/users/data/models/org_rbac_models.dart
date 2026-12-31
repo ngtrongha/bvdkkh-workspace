@@ -1,3 +1,5 @@
+import '../../../../core/security/app_permissions.dart';
+
 // Unified Organization & RBAC models shared by WebAdmin Users, Departments, and Positions tabs.
 
 class DepartmentModel {
@@ -79,41 +81,55 @@ class PositionModel {
   static const Map<String, String> visibilityScopeLabels = {
     'same_department': 'Cùng khoa / phòng',
     'selected_departments': 'Theo danh sách chọn',
-    'department_subtree': 'Cả nhánh khoa / phòng',
+    'department_tree': 'Cả nhánh khoa / phòng',
     'all_hospital': 'Toàn bệnh viện',
   };
 
-  static const Map<String, String> messagePermissionLabels = {
-    'manage_users': 'Quản lý người dùng',
-    'manage_departments': 'Quản lý khoa / phòng',
-    'manage_positions': 'Quản lý chức vụ RBAC',
-    'view_audit_logs': 'Xem nhật ký kiểm toán',
-    'broadcast_all_hospital': 'Gửi thông báo toàn viện',
-    'create_department_room': 'Tạo phòng chat khoa',
-    'create_group_chat': 'Tạo nhóm chat',
-    'send_urgent_alert': 'Gửi cảnh báo khẩn',
-    'view_all_users': 'Xem toàn bộ danh bạ',
+  static const Map<String, String> adminPermissionLabels = {
+    'users:manage': 'Quản lý người dùng',
+    'users:manage_admin': 'Quản lý tài khoản Admin / Super Admin',
+    'departments:manage': 'Quản lý khoa / phòng',
+    'positions:manage': 'Quản lý vai trò RBAC',
+    'audit:view': 'Xem nhật ký kiểm toán',
+    'settings:manage': 'Cấu hình hệ thống',
+  };
+
+  static const Map<String, String> chatPermissionLabels = {
+    'directory:view_all': 'Xem toàn bộ danh bạ',
+    'chat:broadcast_all': 'Gửi thông báo toàn viện',
+    'chat:create_dept_room': 'Tạo phòng chat khoa',
+    'chat:create_group': 'Tạo nhóm chat',
+    'chat:send_urgent': 'Gửi cảnh báo khẩn',
   };
 
   static const Map<String, String> remotePermissionLabels = {
-    'dashboard:view': 'Xem tổng quan',
     'devices:view': 'Xem thiết bị',
     'devices:control': 'Điều khiển từ xa',
     'devices:vip_override': 'Vào máy VIP',
+    'devices:vip_manage': 'Quản lý cờ & allowlist máy VIP',
     'device_groups:manage': 'Quản lý nhóm thiết bị',
+    'sessions:view': 'Xem phiên điều khiển',
+  };
+
+  static const Map<String, String> itOpsPermissionLabels = {
+    'dashboard:view': 'Xem tổng quan',
     'jobs:manage': 'Quản lý Job triển khai',
     'packages:manage': 'Quản lý kho phần mềm',
     'support:manage': 'Xử lý yêu cầu hỗ trợ',
     'it_duty:manage': 'Quản lý lịch trực IT',
     'tasks:manage': 'Giao việc IT',
     'tasks:work': 'Nhận & xử lý việc IT',
-    'sessions:view': 'Xem phiên điều khiển',
     'wallpaper:manage': 'Quản lý hình nền',
-    'settings:manage': 'Cấu hình hệ thống',
   };
 
-  static String permissionLabel(String key) =>
-      messagePermissionLabels[key] ?? remotePermissionLabels[key] ?? key;
+  static String permissionLabel(String key) {
+    final norm = AppPermissions.normalize(key);
+    return adminPermissionLabels[norm] ??
+        chatPermissionLabels[norm] ??
+        remotePermissionLabels[norm] ??
+        itOpsPermissionLabels[norm] ??
+        norm;
+  }
 
   factory PositionModel.fromJson(Map<String, dynamic> json) {
     return PositionModel(

@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../../../core/di/injection.dart';
+import '../../../../core/security/app_permissions.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/app_toast.dart';
@@ -65,8 +66,7 @@ class _VipAccessSectionState extends State<VipAccessSection> {
   }
 
   bool _isSuperUser(UserModel u) {
-    final name = u.username.toLowerCase().trim();
-    return u.isSuperAdmin || name == 'admin' || name == 'root' || u.id == 1;
+    return u.isSuperAdmin || u.hasPermission(AppPermissions.devicesVipOverride);
   }
 
   int get _totalPages {

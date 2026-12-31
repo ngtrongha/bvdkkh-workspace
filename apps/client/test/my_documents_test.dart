@@ -5,11 +5,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:bvdkkh_workspace/core/theme/app_theme.dart';
 import 'package:bvdkkh_workspace/data/local/db/app_database.dart';
 import 'package:bvdkkh_workspace/data/local/preferences/app_preferences.dart';
-import 'package:bvdkkh_workspace/domain/models/admin_models.dart';
 import 'package:bvdkkh_workspace/domain/models/document_models.dart';
 import 'package:bvdkkh_workspace/domain/models/message_media_codec.dart';
-import 'package:bvdkkh_workspace/domain/models/staff_user.dart';
-import 'package:bvdkkh_workspace/features/admin/presentation/admin_provisioning_screen.dart';
 import 'package:bvdkkh_workspace/features/auth/providers/auth_providers.dart';
 import 'package:bvdkkh_workspace/features/chat/providers/chat_providers.dart';
 import 'package:bvdkkh_workspace/features/documents/presentation/my_documents_screen.dart';
@@ -161,59 +158,5 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     container.dispose();
     await tester.pump(Duration.zero);
-  });
-
-  testWidgets('Admin storage quota dialog supports preset selection and warns below usage',
-      (tester) async {
-    final entry = AdminStaffEntry(
-      id: 'u-1',
-      employeeCode: 'BS010',
-      fullName: 'BS. Trần Minh',
-      title: 'Bác sĩ',
-      departmentId: 'dept-cc',
-      departmentName: 'Khoa Cấp cứu',
-      role: UserRole.doctor,
-      status: AccountStatus.active,
-      updatedAt: DateTime(2026, 12, 24),
-      storageQuotaBytes: 100 * 1024 * 1024,
-      storageUsedBytes: 60 * 1024 * 1024,
-    );
-
-    int? savedBytes;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(
-          body: Builder(
-            builder: (ctx) => ElevatedButton(
-              onPressed: () async {
-                savedBytes = await showAdminStorageQuotaDialog(
-                  context: ctx,
-                  user: entry,
-                );
-              },
-              child: const Text('Mở cấu hình'),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    await tester.tap(find.text('Mở cấu hình'));
-    await tester.pumpAndSettle();
-
-    // Entering 50 MB (< 60 MB used) shows warning
-    await tester.enterText(find.byType(TextField), '50');
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Hạn mức mới thấp hơn mức đang dùng'), findsOneWidget);
-
-    // Picking 500 MB preset clears warning and saves 500 MiB
-    await tester.tap(find.text('500 MB'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Hạn mức mới thấp hơn mức đang dùng'), findsNothing);
-
-    await tester.tap(find.text('Lưu hạn mức'));
-    await tester.pumpAndSettle();
-    expect(savedBytes, 500 * 1024 * 1024);
   });
 }

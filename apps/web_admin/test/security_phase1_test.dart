@@ -21,8 +21,9 @@ void main() {
       final regularAdmin = UserInfo.fromJson({
         'userId': 2,
         'username': 'it_staff',
-        'isAdmin': true,
-        'roles': ['R_ADMIN'],
+        'position_code': 'ADMIN_IT',
+        'position_level': 10,
+        'permissions': ['users:manage', 'devices:control'],
       });
       expect(regularAdmin.isAdmin, isTrue);
       expect(regularAdmin.isSuperAdmin, isFalse);
@@ -30,8 +31,10 @@ void main() {
       final superAdmin = UserInfo.fromJson({
         'userId': 1,
         'username': 'root',
+        'position_code': 'SUPER_ADMIN',
+        'position_level': 0,
         'isSuperAdmin': true,
-        'roles': ['R_SUPER'],
+        'permissions': ['users:manage', 'users:manage_admin'],
       });
       expect(superAdmin.isSuperAdmin, isTrue);
       expect(superAdmin.isAdmin, isTrue);

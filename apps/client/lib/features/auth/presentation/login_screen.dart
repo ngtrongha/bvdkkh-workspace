@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -29,9 +30,18 @@ class LoginScreen extends HookConsumerWidget {
       text: prefs.rememberCredentials ? prefs.savedPassword : '',
     );
     final activationCodeController = useTextEditingController();
+    final totpCodeController = useTextEditingController();
 
     Future<void> handleSubmit() async {
       final notifier = ref.read(authControllerProvider.notifier);
+      if (auth.tfaSetupChallenge != null) {
+        await notifier.confirmTfaSetup(totpCodeController.text);
+        return;
+      }
+      if (auth.tfaChallenge != null) {
+        await notifier.submitTfaCode(totpCodeController.text);
+        return;
+      }
       await (isActivationMode.value
           ? notifier.activateProvisionedAccount(
               employeeCode: employeeCodeController.text,
@@ -219,6 +229,156 @@ class LoginScreen extends HookConsumerWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (auth.tfaSetupChallenge != null) ...[
+                          Text(
+                            'Thiết lập 2FA bắt buộc',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w600,
+                              color: p.inkPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Tài khoản quản trị (${auth.tfaSetupChallenge!.employeeCode}) bắt buộc kích hoạt 2FA TOTP. Thêm khóa bí mật bên dưới vào ứng dụng Google/Microsoft Authenticator rồi nhập mã 6 số để xác nhận.',
+                            style: TextStyle(fontSize: 13, color: p.inkSecondary),
+                          ),
+                          const SizedBox(height: 16),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: p.canvas,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: p.border),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: SelectableText(
+                                    auth.tfaSetupChallenge!.tfaSecret,
+                                    style: TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: p.primary,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Sao chép khóa bí mật',
+                                  icon: const Icon(Icons.copy_rounded, size: 18),
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(
+                                        text: auth.tfaSetupChallenge!.tfaSecret,
+                                      ),
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Đã sao chép khóa bí mật 2FA'),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: totpCodeController,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(6),
+                            ],
+                            onSubmitted: (_) => handleSubmit(),
+                            decoration: const InputDecoration(
+                              labelText: 'Mã OTP 6 số xác nhận',
+                              hintText: '000000',
+                              prefixIcon: Icon(Icons.pin_outlined, size: 18),
+                            ),
+                          ),
+                          if (auth.errorMessage != null) ...[
+                            const SizedBox(height: 12),
+                            Text(
+                              auth.errorMessage!,
+                              style: TextStyle(color: p.crimsonInk, fontSize: 12),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          FilledButton(
+                            onPressed: auth.isSubmitting ? null : handleSubmit,
+                            child: const Text('Kích hoạt 2FA & Đăng nhập'),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton(
+                            onPressed: auth.isSubmitting
+                                ? null
+                                : () {
+                                    totpCodeController.clear();
+                                    ref
+                                        .read(authControllerProvider.notifier)
+                                        .cancelTfa();
+                                  },
+                            child: const Text('Quay lại đăng nhập'),
+                          ),
+                        ] else if (auth.tfaChallenge != null) ...[
+                          Text(
+                            'Xác thực 2 bước (2FA)',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w600,
+                              color: p.inkPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Nhập mã OTP 6 chữ số từ ứng dụng Authenticator cho tài khoản ${auth.tfaChallenge!.employeeCode}.',
+                            style: TextStyle(fontSize: 13, color: p.inkSecondary),
+                          ),
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: totpCodeController,
+                            autofocus: true,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(6),
+                            ],
+                            onSubmitted: (_) => handleSubmit(),
+                            decoration: const InputDecoration(
+                              labelText: 'Mã OTP 6 số',
+                              hintText: '000000',
+                              prefixIcon: Icon(Icons.pin_outlined, size: 18),
+                            ),
+                          ),
+                          if (auth.errorMessage != null) ...[
+                            const SizedBox(height: 12),
+                            Text(
+                              auth.errorMessage!,
+                              style: TextStyle(color: p.crimsonInk, fontSize: 12),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          FilledButton(
+                            onPressed: auth.isSubmitting ? null : handleSubmit,
+                            child: const Text('Xác nhận đăng nhập'),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton(
+                            onPressed: auth.isSubmitting
+                                ? null
+                                : () {
+                                    totpCodeController.clear();
+                                    ref
+                                        .read(authControllerProvider.notifier)
+                                        .cancelTfa();
+                                  },
+                            child: const Text('Quay lại đăng nhập'),
+                          ),
+                        ] else ...[
                         Text(
                           isActivationMode.value
                               ? 'Kích hoạt tài khoản mới'
@@ -498,6 +658,7 @@ class LoginScreen extends HookConsumerWidget {
                             ),
                           ],
                         ),
+                        ],
                       ],
                     ),
                   ),

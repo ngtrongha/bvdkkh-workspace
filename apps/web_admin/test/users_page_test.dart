@@ -9,6 +9,7 @@ import 'package:bvdkkh_workspace_admin/core/theme/app_theme.dart';
 import 'package:bvdkkh_workspace_admin/core/theme/theme_cubit.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/data/repositories/auth_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/presentation/bloc/auth_bloc.dart';
+import 'package:bvdkkh_workspace_admin/features/users/data/models/org_rbac_models.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/models/user_model.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/repositories/user_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/users/presentation/pages/users_page.dart';
@@ -32,6 +33,27 @@ class FakeUserRepository extends UserRepository {
     editedBodies.add(Map<String, dynamic>.from(body));
     return true;
   }
+
+  @override
+  Future<List<DepartmentModel>> getDepartments() async => const [
+        DepartmentModel(
+          id: 'dept-1',
+          code: 'CNTT',
+          name: 'Phòng CNTT',
+          unitType: 'phong',
+        ),
+      ];
+
+  @override
+  Future<List<PositionModel>> getPositions() async => const [
+        PositionModel(
+          id: 'pos-staff',
+          code: 'STAFF',
+          name: 'Nhân viên',
+          level: 90,
+          permissions: ['chat:create_group'],
+        ),
+      ];
 
   @override
   Future<PaginatedRecords<UserModel>> getUsers({
@@ -198,8 +220,11 @@ void main() {
     final pwField = find.widgetWithText(TextFormField, 'Mật khẩu khởi tạo *');
     await tester.ensureVisible(pwField);
     await tester.enterText(pwField, 'Secret123!');
-    await tester.ensureVisible(dutySwitch);
-    await tester.tap(dutySwitch);
+    await tester.drag(find.byType(SingleChildScrollView).last, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: dutySwitch, matching: find.byType(Switch)),
+    );
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(dutySwitch).value, isTrue);
 
@@ -226,8 +251,11 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(dutySwitch).value, isTrue);
-    await tester.ensureVisible(dutySwitch);
-    await tester.tap(dutySwitch);
+    await tester.drag(find.byType(SingleChildScrollView).last, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: dutySwitch, matching: find.byType(Switch)),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Lưu thay đổi'));
     await tester.pumpAndSettle();

@@ -1,6 +1,8 @@
 use crate::error::AppError;
 use crate::modules::access::{
-    build_connected_user_meta, load_all_departments, load_all_departments_cached,
+    assert_can_assign_position, assert_can_edit_position, assert_can_manage_target_user,
+    build_connected_user_meta, count_active_super_admins, derive_legacy_role_from_position,
+    load_all_departments, load_all_departments_cached, load_position_by_id,
     parse_opt_uuid_list_json, parse_permissions_json, parse_uuid_list_json, permissions_to_json,
     refresh_connected_users_meta, require_any_permission, require_permission, resolve_user_access,
     uuid_list_to_json, would_create_department_cycle,
@@ -21,9 +23,9 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use shared_protocol::auth::{
     AccountStatus, AdminUserSummary, AuditLogDto, BulkProvisionError, BulkProvisionRequest,
-    BulkProvisionResponse, CreatePositionRequest, POS_ADMIN_IT, Permission, PositionDto,
-    ProvisionUserRequest, ProvisionUserResponse, UpdateAdminUserRequest, UpdatePositionRequest,
-    UpdateUserStatusRequest, UserRole, VisibilityScope,
+    BulkProvisionResponse, CreatePositionRequest, POS_ADMIN_IT, POS_SUPER_ADMIN, Permission,
+    PositionDto, ProvisionUserRequest, ProvisionUserResponse, UpdateAdminUserRequest,
+    UpdatePositionRequest, UpdateUserStatusRequest, UserRole, VisibilityScope,
 };
 use shared_protocol::crypto::normalize_vietnamese;
 use shared_protocol::documents::{
@@ -47,7 +49,7 @@ pub async fn list_users(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
 ) -> Result<Json<Vec<AdminUserSummary>>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    require_permission(&state, claims.sub, Permission::UsersManage).await?;
 
     let mut users = match &state.store {
         DataStore::Memory(mem) => mem.list_admin_users().await,
@@ -88,8 +90,8 @@ pub async fn list_users(
                         .as_ref()
                         .map(parse_permissions_json)
                         .unwrap_or_default()
-                        .contains(&Permission::ViewAllUsers);
-                    let effective_visibility_scope = if role.is_admin() || has_view_all {
+                        .contains(&Permission::DirectoryViewAll);
+                    let effective_visibility_scope = if has_view_all {
                         VisibilityScope::AllHospital
                     } else {
                         scope_override
@@ -139,7 +141,7 @@ pub async fn provision_user(
     RequireAuth(claims): RequireAuth,
     Json(req): Json<ProvisionUserRequest>,
 ) -> Result<Json<ProvisionUserResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    require_permission(&state, claims.sub, Permission::UsersManage).await?;
     let resp = provision_user_inner(&state, claims.sub, &req).await?;
     Ok(Json(resp))
 }
@@ -149,6 +151,18 @@ async fn provision_user_inner(
     admin_id: Uuid,
     req: &ProvisionUserRequest,
 ) -> Result<ProvisionUserResponse, AppError> {
+    let caller = resolve_user_access(state, admin_id).await?;
+    let position_id = req
+        .position_id
+        .unwrap_or_else(|| req.role.default_position_id());
+    let target_pos = load_position_by_id(state, position_id).await?;
+    assert_can_assign_position(&caller, &target_pos)?;
+    let derived_role = derive_legacy_role_from_position(&target_pos.code, target_pos.level);
+    let mut normalized_req = req.clone();
+    normalized_req.position_id = Some(position_id);
+    normalized_req.role = derived_role;
+    let req = &normalized_req;
+
     let resp = match &state.store {
         DataStore::Memory(mem) => mem.provision_user(req).await?,
         DataStore::Postgres(pool) => {
@@ -164,9 +178,7 @@ async fn provision_user_inner(
             let ttl_hours = i64::from(req.activation_ttl_hours.unwrap_or(24).clamp(1, 168));
             let expires_at = Utc::now() + Duration::hours(ttl_hours);
             let normalized_name = normalize_vietnamese(&req.full_name);
-            let position_id = req
-                .position_id
-                .unwrap_or_else(|| req.role.default_position_id());
+            let is_super = target_pos.code == "SUPER_ADMIN";
             let scope_override = req
                 .visibility_scope_override
                 .map(|s| s.as_str().to_string());
@@ -192,11 +204,11 @@ async fn provision_user_inner(
                 r#"
                 INSERT INTO users (
                     id, employee_code, full_name, full_name_normalized, title,
-                    department_id, role, position_id, visibility_scope_override,
+                    department_id, role, is_super_admin, position_id, visibility_scope_override,
                     visible_department_ids_override, status, must_change_password,
                     storage_quota_bytes
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending_activation', TRUE, $11)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending_activation', TRUE, $12)
                 "#,
             )
             .bind(user_id)
@@ -206,6 +218,7 @@ async fn provision_user_inner(
             .bind(req.title.trim())
             .bind(req.department_id)
             .bind(req.role.as_str())
+            .bind(is_super)
             .bind(position_id)
             .bind(&scope_override)
             .bind(&depts_override)
@@ -284,7 +297,29 @@ pub async fn update_user(
     Path(user_id): Path<Uuid>,
     Json(req): Json<UpdateAdminUserRequest>,
 ) -> Result<Json<AdminUserSummary>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_permission(&state, claims.sub, Permission::UsersManage).await?;
+    let target = resolve_user_access(&state, user_id).await?;
+    assert_can_manage_target_user(&caller, &target)?;
+
+    let position_id = req
+        .position_id
+        .unwrap_or_else(|| req.role.default_position_id());
+    let target_pos = load_position_by_id(&state, position_id).await?;
+    assert_can_assign_position(&caller, &target_pos)?;
+    if target.position_code == "SUPER_ADMIN"
+        && target_pos.code != "SUPER_ADMIN"
+        && count_active_super_admins(&state).await? <= 1
+    {
+        return Err(AppError::BadRequest(
+            "Không thể hạ quyền Quản trị viên cấp cao (SUPER_ADMIN) cuối cùng của hệ thống"
+                .to_string(),
+        ));
+    }
+    let mut normalized_req = req.clone();
+    normalized_req.position_id = Some(position_id);
+    normalized_req.role = derive_legacy_role_from_position(&target_pos.code, target_pos.level);
+    let req = normalized_req;
+    let is_super = target_pos.code == "SUPER_ADMIN";
 
     let mut summary = match &state.store {
         DataStore::Memory(mem) => mem.update_user(user_id, &req).await?,
@@ -292,9 +327,6 @@ pub async fn update_user(
             if req.full_name.trim().is_empty() {
                 return Err(AppError::BadRequest("full_name is required".to_string()));
             }
-            let position_id = req
-                .position_id
-                .unwrap_or_else(|| req.role.default_position_id());
             let scope_override = req
                 .visibility_scope_override
                 .map(|s| s.as_str().to_string());
@@ -326,6 +358,7 @@ pub async fn update_user(
                     title = $3,
                     department_id = $4,
                     role = $5,
+                    is_super_admin = $10,
                     position_id = $6,
                     visibility_scope_override = $7,
                     visible_department_ids_override = $8,
@@ -342,6 +375,7 @@ pub async fn update_user(
             .bind(&scope_override)
             .bind(&depts_override)
             .bind(user_id)
+            .bind(is_super)
             .execute(&mut *tx)
             .await
             .map_err(|e| AppError::Internal(format!("update user failed: {e}")))?;
@@ -419,8 +453,8 @@ pub async fn update_user(
                 .as_ref()
                 .map(parse_permissions_json)
                 .unwrap_or_default()
-                .contains(&Permission::ViewAllUsers);
-            let effective_visibility_scope = if role.is_admin() || has_view_all {
+                .contains(&Permission::DirectoryViewAll);
+            let effective_visibility_scope = if has_view_all {
                 VisibilityScope::AllHospital
             } else {
                 scope_ov
@@ -488,7 +522,7 @@ pub async fn update_user_storage_quota(
     Path(user_id): Path<Uuid>,
     Json(req): Json<UpdateUserStorageQuotaRequest>,
 ) -> Result<Json<UpdateUserStorageQuotaResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    require_permission(&state, claims.sub, Permission::UsersManage).await?;
 
     if req.storage_quota_bytes > MAX_STORAGE_QUOTA_BYTES {
         return Err(AppError::BadRequest(
@@ -572,7 +606,7 @@ pub async fn bulk_provision_users(
     RequireAuth(claims): RequireAuth,
     Json(req): Json<BulkProvisionRequest>,
 ) -> Result<Json<BulkProvisionResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    require_permission(&state, claims.sub, Permission::UsersManage).await?;
 
     let mut provisioned = Vec::new();
     let mut errors = Vec::new();
@@ -619,7 +653,9 @@ pub async fn reset_activation_code(
     RequireAuth(claims): RequireAuth,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<ProvisionUserResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_permission(&state, claims.sub, Permission::UsersManage).await?;
+    let target = resolve_user_access(&state, user_id).await?;
+    assert_can_manage_target_user(&caller, &target)?;
 
     let resp = match &state.store {
         DataStore::Memory(mem) => mem.reset_activation(user_id, 24).await?,
@@ -713,7 +749,20 @@ pub async fn update_user_status(
     Path(user_id): Path<Uuid>,
     Json(req): Json<UpdateUserStatusRequest>,
 ) -> Result<Json<UpdateStatusResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_permission(&state, claims.sub, Permission::UsersManage).await?;
+    let target = resolve_user_access(&state, user_id).await?;
+    assert_can_manage_target_user(&caller, &target)?;
+    if target.position_code == "SUPER_ADMIN"
+        && matches!(
+            req.status,
+            AccountStatus::Suspended | AccountStatus::Deactivated
+        )
+        && count_active_super_admins(&state).await? <= 1
+    {
+        return Err(AppError::BadRequest(
+            "Không thể khóa Quản trị viên cấp cao (SUPER_ADMIN) cuối cùng của hệ thống".to_string(),
+        ));
+    }
 
     match &state.store {
         DataStore::Memory(mem) => mem.update_user_status(user_id, req.status).await?,
@@ -785,7 +834,9 @@ pub async fn revoke_user_sessions(
     RequireAuth(claims): RequireAuth,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<RevokeSessionsResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_permission(&state, claims.sub, Permission::UsersManage).await?;
+    let target = resolve_user_access(&state, user_id).await?;
+    assert_can_manage_target_user(&caller, &target)?;
 
     let revoked_devices = match &state.store {
         DataStore::Memory(mem) => mem.revoke_user_sessions(user_id).await,
@@ -841,9 +892,9 @@ pub async fn list_admin_departments(
         &state,
         claims.sub,
         &[
-            Permission::ManageDepartments,
-            Permission::ManageUsers,
-            Permission::ManagePositions,
+            Permission::DepartmentsManage,
+            Permission::UsersManage,
+            Permission::PositionsManage,
         ],
     )
     .await?;
@@ -856,7 +907,7 @@ pub async fn create_department(
     RequireAuth(claims): RequireAuth,
     Json(req): Json<CreateDepartmentRequest>,
 ) -> Result<Json<DepartmentDto>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageDepartments).await?;
+    require_permission(&state, claims.sub, Permission::DepartmentsManage).await?;
 
     let code = req.code.trim().to_uppercase();
     if code.is_empty() || req.name.trim().is_empty() {
@@ -963,7 +1014,7 @@ pub async fn update_department(
     Path(dept_id): Path<Uuid>,
     Json(req): Json<UpdateDepartmentRequest>,
 ) -> Result<Json<DepartmentDto>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageDepartments).await?;
+    require_permission(&state, claims.sub, Permission::DepartmentsManage).await?;
 
     let dto = match &state.store {
         DataStore::Memory(mem) => mem.update_department(dept_id, &req).await?,
@@ -1083,7 +1134,7 @@ pub async fn delete_department(
     RequireAuth(claims): RequireAuth,
     Path(dept_id): Path<Uuid>,
 ) -> Result<Json<DeleteResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageDepartments).await?;
+    require_permission(&state, claims.sub, Permission::DepartmentsManage).await?;
 
     match &state.store {
         DataStore::Memory(mem) => mem.delete_department(dept_id).await?,
@@ -1148,7 +1199,7 @@ pub async fn list_positions(
     require_any_permission(
         &state,
         claims.sub,
-        &[Permission::ManagePositions, Permission::ManageUsers],
+        &[Permission::PositionsManage, Permission::UsersManage],
     )
     .await?;
 
@@ -1200,7 +1251,9 @@ pub async fn create_position(
     RequireAuth(claims): RequireAuth,
     Json(req): Json<CreatePositionRequest>,
 ) -> Result<Json<PositionDto>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManagePositions).await?;
+    let caller = require_permission(&state, claims.sub, Permission::PositionsManage).await?;
+    let new_level = req.level.unwrap_or(100);
+    assert_can_edit_position(&caller, None, new_level, &req.permissions)?;
 
     let dto = match &state.store {
         DataStore::Memory(mem) => mem.create_position(&req).await?,
@@ -1275,7 +1328,15 @@ pub async fn update_position(
     Path(pos_id): Path<Uuid>,
     Json(req): Json<UpdatePositionRequest>,
 ) -> Result<Json<PositionDto>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManagePositions).await?;
+    let caller = require_permission(&state, claims.sub, Permission::PositionsManage).await?;
+    let existing_dto = load_position_by_id(&state, pos_id).await?;
+    let requested_level = req.level.unwrap_or(existing_dto.level);
+    assert_can_edit_position(
+        &caller,
+        Some(&existing_dto),
+        requested_level,
+        &req.permissions,
+    )?;
 
     let dto = match &state.store {
         DataStore::Memory(mem) => mem.update_position(pos_id, &req).await?,
@@ -1299,25 +1360,43 @@ pub async fn update_position(
             let existing_level: i32 = existing.get("level");
 
             let mut perms = req.permissions.clone();
-            if pos_id == POS_ADMIN_IT {
+            if pos_id == POS_SUPER_ADMIN {
                 for mandatory in [
-                    Permission::ManageUsers,
-                    Permission::ManageDepartments,
-                    Permission::ManagePositions,
-                    Permission::ViewAuditLogs,
+                    Permission::UsersManage,
+                    Permission::UsersManageAdmin,
+                    Permission::DepartmentsManage,
+                    Permission::PositionsManage,
+                    Permission::AuditView,
+                    Permission::DevicesVipManage,
+                    Permission::DevicesVipOverride,
+                ] {
+                    if !perms.contains(&mandatory) {
+                        perms.push(mandatory);
+                    }
+                }
+            } else if pos_id == POS_ADMIN_IT {
+                for mandatory in [
+                    Permission::UsersManage,
+                    Permission::DepartmentsManage,
+                    Permission::PositionsManage,
+                    Permission::AuditView,
                 ] {
                     if !perms.contains(&mandatory) {
                         perms.push(mandatory);
                     }
                 }
             }
-            let final_scope = if pos_id == POS_ADMIN_IT {
+            let final_scope = if pos_id == POS_SUPER_ADMIN || pos_id == POS_ADMIN_IT {
                 VisibilityScope::AllHospital
             } else {
                 req.default_visibility_scope
             };
             let final_code = if is_system { existing_code } else { code };
-            let final_level = req.level.unwrap_or(existing_level);
+            let final_level = if pos_id == POS_SUPER_ADMIN {
+                0
+            } else {
+                req.level.unwrap_or(existing_level)
+            };
             let perms_json = permissions_to_json(&perms);
             let vis_ids_json = uuid_list_to_json(&req.default_visible_department_ids);
 
@@ -1389,7 +1468,14 @@ pub async fn delete_position(
     RequireAuth(claims): RequireAuth,
     Path(pos_id): Path<Uuid>,
 ) -> Result<Json<DeleteResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManagePositions).await?;
+    let caller = require_permission(&state, claims.sub, Permission::PositionsManage).await?;
+    let existing_dto = load_position_by_id(&state, pos_id).await?;
+    if existing_dto.level <= 10 && !caller.has_permission(Permission::UsersManageAdmin) {
+        return Err(AppError::Forbidden(
+            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền xóa vai trò cấp quản trị"
+                .to_string(),
+        ));
+    }
 
     match &state.store {
         DataStore::Memory(mem) => mem.delete_position(pos_id).await?,
@@ -1506,7 +1592,7 @@ pub async fn list_audit_logs(
     RequireAuth(claims): RequireAuth,
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<Vec<AuditLogDto>>, AppError> {
-    require_permission(&state, claims.sub, Permission::ViewAuditLogs).await?;
+    require_permission(&state, claims.sub, Permission::AuditView).await?;
 
     let filter = query.to_filter(100, 500);
     let page = query_audit_logs(&state.store, &filter).await?;
@@ -1518,7 +1604,7 @@ pub async fn search_audit_logs(
     RequireAuth(claims): RequireAuth,
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<shared_protocol::auth::AuditLogPageResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ViewAuditLogs).await?;
+    require_permission(&state, claims.sub, Permission::AuditView).await?;
 
     let filter = query.to_filter(50, 500);
     let page = query_audit_logs(&state.store, &filter).await?;
@@ -1535,7 +1621,7 @@ pub async fn export_audit_logs(
         response::IntoResponse,
     };
 
-    require_permission(&state, claims.sub, Permission::ViewAuditLogs).await?;
+    require_permission(&state, claims.sub, Permission::AuditView).await?;
 
     let format = query
         .format
@@ -1609,7 +1695,7 @@ pub async fn verify_audit_logs(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
 ) -> Result<Json<shared_protocol::auth::AuditChainVerifyResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ViewAuditLogs).await?;
+    require_permission(&state, claims.sub, Permission::AuditView).await?;
 
     let report = verify_audit_chain(&state.store).await?;
     let severity = if report.valid {

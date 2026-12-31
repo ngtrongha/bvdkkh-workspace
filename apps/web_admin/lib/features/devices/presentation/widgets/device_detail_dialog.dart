@@ -57,8 +57,11 @@ class _DeviceDetailDialogState extends State<DeviceDetailDialog>
     super.initState();
     final authState = context.read<AuthBloc>().state;
     if (authState is AuthAuthenticated) {
-      _isCurrentUserAdmin = authState.userInfo.isAdmin;
-      _isCurrentUserSuperAdmin = authState.userInfo.isSuperAdmin;
+      _isCurrentUserAdmin =
+          authState.userInfo.hasPermission(AppPermissions.devicesVipManage) ||
+              authState.userInfo.hasPermission(AppPermissions.deviceGroupsManage);
+      _isCurrentUserSuperAdmin =
+          authState.userInfo.hasPermission(AppPermissions.devicesVipManage);
       _canControlDevices =
           authState.userInfo.hasPermission(AppPermissions.devicesControl);
     }

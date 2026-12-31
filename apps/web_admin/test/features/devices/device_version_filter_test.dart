@@ -1,6 +1,72 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bvdkkh_workspace_admin/core/network/dio_client.dart';
 import 'package:bvdkkh_workspace_admin/features/devices/data/models/device_model.dart';
+import 'package:bvdkkh_workspace_admin/features/devices/data/repositories/device_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/devices/presentation/bloc/device_bloc.dart';
+import 'package:bvdkkh_workspace_admin/shared/models/paginated_records.dart';
+
+class _RecordingAdapter implements HttpClientAdapter {
+  RequestOptions? lastOptions;
+  final List<RequestOptions> requests = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    lastOptions = options;
+    requests.add(options);
+    final payload = jsonEncode({
+      'code': 200,
+      'data': {'list': [], 'total': 0, 'page': 1, 'page_size': 10},
+      'message': 'ok',
+    });
+    return ResponseBody.fromString(
+      payload,
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _FakeDeviceRepository extends DeviceRepository {
+  final List<(String?, String?)> recordedSorts = [];
+
+  _FakeDeviceRepository() : super(DioClient(baseUrl: 'https://test.local'));
+
+  @override
+  Future<PaginatedRecords<DeviceModel>> getDevices({
+    int current = 1,
+    int size = 10,
+    String? hostname,
+    String? deviceCode,
+    String? keyword,
+    String? groupGuid,
+    String? status,
+    String? vip,
+    String? version,
+    String? protocolVersion,
+    String? sortBy,
+    String? sortOrder,
+  }) async {
+    recordedSorts.add((sortBy, sortOrder));
+    return const PaginatedRecords<DeviceModel>(
+      records: [],
+      total: 0,
+      current: 1,
+      size: 10,
+    );
+  }
+}
 
 void main() {
   group('Device Version Filter Tests', () {
@@ -63,6 +129,39 @@ void main() {
       final device = DeviceModel.fromJson(json);
       expect(device.version, '1.5.17');
       expect(device.displayOs, 'Windows 10 Pro');
+    });
+
+    test('DeviceRepository omits vip=all and forwards vip=vip / vip=normal',
+        () async {
+      final client = DioClient(baseUrl: 'https://test.local');
+      final adapter = _RecordingAdapter();
+      client.dio.httpClientAdapter = adapter;
+      final repo = DeviceRepository(client);
+
+      await repo.getDevices(vip: 'all');
+      expect(adapter.lastOptions?.queryParameters.containsKey('vip'), isFalse);
+
+      await repo.getDevices(vip: 'vip');
+      expect(adapter.lastOptions?.queryParameters['vip'], 'vip');
+
+      await repo.getDevices(vip: 'normal');
+      expect(adapter.lastOptions?.queryParameters['vip'], 'normal');
+    });
+
+    test('DeviceBloc clears sortBy and sortOrder when passed empty strings',
+        () async {
+      final repo = _FakeDeviceRepository();
+      final bloc = DeviceBloc(repo);
+
+      bloc.add(DeviceFetchRequested(sortBy: 'hostname', sortOrder: 'desc'));
+      await Future<void>.delayed(Duration.zero);
+      expect(repo.recordedSorts.last, ('hostname', 'desc'));
+
+      bloc.add(DeviceFetchRequested(sortBy: '', sortOrder: ''));
+      await Future<void>.delayed(Duration.zero);
+      expect(repo.recordedSorts.last, (null, null));
+
+      await bloc.close();
     });
   });
 }

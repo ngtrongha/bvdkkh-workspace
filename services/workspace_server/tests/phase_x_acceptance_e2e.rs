@@ -196,6 +196,7 @@ async fn phase_x_full_acceptance_flow() {
                 employee_code: "ADMIN001".to_string(),
                 password: "Admin#2026!".to_string(),
                 totp_code: None,
+                tfa_ticket: None,
                 device: dummy_device(Uuid::now_v7(), "ADMIN-PC"),
             })
             .unwrap(),

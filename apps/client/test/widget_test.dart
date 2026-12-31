@@ -209,25 +209,9 @@ void main() {
     expect(find.text('Cuộc gọi nội bộ (LiveKit SFU LAN)'), findsOneWidget);
     expect(find.text('Làm mới'), findsOneWidget);
 
-    // Navigate to IT Admin Provisioning portal
-    await tester.tap(find.byTooltip('Quản trị & Cấp phát (IT Admin)'));
-    await tester.pumpAndSettle();
-    expect(find.text('Quản trị & Cấp phát tài khoản (IT Admin)'), findsOneWidget);
-    expect(find.text('Cấp tài khoản mới'), findsOneWidget);
-    expect(find.text('Khoa / Phòng / TT'), findsOneWidget);
-    expect(find.text('Chức vụ & Quyền'), findsOneWidget);
-
-    // Switch to Org Units tab & verify Khoa/Phong/Trung tam management
-    await tester.tap(find.text('Khoa / Phòng / TT'));
-    await tester.pumpAndSettle();
-    expect(find.text('Thêm đơn vị mới'), findsOneWidget);
-    expect(find.textContaining('Trung tâm Xét nghiệm'), findsOneWidget);
-
-    // Switch to Positions & Permissions tab
-    await tester.tap(find.text('Chức vụ & Quyền'));
-    await tester.pumpAndSettle();
-    expect(find.text('Thêm chức vụ'), findsOneWidget);
-    expect(find.textContaining('Quản trị viên CNTT'), findsWidgets);
+    // Admin portal is strictly in WebAdmin; Desktop Client exposes browser link only.
+    expect(find.byTooltip('Mở WebAdmin (Trình duyệt)'), findsOneWidget);
+    expect(find.byTooltip('Quản trị & Cấp phát (IT Admin)'), findsNothing);
   });
 
   testWidgets('settings avatar picker updates and removes avatar', (tester) async {
@@ -543,9 +527,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Cuộc gọi nội bộ (LiveKit SFU LAN)'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Quản trị & Cấp phát (IT Admin)'));
-    await tester.pumpAndSettle();
-    expect(find.text('Quản trị & Cấp phát tài khoản (IT Admin)'), findsOneWidget);
+    expect(find.byTooltip('Mở WebAdmin (Trình duyệt)'), findsOneWidget);
+    expect(find.byTooltip('Quản trị & Cấp phát (IT Admin)'), findsNothing);
 
     await tester.tap(find.byTooltip('Cài đặt (Ctrl+,)'));
     await tester.pumpAndSettle();

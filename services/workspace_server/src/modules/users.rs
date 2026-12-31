@@ -146,7 +146,11 @@ pub async fn update_my_profile(
         department_id: access.department_id,
         role: access.role,
         position_id: access.position_id,
+        position_code: access.position_code.clone(),
         position_name: access.position_name.clone(),
+        position_level: access.position_level,
+        is_super_admin: access.is_super_admin(),
+        totp_enabled: access.totp_enabled,
         permissions: access.permissions_vec(),
         effective_visibility_scope: access.effective_scope,
         visible_department_ids: access.visible_department_ids_vec(&all_depts),
@@ -521,7 +525,7 @@ pub async fn admin_upload_user_avatar(
     Path(target_user_id): Path<Uuid>,
     Json(req): Json<UploadAvatarRequest>,
 ) -> Result<Json<AvatarMetadataDto>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    require_permission(&state, claims.sub, Permission::UsersManage).await?;
     Ok(Json(
         save_avatar_inner(&state, claims.sub, target_user_id, &req).await?,
     ))
@@ -532,7 +536,7 @@ pub async fn admin_delete_user_avatar(
     RequireAuth(claims): RequireAuth,
     Path(target_user_id): Path<Uuid>,
 ) -> Result<Json<DeleteAvatarResponse>, AppError> {
-    require_permission(&state, claims.sub, Permission::ManageUsers).await?;
+    require_permission(&state, claims.sub, Permission::UsersManage).await?;
     Ok(Json(
         delete_avatar_inner(&state, claims.sub, target_user_id).await?,
     ))
@@ -545,7 +549,7 @@ pub async fn get_user_avatar(
 ) -> Result<Json<AvatarPayloadDto>, AppError> {
     if claims.sub != target_user_id {
         let viewer = resolve_user_access(&state, claims.sub).await?;
-        let mut allowed = viewer.has_permission(Permission::ManageUsers);
+        let mut allowed = viewer.has_permission(Permission::UsersManage);
         if !allowed
             && let Some(target_dept_id) = get_user_department_id(&state, target_user_id).await
         {
@@ -655,7 +659,7 @@ pub async fn get_user_avatar_raw(
 
     if claims.sub != target_user_id {
         let viewer = resolve_user_access(&state, claims.sub).await?;
-        let mut allowed = viewer.has_permission(Permission::ManageUsers);
+        let mut allowed = viewer.has_permission(Permission::UsersManage);
         if !allowed
             && let Some(target_dept_id) = get_user_department_id(&state, target_user_id).await
         {

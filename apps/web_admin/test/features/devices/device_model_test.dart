@@ -423,6 +423,32 @@ void main() {
       expect(dev.networkInterfaces[0]['dhcp'], '192.168.1.1');
       expect(dev.networkInterfaces[0]['subnet'], '255.255.255.0');
     });
+
+    test('fromJson handles ip_address, agent_version, and Map/List JSONB fields',
+        () {
+      final dev = DeviceModel.fromJson({
+        'device_code': '400000001',
+        'hostname': 'PC-RUST-01',
+        'ip_address': '172.16.10.20',
+        'agent_version': '2.0.5',
+        'hardware_info': {
+          'cpu_details': {'Name': 'Intel Core i5', 'Cores': 6},
+        },
+        'network_info': [
+          {
+            'name': 'Ethernet',
+            'mac': 'AA:BB:CC:DD:EE:FF',
+            'ips': ['172.16.10.20'],
+          }
+        ],
+      });
+
+      expect(dev.ip, '172.16.10.20');
+      expect(dev.version, '2.0.5');
+      expect(dev.cpuDetails?['Name'], 'Intel Core i5');
+      expect(dev.macAddresses, ['AA:BB:CC:DD:EE:FF']);
+      expect(dev.allIps, ['172.16.10.20']);
+    });
   });
 }
 

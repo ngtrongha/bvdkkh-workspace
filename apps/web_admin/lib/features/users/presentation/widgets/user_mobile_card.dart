@@ -29,7 +29,11 @@ class UserMobileCard extends StatelessWidget {
     final statusColor = user.isActive
         ? colors.success
         : (user.isLocked ? colors.danger : colors.warning);
-    final roleTint = user.isSuperAdmin ? colors.danger : colors.primary;
+    final roleTint = user.positionLevel == 0
+        ? colors.danger
+        : (user.positionLevel <= 10
+            ? colors.warning
+            : (user.positionLevel <= 20 ? colors.primary : colors.textSecondary));
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -132,7 +136,6 @@ class UserMobileCard extends StatelessWidget {
               if (user.department.isNotEmpty)
                 _chip(user.department, colors.primary, colors),
               _chip(user.loginVerifyDisplay, colors.textSecondary, colors),
-              _chip(user.licensedDevicesDisplay, colors.textMuted, colors),
               if (user.isTfaEnabled) _chip('2FA', colors.warning, colors),
             ],
           ),

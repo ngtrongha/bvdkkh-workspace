@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../core/services/client_log_service.dart';
-import '../../domain/models/admin_models.dart';
 import '../../domain/models/conversation.dart';
 import '../../domain/models/department.dart';
 import '../../domain/models/document_models.dart';
@@ -14,7 +13,6 @@ import 'rust_core_service.dart';
 
 part 'hospital_api_auth.dart';
 part 'hospital_api_media.dart';
-part 'hospital_api_admin.dart';
 part 'hospital_api_chat.dart';
 part 'hospital_api_documents.dart';
 part 'hospital_api_workspace.dart';
@@ -40,7 +38,11 @@ class AuthTokenPayload {
     this.title = '',
     this.departmentId = '',
     this.positionId,
+    this.positionCode = '',
     this.positionName = '',
+    this.positionLevel = 100,
+    this.isSuperAdmin = false,
+    this.totpEnabled = false,
     this.permissions = const <AppPermission>[],
     this.effectiveVisibilityScope = VisibilityScope.sameDepartment,
     this.visibleDepartmentIds = const <String>[],
@@ -57,12 +59,38 @@ class AuthTokenPayload {
   final String title;
   final String departmentId;
   final String? positionId;
+  final String positionCode;
   final String positionName;
+  final int positionLevel;
+  final bool isSuperAdmin;
+  final bool totpEnabled;
   final List<AppPermission> permissions;
   final VisibilityScope effectiveVisibilityScope;
   final List<String> visibleDepartmentIds;
   final int avatarVersion;
   final PresenceStatus presence;
+}
+
+class LoginOutcome {
+  const LoginOutcome({
+    this.tokens,
+    this.requireTfa = false,
+    this.tfaTicket,
+    this.requireTfaSetup = false,
+    this.tfaSetupTicket,
+    this.tfaSecret,
+    this.tfaUrl,
+    this.username,
+  });
+
+  final AuthTokenPayload? tokens;
+  final bool requireTfa;
+  final String? tfaTicket;
+  final bool requireTfaSetup;
+  final String? tfaSetupTicket;
+  final String? tfaSecret;
+  final String? tfaUrl;
+  final String? username;
 }
 
 class ServerHealthReport {
@@ -168,7 +196,6 @@ class HospitalApiClient extends _HospitalApiClientBase
     with
         _HospitalApiAuthMixin,
         _HospitalApiMediaMixin,
-        _HospitalApiAdminMixin,
         _HospitalApiChatMixin,
         _HospitalApiDocumentsMixin,
         _HospitalApiWorkspaceMixin {
@@ -345,28 +372,6 @@ abstract class _HospitalApiClientBase {
     _ => UserRole.staff,
   };
 
-  String _roleToWire(UserRole role) => switch (role) {
-    UserRole.admin => 'admin',
-    UserRole.departmentHead => 'department_head',
-    UserRole.doctor => 'doctor',
-    UserRole.nurse => 'nurse',
-    UserRole.staff => 'staff',
-  };
-
-  AccountStatus _parseStatus(String raw) => switch (raw) {
-    'active' => AccountStatus.active,
-    'suspended' => AccountStatus.suspended,
-    'deactivated' => AccountStatus.deactivated,
-    _ => AccountStatus.pendingActivation,
-  };
-
-  String _statusToWire(AccountStatus status) => switch (status) {
-    AccountStatus.pendingActivation => 'pending_activation',
-    AccountStatus.active => 'active',
-    AccountStatus.suspended => 'suspended',
-    AccountStatus.deactivated => 'deactivated',
-  };
-
   PresenceStatus _parsePresence(String raw) => switch (raw) {
     'online' => PresenceStatus.online,
     'on_duty' => PresenceStatus.onDuty,
@@ -408,7 +413,11 @@ abstract class _HospitalApiClientBase {
     title: json['title'] as String? ?? '',
     departmentId: json['department_id'] as String? ?? '',
     positionId: json['position_id'] as String?,
+    positionCode: json['position_code'] as String? ?? '',
     positionName: json['position_name'] as String? ?? '',
+    positionLevel: (json['position_level'] as num?)?.toInt() ?? 100,
+    isSuperAdmin: json['is_super_admin'] == true,
+    totpEnabled: json['totp_enabled'] == true,
     permissions: _parsePermissions(json['permissions']),
     effectiveVisibilityScope: VisibilityScopeX.fromWire(
       json['effective_visibility_scope'] as String? ?? 'same_department',
@@ -431,55 +440,4 @@ abstract class _HospitalApiClientBase {
     isActive: m['is_active'] as bool? ?? true,
     staffCount: (m['staff_count'] as num?)?.toInt() ?? 0,
   );
-
-  HospitalPosition _parsePosition(Map<String, dynamic> m) => HospitalPosition(
-    id: m['id'] as String,
-    code: m['code'] as String,
-    name: m['name'] as String,
-    description: m['description'] as String? ?? '',
-    level: (m['level'] as num?)?.toInt() ?? 100,
-    isSystem: m['is_system'] as bool? ?? false,
-    permissions: _parsePermissions(m['permissions']),
-    defaultVisibilityScope: VisibilityScopeX.fromWire(
-      m['default_visibility_scope'] as String? ?? 'same_department',
-    ),
-    defaultVisibleDepartmentIds: _parseStringList(
-      m['default_visible_department_ids'],
-    ),
-    userCount: (m['user_count'] as num?)?.toInt() ?? 0,
-  );
-
-  AdminStaffEntry _parseAdminStaff(Map<String, dynamic> m) {
-    final overrideRaw = m['visibility_scope_override'] as String?;
-    final overrideIdsRaw = m['visible_department_ids_override'];
-    return AdminStaffEntry(
-      id: m['id'] as String,
-      employeeCode: m['employee_code'] as String,
-      fullName: m['full_name'] as String,
-      title: m['title'] as String? ?? '',
-      departmentId: m['department_id'] as String,
-      departmentName: m['department_name'] as String? ?? '',
-      role: _parseRole(m['role'] as String),
-      status: _parseStatus(m['status'] as String),
-      activeDevices: (m['active_devices'] as num?)?.toInt() ?? 0,
-      updatedAt: DateTime.parse(m['updated_at'] as String),
-      positionId: m['position_id'] as String?,
-      positionName: m['position_name'] as String? ?? '',
-      visibilityScopeOverride: overrideRaw == null
-          ? null
-          : VisibilityScopeX.fromWire(overrideRaw),
-      visibleDepartmentIdsOverride: overrideIdsRaw is List
-          ? overrideIdsRaw.whereType<String>().toList()
-          : null,
-      effectiveVisibilityScope: VisibilityScopeX.fromWire(
-        m['effective_visibility_scope'] as String? ?? 'same_department',
-      ),
-      avatarVersion: (m['avatar_version'] as num?)?.toInt() ?? 0,
-      presence: _parsePresence(m['presence'] as String? ?? 'offline'),
-      storageQuotaBytes:
-          (m['storage_quota_bytes'] as num?)?.toInt() ?? kDefaultStorageQuotaBytes,
-      storageUsedBytes: (m['storage_used_bytes'] as num?)?.toInt() ?? 0,
-    );
-  }
-
 }

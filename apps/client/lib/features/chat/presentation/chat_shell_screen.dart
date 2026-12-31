@@ -20,7 +20,6 @@ import '../../../domain/models/conversation.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/message_media_codec.dart';
 import '../../../domain/models/staff_user.dart';
-import '../../admin/presentation/admin_provisioning_screen.dart';
 import '../../auth/presentation/login_screen.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../../call/presentation/calls_screen.dart';
@@ -47,6 +46,25 @@ import 'create_conversation_dialog.dart';
 part 'widgets/chat_nav_rail.dart';
 part 'widgets/conversation_list_pane.dart';
 part 'widgets/message_thread_pane.dart';
+
+bool _isAllowedLanWebAdminUri(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty) return false;
+  if (scheme == 'http' && (host == 'localhost' || host == '127.0.0.1')) {
+    return true;
+  }
+  if (scheme != 'https') return false;
+  if (host == 'workspace.bvdkkh.local' || host.endsWith('.bvdkkh.local')) {
+    return true;
+  }
+  final parsed = InternetAddress.tryParse(host);
+  if (parsed == null || parsed.type != InternetAddressType.IPv4) return false;
+  final b = parsed.rawAddress;
+  return b[0] == 10 ||
+      (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+      (b[0] == 192 && b[1] == 168);
+}
 
 enum _ConvFilter { all, unread, department, urgent }
 
@@ -697,7 +715,6 @@ class ChatShellScreen extends HookConsumerWidget {
       _ when !isAuthenticated => const LoginScreen(),
       1 => OrgDirectoryScreen(onOpenChat: () => navTab.value = 0),
       2 => const CallsScreen(),
-      3 => const AdminProvisioningScreen(),
       5 => const MyDocumentsScreen(),
       _ => LayoutBuilder(
         builder: (context, constraints) {
@@ -1792,9 +1809,55 @@ class ChatShellScreen extends HookConsumerWidget {
                           _RailIcon(
                             icon: Icons.admin_panel_settings_outlined,
                             selectedIcon: Icons.admin_panel_settings_rounded,
-                            tooltip: 'Quản trị & Cấp phát (IT Admin)',
-                            selected: navTab.value == 3,
-                            onTap: () => navTab.value = 3,
+                            tooltip: 'Mở WebAdmin (Trình duyệt)',
+                            selected: false,
+                            onTap: () async {
+                              final base = ref
+                                  .read(appPreferencesProvider)
+                                  .lanServerUrl
+                                  .trim()
+                                  .replaceAll(
+                                RegExp(r'/+$'),
+                                '',
+                              );
+                              final target = Uri.tryParse('$base/users');
+                              final allowed = target != null &&
+                                  target.userInfo.isEmpty &&
+                                  _isAllowedLanWebAdminUri(target);
+                              if (!allowed) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Địa chỉ WebAdmin không hợp lệ (chỉ chấp nhận HTTPS nội bộ): $base/users',
+                                    ),
+                                  ),
+                                );
+                                return;
+                              }
+                              final url = target.toString();
+                              try {
+                                if (Platform.isWindows) {
+                                  await Process.start(
+                                    'explorer.exe',
+                                    [url],
+                                    runInShell: false,
+                                  );
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Đã mở WebAdmin: $url')),
+                                    );
+                                  }
+                                  return;
+                                }
+                              } catch (_) {}
+                              await Clipboard.setData(ClipboardData(text: url));
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Đã sao chép đường dẫn WebAdmin: $url')),
+                                );
+                              }
+                            },
                           ),
                         const Spacer(),
                         _RailIcon(

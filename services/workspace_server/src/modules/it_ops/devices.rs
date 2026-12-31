@@ -35,11 +35,150 @@ use uuid::Uuid;
 #[derive(Debug, Default, Deserialize)]
 pub struct ListDevicesQuery {
     pub q: Option<String>,
-    pub online: Option<bool>,
-    pub vip: Option<bool>,
+    pub keyword: Option<String>,
+    pub online: Option<String>,
+    pub is_online: Option<String>,
+    pub status: Option<String>,
+    pub vip: Option<String>,
     pub group_guid: Option<String>,
+    pub version: Option<String>,
+    pub protocol_version: Option<String>,
+    pub sort_by: Option<String>,
+    pub order: Option<String>,
     pub page: Option<usize>,
+    pub current: Option<usize>,
     pub page_size: Option<usize>,
+    pub size: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeviceStatusFilter {
+    Online,
+    Offline,
+    Disabled,
+    Enabled,
+}
+
+fn parse_opt_bool_filter(raw: Option<&str>, field: &str) -> Result<Option<bool>, AppError> {
+    let Some(val) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "" | "all" => Ok(None),
+        "true" | "1" => Ok(Some(true)),
+        "false" | "0" => Ok(Some(false)),
+        _ => Err(AppError::BadRequest(format!("invalid {field} filter"))),
+    }
+}
+
+fn parse_vip_filter(raw: Option<&str>) -> Result<Option<bool>, AppError> {
+    let Some(val) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "" | "all" => Ok(None),
+        "vip" | "true" | "1" => Ok(Some(true)),
+        "normal" | "false" | "0" => Ok(Some(false)),
+        _ => Err(AppError::BadRequest("invalid vip filter".to_string())),
+    }
+}
+
+fn parse_status_filter(raw: Option<&str>) -> Result<Option<DeviceStatusFilter>, AppError> {
+    let Some(val) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "" | "all" => Ok(None),
+        "online" | "1" => Ok(Some(DeviceStatusFilter::Online)),
+        "offline" | "0" => Ok(Some(DeviceStatusFilter::Offline)),
+        "disabled" => Ok(Some(DeviceStatusFilter::Disabled)),
+        "enabled" | "active" => Ok(Some(DeviceStatusFilter::Enabled)),
+        _ => Err(AppError::BadRequest("invalid status filter".to_string())),
+    }
+}
+
+struct DeviceListRow {
+    device_code: String,
+    machine_guid: String,
+    hostname: String,
+    os: String,
+    cpu: String,
+    memory: String,
+    username: String,
+    agent_version: String,
+    protocol_version: String,
+    ip_address: String,
+    note: String,
+    is_online: bool,
+    is_vip: bool,
+    disabled: bool,
+    hardware_info: serde_json::Value,
+    network_info: serde_json::Value,
+    last_seen_at: Option<chrono::DateTime<Utc>>,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+    group_guids: Vec<String>,
+    group_guid: String,
+    group_name: String,
+}
+
+impl DeviceListRow {
+    fn sort_name(&self) -> String {
+        let trimmed = self.hostname.trim();
+        if trimmed.is_empty() {
+            self.device_code.to_ascii_lowercase()
+        } else {
+            trimmed.to_ascii_lowercase()
+        }
+    }
+
+    fn into_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "device_code": self.device_code,
+            "machine_guid": self.machine_guid,
+            "hostname": self.hostname,
+            "os": self.os,
+            "cpu": self.cpu,
+            "memory": self.memory,
+            "username": self.username,
+            "agent_version": self.agent_version,
+            "version": self.agent_version,
+            "protocol_version": self.protocol_version,
+            "ip_address": self.ip_address,
+            "ip": self.ip_address,
+            "note": self.note,
+            "is_online": self.is_online,
+            "is_vip": self.is_vip,
+            "disabled": self.disabled,
+            "hardware_info": self.hardware_info,
+            "network_info": self.network_info,
+            "last_seen_at": self.last_seen_at,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "group_guid": self.group_guid,
+            "group_name": self.group_name,
+        })
+    }
+}
+
+fn resolve_device_groups(
+    device_code: &str,
+    members_by_device: &HashMap<String, Vec<String>>,
+    group_names: &HashMap<String, String>,
+) -> (Vec<String>, String, String) {
+    let mut guids = members_by_device
+        .get(device_code)
+        .cloned()
+        .unwrap_or_default();
+    guids.sort();
+    guids.dedup();
+    let group_guid = guids.first().cloned().unwrap_or_default();
+    let group_name = if group_guid.is_empty() {
+        String::new()
+    } else {
+        group_names.get(&group_guid).cloned().unwrap_or_default()
+    };
+    (guids, group_guid, group_name)
 }
 
 pub async fn list_devices(
@@ -48,58 +187,111 @@ pub async fn list_devices(
     Query(query): Query<ListDevicesQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::DevicesView).await?;
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query.page_size.unwrap_or(50).clamp(1, 200);
-    let needle = query.q.as_deref().unwrap_or("").trim().to_ascii_lowercase();
 
-    let (items, total) = match &state.store {
+    let online_filter = parse_opt_bool_filter(query.online.as_deref(), "online")?;
+    let is_online_filter = parse_opt_bool_filter(query.is_online.as_deref(), "is_online")?;
+    let status_filter = parse_status_filter(query.status.as_deref())?;
+    let vip_filter = parse_vip_filter(query.vip.as_deref())?;
+
+    let sort_by = query
+        .sort_by
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        sort_by.as_str(),
+        "" | "default"
+            | "hostname"
+            | "name"
+            | "device_code"
+            | "rustdesk_id"
+            | "id"
+            | "updated_at"
+            | "created_at"
+            | "status"
+    ) {
+        return Err(AppError::BadRequest(
+            "invalid sort_by parameter".to_string(),
+        ));
+    }
+
+    let order = query
+        .order
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(order.as_str(), "" | "asc" | "desc") {
+        return Err(AppError::BadRequest("invalid order parameter".to_string()));
+    }
+
+    let page = query.page.or(query.current).unwrap_or(1).max(1);
+    let page_size = query.page_size.or(query.size).unwrap_or(50).clamp(1, 200);
+    let needle = query
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| query.q.as_deref().map(str::trim))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let group_filter = query.group_guid.as_deref().unwrap_or("").trim();
+    let version_filter = query.version.as_deref().unwrap_or("").trim();
+    let proto_filter = query
+        .protocol_version
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    let all_rows: Vec<DeviceListRow> = match &state.store {
         DataStore::Memory(mem) => {
             let all = mem.list_managed_devices().await;
             let ops = mem.it_ops.read().await;
-            let mut filtered: Vec<serde_json::Value> = all
-                .into_iter()
-                .filter(|d| {
-                    if let Some(online) = query.online
-                        && (d.is_online || state.agent_hub.is_connected(&d.device_code)) != online
-                    {
-                        return false;
-                    }
-                    if let Some(vip) = query.vip
-                        && d.is_vip != vip
-                    {
-                        return false;
-                    }
-                    if let Some(ref g) = query.group_guid
-                        && !g.trim().is_empty()
-                        && !ops
-                            .device_group_members
-                            .contains(&(g.trim().to_string(), d.device_code.clone()))
-                    {
-                        return false;
-                    }
-                    needle.is_empty()
-                        || d.device_code.to_ascii_lowercase().contains(&needle)
-                        || d.hostname.to_ascii_lowercase().contains(&needle)
-                        || d.note.to_ascii_lowercase().contains(&needle)
-                        || d.ip_address.to_ascii_lowercase().contains(&needle)
-                })
-                .map(|mut d| {
-                    if state.agent_hub.is_connected(&d.device_code) {
-                        d.is_online = true;
-                    }
-                    serde_json::to_value(d).unwrap_or_default()
-                })
+            let group_names: HashMap<String, String> = ops
+                .device_groups
+                .iter()
+                .map(|(guid, g)| (guid.clone(), g.name.clone()))
                 .collect();
-            let total = filtered.len();
-            let start = (page - 1) * page_size;
-            let page_items = if start < total {
-                filtered
-                    .drain(start..(start + page_size).min(total))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            (page_items, total as i64)
+            let mut members_by_device: HashMap<String, Vec<String>> = HashMap::new();
+            for (gg, dc) in &ops.device_group_members {
+                members_by_device
+                    .entry(dc.clone())
+                    .or_default()
+                    .push(gg.clone());
+            }
+            all.into_iter()
+                .map(|d| {
+                    let is_online = d.is_online || state.agent_hub.is_connected(&d.device_code);
+                    let (group_guids, group_guid, group_name) =
+                        resolve_device_groups(&d.device_code, &members_by_device, &group_names);
+                    DeviceListRow {
+                        device_code: d.device_code,
+                        machine_guid: d.machine_guid,
+                        hostname: d.hostname,
+                        os: d.os,
+                        cpu: d.cpu,
+                        memory: d.memory,
+                        username: d.username,
+                        agent_version: d.agent_version,
+                        protocol_version: d.protocol_version,
+                        ip_address: d.ip_address,
+                        note: d.note,
+                        is_online,
+                        is_vip: d.is_vip,
+                        disabled: d.disabled,
+                        hardware_info: d.hardware_info,
+                        network_info: d.network_info,
+                        last_seen_at: Some(d.last_seen_at),
+                        created_at: d.created_at,
+                        updated_at: d.updated_at,
+                        group_guids,
+                        group_guid,
+                        group_name,
+                    }
+                })
+                .collect()
         }
         DataStore::Postgres(pool) => {
             let rows = sqlx::query(
@@ -112,84 +304,158 @@ pub async fn list_devices(
             .fetch_all(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
-            let group_members: Vec<(String, String)> = if query.group_guid.is_some() {
+            let groups: Vec<(String, String)> =
+                sqlx::query_as("SELECT guid, name FROM device_groups")
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default();
+            let group_names: HashMap<String, String> = groups.into_iter().collect();
+            let group_members: Vec<(String, String)> =
                 sqlx::query_as("SELECT group_guid, device_code FROM device_group_members")
                     .fetch_all(pool)
                     .await
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let mut filtered: Vec<serde_json::Value> = rows
-                .into_iter()
-                .filter_map(|r| {
+                    .unwrap_or_default();
+            let mut members_by_device: HashMap<String, Vec<String>> = HashMap::new();
+            for (gg, dc) in group_members {
+                members_by_device.entry(dc).or_default().push(gg);
+            }
+            rows.into_iter()
+                .map(|r| {
                     let code: String = r.get("device_code");
-                    let hostname: String = r.get("hostname");
-                    let note: String = r.get("note");
-                    let ip: String = r.get("ip_address");
                     let is_online: bool =
                         r.get::<bool, _>("is_online") || state.agent_hub.is_connected(&code);
-                    let is_vip: bool = r.get("is_vip");
-                    if let Some(o) = query.online
-                        && is_online != o
-                    {
-                        return None;
+                    let (group_guids, group_guid, group_name) =
+                        resolve_device_groups(&code, &members_by_device, &group_names);
+                    DeviceListRow {
+                        device_code: code,
+                        machine_guid: r.get("machine_guid"),
+                        hostname: r.get("hostname"),
+                        os: r.get("os"),
+                        cpu: r.get("cpu"),
+                        memory: r.get("memory"),
+                        username: r.get("username"),
+                        agent_version: r.get("agent_version"),
+                        protocol_version: r.get("protocol_version"),
+                        ip_address: r.get("ip_address"),
+                        note: r.get("note"),
+                        is_online,
+                        is_vip: r.get("is_vip"),
+                        disabled: r.get("disabled"),
+                        hardware_info: r.get("hardware_info"),
+                        network_info: r.get("network_info"),
+                        last_seen_at: r.get("last_seen_at"),
+                        created_at: r.get("created_at"),
+                        updated_at: r.get("updated_at"),
+                        group_guids,
+                        group_guid,
+                        group_name,
                     }
-                    if let Some(v) = query.vip
-                        && is_vip != v
-                    {
-                        return None;
-                    }
-                    if let Some(ref g) = query.group_guid
-                        && !g.trim().is_empty()
-                        && !group_members
-                            .iter()
-                            .any(|(gg, dc)| gg == g.trim() && dc == &code)
-                    {
-                        return None;
-                    }
-                    if !needle.is_empty()
-                        && !code.to_ascii_lowercase().contains(&needle)
-                        && !hostname.to_ascii_lowercase().contains(&needle)
-                        && !note.to_ascii_lowercase().contains(&needle)
-                        && !ip.to_ascii_lowercase().contains(&needle)
-                    {
-                        return None;
-                    }
-                    Some(serde_json::json!({
-                        "device_code": code,
-                        "machine_guid": r.get::<String, _>("machine_guid"),
-                        "hostname": hostname,
-                        "os": r.get::<String, _>("os"),
-                        "cpu": r.get::<String, _>("cpu"),
-                        "memory": r.get::<String, _>("memory"),
-                        "username": r.get::<String, _>("username"),
-                        "agent_version": r.get::<String, _>("agent_version"),
-                        "protocol_version": r.get::<String, _>("protocol_version"),
-                        "ip_address": ip,
-                        "note": note,
-                        "is_online": is_online,
-                        "is_vip": is_vip,
-                        "disabled": r.get::<bool, _>("disabled"),
-                        "hardware_info": r.get::<serde_json::Value, _>("hardware_info"),
-                        "network_info": r.get::<serde_json::Value, _>("network_info"),
-                        "last_seen_at": r.get::<Option<chrono::DateTime<Utc>>, _>("last_seen_at"),
-                        "created_at": r.get::<chrono::DateTime<Utc>, _>("created_at"),
-                        "updated_at": r.get::<chrono::DateTime<Utc>, _>("updated_at"),
-                    }))
                 })
-                .collect();
-            let total = filtered.len();
-            let start = (page - 1) * page_size;
-            let page_items = if start < total {
-                filtered
-                    .drain(start..(start + page_size).min(total))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            (page_items, total as i64)
+                .collect()
         }
+    };
+
+    let mut filtered: Vec<DeviceListRow> = all_rows
+        .into_iter()
+        .filter(|d| {
+            if let Some(online) = online_filter
+                && d.is_online != online
+            {
+                return false;
+            }
+            if let Some(online) = is_online_filter
+                && d.is_online != online
+            {
+                return false;
+            }
+            if let Some(status) = status_filter {
+                let matched = match status {
+                    DeviceStatusFilter::Online => d.is_online,
+                    DeviceStatusFilter::Offline => !d.is_online,
+                    DeviceStatusFilter::Disabled => d.disabled,
+                    DeviceStatusFilter::Enabled => !d.disabled,
+                };
+                if !matched {
+                    return false;
+                }
+            }
+            if let Some(vip) = vip_filter
+                && d.is_vip != vip
+            {
+                return false;
+            }
+            if !group_filter.is_empty() {
+                if matches!(group_filter, "null" | "unassigned") {
+                    if !d.group_guids.is_empty() {
+                        return false;
+                    }
+                } else if !d.group_guids.iter().any(|g| g == group_filter) {
+                    return false;
+                }
+            }
+            if !version_filter.is_empty() {
+                if matches!(version_filter, "unknown" | "empty") {
+                    if !d.agent_version.trim().is_empty() {
+                        return false;
+                    }
+                } else if d.agent_version.trim() != version_filter {
+                    return false;
+                }
+            }
+            if !proto_filter.is_empty() {
+                let row_proto = d.protocol_version.trim().to_ascii_lowercase();
+                let matches_proto = row_proto == proto_filter
+                    || (proto_filter == "v2-cleanroom" && row_proto == "v2-workspace");
+                if !matches_proto {
+                    return false;
+                }
+            }
+            needle.is_empty()
+                || d.device_code.to_ascii_lowercase().contains(&needle)
+                || d.hostname.to_ascii_lowercase().contains(&needle)
+                || d.username.to_ascii_lowercase().contains(&needle)
+                || d.note.to_ascii_lowercase().contains(&needle)
+                || d.ip_address.to_ascii_lowercase().contains(&needle)
+        })
+        .collect();
+
+    if sort_by.is_empty() || sort_by == "default" {
+        filtered.sort_by(|a, b| {
+            b.is_online
+                .cmp(&a.is_online)
+                .then_with(|| a.sort_name().cmp(&b.sort_name()))
+                .then_with(|| a.device_code.cmp(&b.device_code))
+        });
+    } else {
+        let is_desc = match order.as_str() {
+            "desc" => true,
+            "asc" => false,
+            _ => matches!(sort_by.as_str(), "updated_at" | "created_at" | "status"),
+        };
+        filtered.sort_by(|a, b| {
+            let cmp = match sort_by.as_str() {
+                "hostname" | "name" => a.sort_name().cmp(&b.sort_name()),
+                "device_code" | "rustdesk_id" | "id" => a.device_code.cmp(&b.device_code),
+                "updated_at" => a.updated_at.cmp(&b.updated_at),
+                "created_at" => a.created_at.cmp(&b.created_at),
+                "status" => a.is_online.cmp(&b.is_online),
+                _ => std::cmp::Ordering::Equal,
+            };
+            let ordered = if is_desc { cmp.reverse() } else { cmp };
+            ordered.then_with(|| a.device_code.cmp(&b.device_code))
+        });
+    }
+
+    let total = filtered.len() as i64;
+    let start = (page - 1) * page_size;
+    let items: Vec<serde_json::Value> = if start < filtered.len() {
+        let end = (start + page_size).min(filtered.len());
+        filtered
+            .drain(start..end)
+            .map(DeviceListRow::into_json)
+            .collect()
+    } else {
+        Vec::new()
     };
 
     Ok(admin_ok(
@@ -198,6 +464,8 @@ pub async fn list_devices(
             "total": total,
             "page": page,
             "page_size": page_size,
+            "current": page,
+            "size": page_size,
         }),
         "ok",
     ))
@@ -479,7 +747,7 @@ pub async fn set_vip_access(
     Path(id): Path<String>,
     Json(req): Json<SetVipAccessBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::DevicesVipOverride).await?;
+    require_perm(&state, claims.sub, Permission::DevicesVipManage).await?;
     let code = validate_safe_device_code(&id)?;
     let dir = super::user_ref::load_user_directory(&state.store).await?;
     let mut resolved_uuids: Vec<Uuid> = Vec::new();
@@ -987,7 +1255,7 @@ pub async fn admin_audit_list(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ViewAuditLogs).await?;
+    require_perm(&state, claims.sub, Permission::AuditView).await?;
     let page = query_audit_logs(
         &state.store,
         &AuditQueryFilter {
@@ -1003,7 +1271,7 @@ pub async fn admin_file_transfer_list(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ViewAuditLogs).await?;
+    require_perm(&state, claims.sub, Permission::AuditView).await?;
     let list: Vec<serde_json::Value> = match &state.store {
         DataStore::Memory(mem) => {
             let ops = mem.it_ops.read().await;

@@ -8,18 +8,21 @@ enum UserRole { admin, departmentHead, doctor, nurse, staff }
 enum PresenceStatus { online, onDuty, busy, offline }
 
 enum AppPermission {
-  manageUsers,
-  manageDepartments,
-  managePositions,
-  viewAuditLogs,
-  broadcastAllHospital,
-  createDepartmentRoom,
-  createGroupChat,
-  sendUrgentAlert,
-  viewAllUsers,
+  usersManage,
+  usersManageAdmin,
+  departmentsManage,
+  positionsManage,
+  auditView,
+  directoryViewAll,
+  chatBroadcastAll,
+  chatCreateDeptRoom,
+  chatCreateGroup,
+  chatSendUrgent,
+  dashboardView,
   devicesView,
   devicesControl,
   devicesVipOverride,
+  devicesVipManage,
   deviceGroupsManage,
   sessionsView,
   jobsManage,
@@ -34,18 +37,21 @@ enum AppPermission {
 
 extension AppPermissionX on AppPermission {
   String get wireValue => switch (this) {
-    AppPermission.manageUsers => 'manage_users',
-    AppPermission.manageDepartments => 'manage_departments',
-    AppPermission.managePositions => 'manage_positions',
-    AppPermission.viewAuditLogs => 'view_audit_logs',
-    AppPermission.broadcastAllHospital => 'broadcast_all_hospital',
-    AppPermission.createDepartmentRoom => 'create_department_room',
-    AppPermission.createGroupChat => 'create_group_chat',
-    AppPermission.sendUrgentAlert => 'send_urgent_alert',
-    AppPermission.viewAllUsers => 'view_all_users',
+    AppPermission.usersManage => 'users:manage',
+    AppPermission.usersManageAdmin => 'users:manage_admin',
+    AppPermission.departmentsManage => 'departments:manage',
+    AppPermission.positionsManage => 'positions:manage',
+    AppPermission.auditView => 'audit:view',
+    AppPermission.directoryViewAll => 'directory:view_all',
+    AppPermission.chatBroadcastAll => 'chat:broadcast_all',
+    AppPermission.chatCreateDeptRoom => 'chat:create_dept_room',
+    AppPermission.chatCreateGroup => 'chat:create_group',
+    AppPermission.chatSendUrgent => 'chat:send_urgent',
+    AppPermission.dashboardView => 'dashboard:view',
     AppPermission.devicesView => 'devices:view',
     AppPermission.devicesControl => 'devices:control',
     AppPermission.devicesVipOverride => 'devices:vip_override',
+    AppPermission.devicesVipManage => 'devices:vip_manage',
     AppPermission.deviceGroupsManage => 'device_groups:manage',
     AppPermission.sessionsView => 'sessions:view',
     AppPermission.jobsManage => 'jobs:manage',
@@ -59,18 +65,21 @@ extension AppPermissionX on AppPermission {
   };
 
   String get label => switch (this) {
-    AppPermission.manageUsers => 'Quản lý tài khoản nhân viên',
-    AppPermission.manageDepartments => 'Quản lý Khoa / Phòng / Trung tâm',
-    AppPermission.managePositions => 'Quản lý chức vụ & phân quyền',
-    AppPermission.viewAuditLogs => 'Xem nhật ký kiểm toán (Audit Log)',
-    AppPermission.broadcastAllHospital => 'Gửi thông báo toàn bệnh viện',
-    AppPermission.createDepartmentRoom => 'Tạo phòng chat Khoa / Phòng',
-    AppPermission.createGroupChat => 'Tạo nhóm hội chẩn / trao đổi',
-    AppPermission.sendUrgentAlert => 'Gửi tin nhắn cảnh báo khẩn cấp',
-    AppPermission.viewAllUsers => 'Xem toàn bộ nhân viên bệnh viện',
+    AppPermission.usersManage => 'Quản lý tài khoản nhân viên',
+    AppPermission.usersManageAdmin => 'Quản lý tài khoản Quản trị (Admin / Super Admin)',
+    AppPermission.departmentsManage => 'Quản lý Khoa / Phòng / Trung tâm',
+    AppPermission.positionsManage => 'Quản lý vai trò RBAC',
+    AppPermission.auditView => 'Xem nhật ký kiểm toán (Audit Log)',
+    AppPermission.directoryViewAll => 'Xem toàn bộ nhân viên bệnh viện',
+    AppPermission.chatBroadcastAll => 'Gửi thông báo toàn bệnh viện',
+    AppPermission.chatCreateDeptRoom => 'Tạo phòng chat Khoa / Phòng',
+    AppPermission.chatCreateGroup => 'Tạo nhóm hội chẩn / trao đổi',
+    AppPermission.chatSendUrgent => 'Gửi tin nhắn cảnh báo khẩn cấp',
+    AppPermission.dashboardView => 'Xem tổng quan Dashboard CNTT',
     AppPermission.devicesView => 'Xem danh sách máy trạm',
     AppPermission.devicesControl => 'Điều khiển máy trạm từ xa',
     AppPermission.devicesVipOverride => 'Điều khiển máy trạm VIP',
+    AppPermission.devicesVipManage => 'Quản lý cờ & allowlist máy VIP',
     AppPermission.deviceGroupsManage => 'Quản lý nhóm máy trạm',
     AppPermission.sessionsView => 'Xem phiên điều khiển đang hoạt động',
     AppPermission.jobsManage => 'Quản lý triển khai phần mềm',
@@ -84,18 +93,21 @@ extension AppPermissionX on AppPermission {
   };
 
   String get shortLabel => switch (this) {
-    AppPermission.manageUsers => 'Quản lý NV',
-    AppPermission.manageDepartments => 'Quản lý đơn vị',
-    AppPermission.managePositions => 'Quản lý chức vụ',
-    AppPermission.viewAuditLogs => 'Audit Log',
-    AppPermission.broadcastAllHospital => 'TB toàn viện',
-    AppPermission.createDepartmentRoom => 'Tạo phòng đơn vị',
-    AppPermission.createGroupChat => 'Tạo nhóm',
-    AppPermission.sendUrgentAlert => 'Gửi khẩn',
-    AppPermission.viewAllUsers => 'Xem toàn viện',
+    AppPermission.usersManage => 'Quản lý NV',
+    AppPermission.usersManageAdmin => 'QL Admin',
+    AppPermission.departmentsManage => 'Quản lý đơn vị',
+    AppPermission.positionsManage => 'Quản lý vai trò',
+    AppPermission.auditView => 'Audit Log',
+    AppPermission.directoryViewAll => 'Xem toàn viện',
+    AppPermission.chatBroadcastAll => 'TB toàn viện',
+    AppPermission.chatCreateDeptRoom => 'Tạo phòng đơn vị',
+    AppPermission.chatCreateGroup => 'Tạo nhóm',
+    AppPermission.chatSendUrgent => 'Gửi khẩn',
+    AppPermission.dashboardView => 'Dashboard',
     AppPermission.devicesView => 'Xem máy',
     AppPermission.devicesControl => 'Điều khiển',
-    AppPermission.devicesVipOverride => 'Máy VIP',
+    AppPermission.devicesVipOverride => 'Vào VIP',
+    AppPermission.devicesVipManage => 'QL VIP',
     AppPermission.deviceGroupsManage => 'Nhóm máy',
     AppPermission.sessionsView => 'Phiên RC',
     AppPermission.jobsManage => 'Triển khai',
@@ -108,19 +120,22 @@ extension AppPermissionX on AppPermission {
     AppPermission.settingsManage => 'Cấu hình IT',
   };
 
-  static AppPermission? fromWire(String raw) => switch (raw) {
-    'manage_users' => AppPermission.manageUsers,
-    'manage_departments' => AppPermission.manageDepartments,
-    'manage_positions' => AppPermission.managePositions,
-    'view_audit_logs' => AppPermission.viewAuditLogs,
-    'broadcast_all_hospital' => AppPermission.broadcastAllHospital,
-    'create_department_room' => AppPermission.createDepartmentRoom,
-    'create_group_chat' => AppPermission.createGroupChat,
-    'send_urgent_alert' => AppPermission.sendUrgentAlert,
-    'view_all_users' => AppPermission.viewAllUsers,
+  static AppPermission? fromWire(String raw) => switch (raw.trim()) {
+    'users:manage' || 'manage_users' => AppPermission.usersManage,
+    'users:manage_admin' => AppPermission.usersManageAdmin,
+    'departments:manage' || 'manage_departments' => AppPermission.departmentsManage,
+    'positions:manage' || 'manage_positions' => AppPermission.positionsManage,
+    'audit:view' || 'view_audit_logs' => AppPermission.auditView,
+    'directory:view_all' || 'view_all_users' => AppPermission.directoryViewAll,
+    'chat:broadcast_all' || 'broadcast_all_hospital' => AppPermission.chatBroadcastAll,
+    'chat:create_dept_room' || 'create_department_room' => AppPermission.chatCreateDeptRoom,
+    'chat:create_group' || 'create_group_chat' => AppPermission.chatCreateGroup,
+    'chat:send_urgent' || 'send_urgent_alert' => AppPermission.chatSendUrgent,
+    'dashboard:view' => AppPermission.dashboardView,
     'devices:view' => AppPermission.devicesView,
     'devices:control' => AppPermission.devicesControl,
     'devices:vip_override' => AppPermission.devicesVipOverride,
+    'devices:vip_manage' => AppPermission.devicesVipManage,
     'device_groups:manage' => AppPermission.deviceGroupsManage,
     'sessions:view' => AppPermission.sessionsView,
     'jobs:manage' => AppPermission.jobsManage,
@@ -157,9 +172,9 @@ extension VisibilityScopeX on VisibilityScope {
     VisibilityScope.selectedDepartments => 'Danh sách đơn vị được chọn',
   };
 
-  static VisibilityScope fromWire(String raw) => switch (raw) {
+  static VisibilityScope fromWire(String raw) => switch (raw.trim()) {
     'all_hospital' => VisibilityScope.allHospital,
-    'department_tree' => VisibilityScope.departmentTree,
+    'department_tree' || 'department_subtree' => VisibilityScope.departmentTree,
     'selected_departments' => VisibilityScope.selectedDepartments,
     _ => VisibilityScope.sameDepartment,
   };
@@ -176,7 +191,11 @@ abstract class StaffUser with _$StaffUser {
     required UserRole role,
     @Default(PresenceStatus.offline) PresenceStatus presence,
     String? positionId,
+    @Default('') String positionCode,
     @Default('') String positionName,
+    @Default(100) int positionLevel,
+    @Default(false) bool isSuperAdmin,
+    @Default(false) bool totpEnabled,
     @Default(0) int avatarVersion,
     @Default(<AppPermission>[]) List<AppPermission> permissions,
     @Default(VisibilityScope.sameDepartment)
@@ -189,19 +208,25 @@ abstract class StaffUser with _$StaffUser {
 }
 
 extension StaffUserAccessX on StaffUser {
-  bool hasPermission(AppPermission perm) =>
-      role == UserRole.admin || permissions.contains(perm);
+  /// Strict role-only RBAC check (zero bypass via legacy `role`).
+  bool hasPermission(AppPermission perm) => permissions.contains(perm);
 
-  bool get canControlRemoteDevices =>
-      role == UserRole.admin || hasPermission(AppPermission.devicesControl);
+  bool get canControlRemoteDevices => hasPermission(AppPermission.devicesControl);
 
   bool get canViewDevices =>
       canControlRemoteDevices || hasPermission(AppPermission.devicesView);
 
   bool get canOpenAdminPortal =>
-      role == UserRole.admin ||
-      hasPermission(AppPermission.manageUsers) ||
-      hasPermission(AppPermission.manageDepartments) ||
-      hasPermission(AppPermission.managePositions) ||
-      hasPermission(AppPermission.viewAuditLogs);
+      hasPermission(AppPermission.usersManage) ||
+      hasPermission(AppPermission.departmentsManage) ||
+      hasPermission(AppPermission.positionsManage) ||
+      hasPermission(AppPermission.auditView) ||
+      hasPermission(AppPermission.settingsManage) ||
+      hasPermission(AppPermission.dashboardView) ||
+      hasPermission(AppPermission.devicesView) ||
+      hasPermission(AppPermission.supportManage) ||
+      hasPermission(AppPermission.jobsManage) ||
+      hasPermission(AppPermission.packagesManage) ||
+      hasPermission(AppPermission.itDutyManage) ||
+      hasPermission(AppPermission.tasksManage);
 }

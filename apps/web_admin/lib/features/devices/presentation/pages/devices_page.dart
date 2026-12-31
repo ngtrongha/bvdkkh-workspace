@@ -123,8 +123,8 @@ class _DevicesPageState extends State<DevicesPage> {
           status: _selectedStatus,
           vip: _selectedVip,
           version: _selectedVersion,
-          sortBy: sortBy,
-          sortOrder: order,
+          sortBy: sortBy ?? '',
+          sortOrder: order ?? '',
         ));
   }
 
@@ -146,8 +146,8 @@ class _DevicesPageState extends State<DevicesPage> {
           status: '',
           vip: 'all',
           version: '',
-          sortBy: null,
-          sortOrder: null,
+          sortBy: '',
+          sortOrder: '',
         ));
   }
 

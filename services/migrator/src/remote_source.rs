@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use shared_protocol::auth::{POS_ADMIN_IT, POS_IT_TECH, Permission};
+use shared_protocol::auth::{POS_ADMIN_IT, POS_IT_TECH, POS_STAFF, POS_SUPER_ADMIN, Permission};
 use sqlx::{PgPool, Postgres, Row, SqlitePool, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -498,21 +498,26 @@ async fn migrate_legacy_users(
             let new_id = deterministic_legacy_uuid(&format!("user:{key_code}"));
             let employee_code = username.trim().to_uppercase();
             let raw_username_lower = username.trim().to_ascii_lowercase();
-            let is_admin = j_bool(&row, "is_admin")
-                || j_bool(&row, "is_super_admin")
-                || matches!(raw_username_lower.as_str(), "admin" | "root");
+            let is_super = j_bool(&row, "is_super_admin")
+                || matches!(raw_username_lower.as_str(), "admin" | "root" | "admin001")
+                || legacy_id == 1;
+            let is_admin = is_super || j_bool(&row, "is_admin");
             let role = if is_admin { "admin" } else { "staff" };
             let custom_perms = if is_admin {
                 Vec::new()
             } else {
                 parse_legacy_permissions(&j_str(&row, "permissions"))
             };
-            let pos_id = if is_admin {
+            let pos_id = if is_super {
+                POS_SUPER_ADMIN
+            } else if is_admin {
                 POS_ADMIN_IT
             } else if !custom_perms.is_empty() {
                 ensure_legacy_custom_position(tx, &custom_perms).await?
-            } else {
+            } else if j_bool(&row, "it_duty_eligible") {
                 POS_IT_TECH
+            } else {
+                POS_STAFF
             };
 
             let raw_pw_hash = j_str(&row, "password").trim().to_string();

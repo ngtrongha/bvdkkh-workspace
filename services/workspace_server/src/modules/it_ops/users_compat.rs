@@ -1,15 +1,18 @@
 //! WebAdmin `/admin/users/*` compatibility layer backed by PostgreSQL `users` / `positions`
-//! (and `MemoryStore` for tests). Enforces `Permission::ManageUsers` on every endpoint,
-//! uses Argon2id for passwords, encrypts TOTP secrets via `EnvelopeEncryptor`, and never
-//! exposes `password_hash` or `tfa_secret`.
+//! (and `MemoryStore` for tests). Enforces strict role-only RBAC (`users:manage` + hierarchy
+//! guards + `users:manage_admin` for privileged accounts), uses Argon2id for passwords,
+//! encrypts TOTP secrets via `EnvelopeEncryptor`, and never creates `WA_PERM_*` positions.
 
 use super::{admin_ok, require_perm};
 use crate::error::AppError;
 use crate::modules::access::{
-    build_connected_user_meta, load_all_departments_cached, parse_opt_uuid_list_json,
-    parse_permissions_json, permissions_to_json, resolve_user_access, uuid_list_to_json,
+    assert_can_assign_position, assert_can_manage_target_user, build_connected_user_meta,
+    count_active_super_admins, derive_legacy_role_from_position, load_all_departments_cached,
+    load_position_by_id, parse_opt_uuid_list_json, parse_permissions_json,
+    position_requires_mandatory_2fa, resolve_user_access, uuid_list_to_json,
 };
 use crate::modules::audit::record_audit_event_ex;
+use crate::modules::auth::{encrypt_totp_secret, generate_totp_secret_and_url, verify_totp_code};
 use crate::security::{RequireAuth, hash_password_async, sha256_hex};
 use crate::state::AppState;
 use crate::store::DataStore;
@@ -19,111 +22,16 @@ use axum::{
     extract::{Query, State},
 };
 use chrono::{DateTime, Duration, Utc};
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::Deserialize;
-use sha1::Sha1;
 use shared_protocol::auth::{
-    AccountStatus, AuditCategory, AuditOutcome, AuditSeverity, POS_ADMIN_IT, Permission, UserRole,
-    VisibilityScope,
+    AccountStatus, AuditCategory, AuditOutcome, AuditSeverity, POS_ADMIN_IT, POS_STAFF,
+    POS_SUPER_ADMIN, Permission, VisibilityScope,
 };
 use shared_protocol::crypto::normalize_vietnamese;
 use shared_protocol::documents::{DEFAULT_STORAGE_QUOTA_BYTES, MAX_STORAGE_QUOTA_BYTES};
 use sqlx::Row;
 use uuid::Uuid;
-
-const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-fn base32_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity((data.len() * 8).div_ceil(5));
-    let mut buf: u16 = 0;
-    let mut bits: u8 = 0;
-    for &b in data {
-        buf = (buf << 8) | u16::from(b);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            let idx = ((buf >> bits) & 0x1F) as usize;
-            out.push(BASE32_ALPHABET[idx] as char);
-        }
-    }
-    if bits > 0 {
-        let idx = ((buf << (5 - bits)) & 0x1F) as usize;
-        out.push(BASE32_ALPHABET[idx] as char);
-    }
-    out
-}
-
-fn base32_decode(encoded: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut buf: u16 = 0;
-    let mut bits: u8 = 0;
-    for ch in encoded.bytes() {
-        if ch == b'=' || ch.is_ascii_whitespace() || ch == b'-' {
-            continue;
-        }
-        let upper = ch.to_ascii_uppercase();
-        let val = match upper {
-            b'A'..=b'Z' => upper - b'A',
-            b'2'..=b'7' => 26 + (upper - b'2'),
-            _ => return None,
-        };
-        buf = (buf << 5) | u16::from(val);
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn totp_code_at(secret: &[u8], counter: u64) -> String {
-    let mut mac = Hmac::<Sha1>::new_from_slice(secret).expect("HMAC-SHA1 accepts any key len");
-    mac.update(&counter.to_be_bytes());
-    let digest = mac.finalize().into_bytes();
-    let offset = (digest[19] & 0x0F) as usize;
-    let bin = (u32::from(digest[offset] & 0x7F) << 24)
-        | (u32::from(digest[offset + 1]) << 16)
-        | (u32::from(digest[offset + 2]) << 8)
-        | u32::from(digest[offset + 3]);
-    format!("{:06}", bin % 1_000_000)
-}
-
-/// Verifies a 6-digit RFC 6238 TOTP code against a Base32 secret (±1 30s window, constant-time).
-pub fn verify_totp_code(secret_b32: &str, code: &str) -> bool {
-    let trimmed = code.trim();
-    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let Some(secret) = base32_decode(secret_b32) else {
-        return false;
-    };
-    if secret.is_empty() {
-        return false;
-    }
-    let now_step = Utc::now().timestamp().max(0) as u64 / 30;
-    let mut matched = 0u8;
-    for delta in [-1i64, 0, 1] {
-        let step = (now_step as i64 + delta).max(0) as u64;
-        let expected = totp_code_at(&secret, step);
-        if constant_time_eq(expected.as_bytes(), trimmed.as_bytes()) {
-            matched |= 1;
-        }
-    }
-    matched == 1
-}
 
 fn status_from_web_int(raw: i32) -> AccountStatus {
     match raw {
@@ -143,79 +51,6 @@ fn status_to_web_int(status: AccountStatus) -> i32 {
 
 fn format_web_ts(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-fn url_encode_component(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn encrypt_totp_secret(state: &AppState, secret_b32: &str) -> Result<Vec<u8>, AppError> {
-    let payload = state
-        .security
-        .envelope
-        .encrypt(secret_b32.trim().as_bytes())?;
-    serde_json::to_vec(&payload).map_err(|e| AppError::Internal(format!("totp encode: {e}")))
-}
-
-async fn resolve_or_create_pg_position(
-    pool: &sqlx::PgPool,
-    perms: &[String],
-) -> Result<Option<Uuid>, AppError> {
-    let mut parsed: Vec<Permission> = perms
-        .iter()
-        .filter_map(|p| Permission::from_str_opt(p.trim()))
-        .collect();
-    parsed.sort_by_key(|p| p.as_str());
-    parsed.dedup();
-    if parsed.is_empty() {
-        return Ok(None);
-    }
-    let code = format!(
-        "WA_PERM_{}",
-        &sha256_hex(
-            parsed
-                .iter()
-                .map(Permission::as_str)
-                .collect::<Vec<_>>()
-                .join(",")
-                .as_bytes()
-        )[..12]
-    );
-    if let Some(id) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM positions WHERE code = $1")
-        .bind(&code)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-    {
-        return Ok(Some(id));
-    }
-    let id = Uuid::now_v7();
-    let perms_json = permissions_to_json(&parsed);
-    let inserted = sqlx::query_scalar::<_, Uuid>(
-        r#"
-        INSERT INTO positions (id, code, name, description, default_visibility_scope, permissions, is_system, updated_at)
-        VALUES ($1, $2, $3, 'WebAdmin custom permission set', $4, $5, FALSE, NOW())
-        ON CONFLICT (code) DO UPDATE SET permissions = EXCLUDED.permissions
-        RETURNING id
-        "#,
-    )
-    .bind(id)
-    .bind(&code)
-    .bind(format!("Quyền tùy chỉnh ({code})"))
-    .bind(VisibilityScope::SameDepartment.as_str())
-    .bind(perms_json)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok(Some(inserted))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -255,7 +90,9 @@ struct WebUserDto {
     note: String,
     role: &'static str,
     position_id: Option<String>,
+    position_code: String,
     position_name: String,
+    position_level: i32,
     visibility_scope_override: Option<&'static str>,
     visible_department_ids_override: Option<Vec<String>>,
     effective_visibility_scope: &'static str,
@@ -274,33 +111,12 @@ struct WebUserDto {
     created_at: String,
 }
 
-async fn caller_is_super_admin(store: &DataStore, user_id: Uuid) -> Result<bool, AppError> {
-    match store {
-        DataStore::Memory(mem) => Ok(mem.is_user_super_admin(user_id).await),
-        DataStore::Postgres(pool) => {
-            let is_super: Option<bool> = sqlx::query_scalar(
-                r#"SELECT (role IN ('admin', 'super_admin')
-                           AND (COALESCE(is_super_admin, FALSE) = TRUE
-                                OR UPPER(employee_code) = 'ADMIN001'
-                                OR legacy_remote_user_id = 1))
-                   FROM users
-                   WHERE id = $1"#,
-            )
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-            Ok(is_super.unwrap_or(false))
-        }
-    }
-}
-
 pub async fn list_users(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
     Query(query): Query<ListUsersQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ManageUsers).await?;
+    require_perm(&state, claims.sub, Permission::UsersManage).await?;
 
     let current = query.current.unwrap_or(1).max(1);
     let size = query.size.unwrap_or(10).clamp(1, 200);
@@ -331,8 +147,8 @@ pub async fn list_users(
             .await
             .into_iter()
             .map(|u| {
-                let is_admin = u.role.is_admin();
-                let is_super = is_admin && u.is_super_admin;
+                let is_super = u.is_super_admin;
+                let is_admin = u.position_level <= 10 || is_super;
                 WebUserDto {
                     id: u.legacy_id,
                     uuid: u.id.to_string(),
@@ -345,7 +161,9 @@ pub async fn list_users(
                     note: u.note,
                     role: u.role.as_str(),
                     position_id: u.position_id.map(|id| id.to_string()),
+                    position_code: u.position_code,
                     position_name: u.position_name,
+                    position_level: u.position_level,
                     visibility_scope_override: u.visibility_scope_override.map(|s| s.as_str()),
                     visible_department_ids_override: u
                         .visible_department_ids_override
@@ -378,8 +196,10 @@ pub async fn list_users(
                        u.employee_code, u.full_name, COALESCE(u.title, '') AS title,
                        u.email, u.note,
                        u.department_id, COALESCE(d.name, '') AS department_name,
-                       u.role, COALESCE(u.is_super_admin, FALSE) AS is_super_admin,
-                       u.position_id, COALESCE(p.name, '') AS position_name,
+                       u.role, u.position_id,
+                       COALESCE(p.code, '') AS position_code,
+                       COALESCE(p.name, '') AS position_name,
+                       COALESCE(p.level, 100) AS position_level,
                        u.visibility_scope_override, u.visible_department_ids_override,
                        p.default_visibility_scope AS pos_scope,
                        u.storage_quota_bytes,
@@ -404,26 +224,25 @@ pub async fn list_users(
                 .map(|r| {
                     let legacy_id: i32 = r.get("legacy_id");
                     let employee_code: String = r.get("employee_code");
-                    let role = UserRole::from_db_str(&r.get::<String, _>("role"));
-                    let is_admin = role.is_admin();
-                    let db_is_super: bool = r.get("is_super_admin");
-                    let is_super = is_admin
-                        && (db_is_super
-                            || employee_code.eq_ignore_ascii_case("ADMIN001")
-                            || legacy_id == 1);
+                    let position_code: String = r.get("position_code");
+                    let position_level: i32 = r.get("position_level");
+                    let role = derive_legacy_role_from_position(&position_code, position_level);
                     let pos_perms: Option<serde_json::Value> = r.get("pos_permissions");
                     let parsed_perms = pos_perms
                         .as_ref()
                         .map(parse_permissions_json)
                         .unwrap_or_default();
-                    let has_view_all = parsed_perms.contains(&Permission::ViewAllUsers);
+                    let is_super = position_code == "SUPER_ADMIN"
+                        || parsed_perms.contains(&Permission::UsersManageAdmin);
+                    let is_admin = position_level <= 10 || is_super;
+                    let has_view_all = parsed_perms.contains(&Permission::DirectoryViewAll);
                     let scope_override = r
                         .get::<Option<String>, _>("visibility_scope_override")
                         .map(|s| VisibilityScope::from_db_str(&s));
                     let pos_scope = r
                         .get::<Option<String>, _>("pos_scope")
                         .map(|s| VisibilityScope::from_db_str(&s));
-                    let effective_scope = if is_admin || has_view_all {
+                    let effective_scope = if has_view_all {
                         VisibilityScope::AllHospital
                     } else {
                         scope_override
@@ -432,14 +251,10 @@ pub async fn list_users(
                     };
                     let override_ids_val: Option<serde_json::Value> =
                         r.get("visible_department_ids_override");
-                    let perms = if is_admin {
-                        vec!["*".to_string()]
-                    } else {
-                        parsed_perms
-                            .into_iter()
-                            .map(|p| p.as_str().to_string())
-                            .collect()
-                    };
+                    let perms: Vec<String> = parsed_perms
+                        .into_iter()
+                        .map(|p| p.as_str().to_string())
+                        .collect();
                     let status = AccountStatus::from_db_str(&r.get::<String, _>("status"));
                     let totp_enabled: bool = r.get("totp_enabled");
                     WebUserDto {
@@ -456,7 +271,9 @@ pub async fn list_users(
                         position_id: r
                             .get::<Option<Uuid>, _>("position_id")
                             .map(|id| id.to_string()),
+                        position_code,
                         position_name: r.get("position_name"),
+                        position_level,
                         visibility_scope_override: scope_override.map(|s| s.as_str()),
                         visible_department_ids_override: parse_opt_uuid_list_json(
                             override_ids_val.as_ref(),
@@ -664,15 +481,23 @@ pub async fn add_user(
     RequireAuth(claims): RequireAuth,
     Json(body): Json<AddUserBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_perm(&state, claims.sub, Permission::UsersManage).await?;
 
-    let wants_super = body.is_admin && body.is_super_admin;
-    if wants_super && !caller_is_super_admin(&state.store, claims.sub).await? {
-        return Err(AppError::Forbidden(
-            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền cấp quyền Super Admin"
-                .to_string(),
-        ));
-    }
+    // Strict role-only RBAC: resolve single mandatory position_id; ignore per-user permissions array.
+    let target_position_id = body.position_id.unwrap_or({
+        if body.is_admin && body.is_super_admin {
+            POS_SUPER_ADMIN
+        } else if body.is_admin {
+            POS_ADMIN_IT
+        } else {
+            POS_STAFF
+        }
+    });
+    let target_pos = load_position_by_id(&state, target_position_id).await?;
+    assert_can_assign_position(&caller, &target_pos)?;
+    let derived_role = derive_legacy_role_from_position(&target_pos.code, target_pos.level);
+    let target_is_super = target_pos.code == "SUPER_ADMIN";
+    let target_is_admin = target_pos.level <= 10 || target_is_super;
 
     let employee_code = body.username.trim().to_ascii_uppercase();
     if employee_code.is_empty() || employee_code.len() > 64 {
@@ -689,7 +514,7 @@ pub async fn add_user(
         ));
     }
     let scope_override = parse_opt_visibility_scope(body.visibility_scope_override.as_deref());
-    let parsed_role = body.role.as_deref().map(UserRole::from_db_str);
+    let parsed_role = Some(derived_role);
 
     let (password_hash, activation_plain, activation_hash_pair) = if body.use_activation_code {
         let code = generate_activation_code();
@@ -744,14 +569,14 @@ pub async fn add_user(
                 department_name: body.department,
                 note: body.note,
                 role: parsed_role,
-                position_id: body.position_id,
+                position_id: Some(target_position_id),
                 visibility_scope_override: scope_override,
                 visible_department_ids_override: body.visible_department_ids_override.clone(),
                 storage_quota_bytes: Some(storage_quota_bytes),
-                is_admin: body.is_admin,
-                is_super_admin: wants_super,
+                is_admin: target_is_admin,
+                is_super_admin: target_is_super,
                 it_duty_eligible: body.it_duty_eligible,
-                permissions: body.permissions,
+                permissions: Vec::new(),
                 status,
                 totp_enabled,
                 totp_secret_enc,
@@ -797,18 +622,8 @@ pub async fn add_user(
                 }
             };
 
-            let position_id = if let Some(pid) = body.position_id {
-                Some(pid)
-            } else if body.is_admin {
-                Some(POS_ADMIN_IT)
-            } else {
-                resolve_or_create_pg_position(pool, &body.permissions).await?
-            };
-            let role = if body.is_admin {
-                UserRole::Admin
-            } else {
-                parsed_role.unwrap_or(UserRole::Staff)
-            };
+            let position_id = target_position_id;
+            let role = derived_role;
             let user_id = Uuid::now_v7();
             let full_norm = normalize_vietnamese(&full_name);
             let scope_ov_str = scope_override.map(|s| s.as_str().to_string());
@@ -843,7 +658,7 @@ pub async fn add_user(
             .bind(body.title.trim())
             .bind(dept_id)
             .bind(role.as_str())
-            .bind(wants_super)
+            .bind(target_is_super)
             .bind(status.as_str())
             .bind(totp_secret_enc.as_deref())
             .bind(totp_enabled)
@@ -913,8 +728,8 @@ pub async fn add_user(
         serde_json::json!({
             "employee_code": employee_code,
             "legacy_id": legacy_id,
-            "is_admin": body.is_admin,
-            "is_super_admin": wants_super,
+            "position_id": target_position_id,
+            "position_code": target_pos.code,
             "use_activation_code": body.use_activation_code,
         }),
     )
@@ -964,7 +779,7 @@ pub async fn edit_user(
     RequireAuth(claims): RequireAuth,
     Json(body): Json<EditUserBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_perm(&state, claims.sub, Permission::UsersManage).await?;
 
     let password_hash = match body.password.as_deref() {
         Some(pw) if !pw.is_empty() => Some(hash_password_async(pw.to_string()).await?),
@@ -995,14 +810,6 @@ pub async fn edit_user(
 
     let status_opt = body.status.map(status_from_web_int);
 
-    let caller_super = caller_is_super_admin(&state.store, claims.sub).await?;
-    if body.is_super_admin == Some(true) && !caller_super {
-        return Err(AppError::Forbidden(
-            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền cấp quyền Super Admin"
-                .to_string(),
-        ));
-    }
-
     if let Some(quota) = body.storage_quota_bytes
         && quota > MAX_STORAGE_QUOTA_BYTES
     {
@@ -1010,7 +817,94 @@ pub async fn edit_user(
             "Hạn mức lưu trữ vượt quá giới hạn tối đa (100 GiB)".to_string(),
         ));
     }
-    let parsed_role = body.role.as_deref().map(UserRole::from_db_str);
+
+    // Resolve target user UUID for unified hierarchy, SUPER_ADMIN, and mandatory-2FA checks.
+    let target_user_id: Uuid = match &state.store {
+        DataStore::Memory(mem) => {
+            let users = mem.webadmin_list_users().await;
+            users
+                .into_iter()
+                .find(|u| {
+                    body.id == Some(u.legacy_id)
+                        || body
+                            .username
+                            .as_deref()
+                            .is_some_and(|e| e.trim().eq_ignore_ascii_case(&u.employee_code))
+                })
+                .map(|u| u.id)
+                .ok_or_else(|| AppError::NotFound("user not found".to_string()))?
+        }
+        DataStore::Postgres(pool) => if let Some(lid) = body.id {
+            sqlx::query_scalar("SELECT id FROM users WHERE legacy_remote_user_id = $1 LIMIT 1")
+                .bind(lid)
+                .fetch_optional(pool)
+                .await
+        } else if let Some(ref emp) = body.username {
+            sqlx::query_scalar("SELECT id FROM users WHERE UPPER(employee_code) = $1 LIMIT 1")
+                .bind(emp.trim().to_ascii_uppercase())
+                .fetch_optional(pool)
+                .await
+        } else {
+            return Err(AppError::BadRequest("id or username required".to_string()));
+        }
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .ok_or_else(|| AppError::NotFound("user not found".to_string()))?,
+    };
+
+    let target_access = resolve_user_access(&state, target_user_id).await?;
+    assert_can_manage_target_user(&caller, &target_access)?;
+
+    // Determine effective next position (strict role-only RBAC: ignore per-user `permissions`).
+    let requested_pos_id = body.position_id.or_else(|| {
+        if body.is_admin == Some(true) && body.is_super_admin == Some(true) {
+            Some(POS_SUPER_ADMIN)
+        } else if body.is_admin == Some(true) {
+            Some(POS_ADMIN_IT)
+        } else if body.is_admin == Some(false) && target_access.is_admin_role() {
+            Some(POS_STAFF)
+        } else {
+            None
+        }
+    });
+    let next_pos_dto = if let Some(pid) = requested_pos_id {
+        let pos = load_position_by_id(&state, pid).await?;
+        assert_can_assign_position(&caller, &pos)?;
+        Some(pos)
+    } else {
+        None
+    };
+
+    // Protect last active SUPER_ADMIN from demotion or lockout.
+    if target_access.position_code == "SUPER_ADMIN" {
+        let demoting = next_pos_dto
+            .as_ref()
+            .is_some_and(|p| p.code != "SUPER_ADMIN");
+        let locking = matches!(
+            status_opt,
+            Some(AccountStatus::Suspended | AccountStatus::Deactivated)
+        );
+        if (demoting || locking) && count_active_super_admins(&state).await? <= 1 {
+            return Err(AppError::BadRequest(
+                "Không thể hạ quyền hoặc khóa Quản trị viên cấp cao (SUPER_ADMIN) cuối cùng"
+                    .to_string(),
+            ));
+        }
+    }
+
+    // Enforce mandatory 2FA: privileged roles cannot disable 2FA.
+    let next_requires_2fa = if let Some(ref pos) = next_pos_dto {
+        let perm_set = pos.permissions.iter().copied().collect();
+        position_requires_mandatory_2fa(&pos.code, pos.level, &perm_set)
+    } else {
+        target_access.requires_mandatory_2fa()
+    };
+    if next_requires_2fa && matches!(totp_update, Some((false, _))) && target_access.totp_enabled {
+        return Err(AppError::BadRequest(
+            "Không thể tắt xác thực 2FA đối với tài khoản Quản trị viên (Admin / Super Admin)"
+                .to_string(),
+        ));
+    }
+
     let update_vis_override =
         body.clear_visibility_override == Some(true) || body.visibility_scope_override.is_some();
     let vis_override_val = if body.clear_visibility_override == Some(true) {
@@ -1024,29 +918,17 @@ pub async fn edit_user(
     } else {
         body.visible_department_ids_override.clone().map(Some)
     };
-    let position_patch = body.position_id.map(Some);
+    let position_patch = next_pos_dto.as_ref().map(|p| Some(p.id));
+    let next_role = next_pos_dto
+        .as_ref()
+        .map(|p| derive_legacy_role_from_position(&p.code, p.level));
+    let next_is_super = next_pos_dto
+        .as_ref()
+        .map(|p| p.code == "SUPER_ADMIN")
+        .unwrap_or_else(|| target_access.position_code == "SUPER_ADMIN");
 
     let (legacy_id, user_id) = match &state.store {
         DataStore::Memory(mem) => {
-            if !caller_super {
-                let target_is_super =
-                    mem.webadmin_list_users()
-                        .await
-                        .into_iter()
-                        .find(|u| {
-                            body.id == Some(u.legacy_id)
-                                || body.username.as_deref().is_some_and(|e| {
-                                    e.trim().eq_ignore_ascii_case(&u.employee_code)
-                                })
-                        })
-                        .is_some_and(|u| u.is_super_admin);
-                if target_is_super {
-                    return Err(AppError::Forbidden(
-                        "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền chỉnh sửa tài khoản Super Admin"
-                            .to_string(),
-                    ));
-                }
-            }
             mem.webadmin_edit_user(WebAdminUserEditInput {
                 legacy_id: body.id,
                 employee_code: body.username.clone(),
@@ -1057,38 +939,27 @@ pub async fn edit_user(
                 department_id: body.department_id,
                 department_name: body.department.clone(),
                 note: body.note.clone(),
-                role: parsed_role,
+                role: next_role,
                 position_id: position_patch,
                 visibility_scope_override: vis_override_patch,
                 visible_department_ids_override: vis_depts_patch,
                 storage_quota_bytes: body.storage_quota_bytes,
-                is_admin: body.is_admin,
-                is_super_admin: body.is_super_admin,
+                is_admin: None,
+                is_super_admin: Some(next_is_super),
                 it_duty_eligible: body.it_duty_eligible,
-                permissions: body.permissions.clone(),
+                permissions: None,
                 status: status_opt,
                 totp_update,
             })
             .await?
         }
         DataStore::Postgres(pool) => {
-            let row = if let Some(lid) = body.id {
-                sqlx::query(
-                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, department_id, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
-                )
-                .bind(lid)
-                .fetch_optional(pool)
-                .await
-            } else if let Some(ref emp) = body.username {
-                sqlx::query(
-                    "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, department_id, role, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE UPPER(employee_code) = $1 LIMIT 1",
-                )
-                .bind(emp.trim().to_ascii_uppercase())
-                .fetch_optional(pool)
-                .await
-            } else {
-                return Err(AppError::BadRequest("id or username required".to_string()));
-            }
+            let row = sqlx::query(
+                "SELECT id, COALESCE(legacy_remote_user_id, 0) AS legacy_id, employee_code, department_id FROM users WHERE id = $1 LIMIT 1",
+            )
+            .bind(target_user_id)
+            .fetch_optional(pool)
+            .await
             .map_err(|e| AppError::Internal(e.to_string()))?
             .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
 
@@ -1096,17 +967,13 @@ pub async fn edit_user(
             let legacy_id: i32 = row.get("legacy_id");
             let emp_code: String = row.get("employee_code");
             let old_dept_id: Uuid = row.get("department_id");
-            let cur_role = UserRole::from_db_str(&row.get::<String, _>("role"));
             let is_root = emp_code.eq_ignore_ascii_case("ADMIN001") || legacy_id == 1;
-            let cur_is_super: bool = row.get::<bool, _>("is_super_admin") || is_root;
 
-            if cur_is_super && !caller_super {
-                return Err(AppError::Forbidden(
-                    "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền chỉnh sửa tài khoản Super Admin"
-                        .to_string(),
-                ));
-            }
-            if is_root && (body.is_admin == Some(false) || body.is_super_admin == Some(false)) {
+            if is_root
+                && next_pos_dto
+                    .as_ref()
+                    .is_some_and(|p| p.code != "SUPER_ADMIN")
+            {
                 return Err(AppError::BadRequest(
                     "Không thể hạ quyền tài khoản Root/Admin hệ thống".to_string(),
                 ));
@@ -1141,31 +1008,9 @@ pub async fn edit_user(
                 }
             };
 
-            let next_is_admin = body.is_admin.unwrap_or(cur_role.is_admin());
-            let mut update_pos = false;
-            let mut next_pos: Option<Uuid> = None;
-            if let Some(pid) = body.position_id {
-                update_pos = true;
-                next_pos = Some(pid);
-            } else if next_is_admin {
-                update_pos = true;
-                next_pos = Some(POS_ADMIN_IT);
-            } else if let Some(ref perms) = body.permissions {
-                update_pos = true;
-                next_pos = resolve_or_create_pg_position(pool, perms).await?;
-            }
-
-            let next_role_str: Option<&'static str> = if let Some(is_admin) = body.is_admin {
-                if is_admin {
-                    Some("admin")
-                } else {
-                    Some(parsed_role.unwrap_or(UserRole::Staff).as_str())
-                }
-            } else if !is_root {
-                parsed_role.map(|r| r.as_str())
-            } else {
-                None
-            };
+            let update_pos = next_pos_dto.is_some();
+            let next_pos_id = next_pos_dto.as_ref().map(|p| p.id);
+            let next_role_str = next_role.map(|r| r.as_str());
 
             let name_clean = body
                 .name
@@ -1179,13 +1024,6 @@ pub async fn edit_user(
                     Some(AccountStatus::Suspended | AccountStatus::Deactivated)
                 );
 
-            let next_is_super = if !next_is_admin {
-                false
-            } else if is_root {
-                true
-            } else {
-                body.is_super_admin.unwrap_or(cur_is_super)
-            };
             let vis_ov_str = vis_override_val.map(|s| s.as_str().to_string());
             let update_vis_depts = vis_depts_patch.is_some();
             let vis_depts_json = vis_depts_patch
@@ -1234,7 +1072,7 @@ pub async fn edit_user(
             .bind(status_opt.as_ref().map(AccountStatus::as_str))
             .bind(password_hash.as_deref())
             .bind(update_pos)
-            .bind(next_pos)
+            .bind(next_pos_id)
             .bind(totp_update.is_some())
             .bind(totp_update.as_ref().map(|(e, _)| *e).unwrap_or(false))
             .bind(totp_update.as_ref().and_then(|(_, s)| s.as_deref()))
@@ -1335,23 +1173,26 @@ pub async fn delete_users(
     RequireAuth(claims): RequireAuth,
     Json(body): Json<DeleteUsersBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ManageUsers).await?;
+    let caller = require_perm(&state, claims.sub, Permission::UsersManage).await?;
 
-    let caller_super = caller_is_super_admin(&state.store, claims.sub).await?;
+    let mut super_admin_delete_count = 0i64;
     let deleted = match &state.store {
         DataStore::Memory(mem) => {
-            if !caller_super {
-                let target_is_super = mem
-                    .webadmin_list_users()
-                    .await
-                    .into_iter()
-                    .any(|u| body.ids.contains(&u.legacy_id) && u.is_super_admin);
-                if target_is_super {
-                    return Err(AppError::Forbidden(
-                        "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền xóa tài khoản Super Admin"
-                            .to_string(),
-                    ));
+            let users = mem.webadmin_list_users().await;
+            for u in users.iter().filter(|u| body.ids.contains(&u.legacy_id)) {
+                let target_access = resolve_user_access(&state, u.id).await?;
+                assert_can_manage_target_user(&caller, &target_access)?;
+                if target_access.position_code == "SUPER_ADMIN" {
+                    super_admin_delete_count += 1;
                 }
+            }
+            if super_admin_delete_count > 0
+                && count_active_super_admins(&state).await? - super_admin_delete_count < 1
+            {
+                return Err(AppError::BadRequest(
+                    "Không thể xóa Quản trị viên cấp cao (SUPER_ADMIN) cuối cùng của hệ thống"
+                        .to_string(),
+                ));
             }
             mem.webadmin_delete_users(claims.sub, &body.ids).await?
         }
@@ -1359,7 +1200,7 @@ pub async fn delete_users(
             let mut targets = Vec::new();
             for lid in &body.ids {
                 if let Some(r) = sqlx::query(
-                    "SELECT id, employee_code, COALESCE(legacy_remote_user_id, 0) AS legacy_id, COALESCE(is_super_admin, FALSE) AS is_super_admin FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
+                    "SELECT id, employee_code, COALESCE(legacy_remote_user_id, 0) AS legacy_id FROM users WHERE legacy_remote_user_id = $1 LIMIT 1",
                 )
                 .bind(*lid)
                 .fetch_optional(pool)
@@ -1369,16 +1210,11 @@ pub async fn delete_users(
                     let uid: Uuid = r.get("id");
                     let code: String = r.get("employee_code");
                     let leg: i32 = r.get("legacy_id");
-                    let target_super: bool = r.get("is_super_admin");
+                    let target_access = resolve_user_access(&state, uid).await?;
+                    assert_can_manage_target_user(&caller, &target_access)?;
                     if code.eq_ignore_ascii_case("ADMIN001") || leg == 1 {
                         return Err(AppError::BadRequest(
                             "Không thể xóa tài khoản Root/Admin hệ thống".to_string(),
-                        ));
-                    }
-                    if target_super && !caller_super {
-                        return Err(AppError::Forbidden(
-                            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền xóa tài khoản Super Admin"
-                                .to_string(),
                         ));
                     }
                     if uid == claims.sub {
@@ -1386,8 +1222,19 @@ pub async fn delete_users(
                             "Không thể tự xóa tài khoản đang đăng nhập".to_string(),
                         ));
                     }
+                    if target_access.position_code == "SUPER_ADMIN" {
+                        super_admin_delete_count += 1;
+                    }
                     targets.push(uid);
                 }
+            }
+            if super_admin_delete_count > 0
+                && count_active_super_admins(&state).await? - super_admin_delete_count < 1
+            {
+                return Err(AppError::BadRequest(
+                    "Không thể xóa Quản trị viên cấp cao (SUPER_ADMIN) cuối cùng của hệ thống"
+                        .to_string(),
+                ));
             }
             let mut count = 0usize;
             for uid in targets {
@@ -1450,14 +1297,9 @@ pub async fn generate_totp(
     RequireAuth(claims): RequireAuth,
     Json(body): Json<TotpGenerateBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::ManageUsers).await?;
+    require_perm(&state, claims.sub, Permission::UsersManage).await?;
 
-    let mut raw = [0u8; 20];
-    rand::thread_rng().fill_bytes(&mut raw);
-    let key = base32_encode(&raw);
-    let label = url_encode_component(body.username.trim());
-    let issuer = url_encode_component("BVDKKH Workspace");
-    let url = format!("otpauth://totp/{issuer}:{label}?secret={key}&issuer={issuer}");
+    let (key, url) = generate_totp_secret_and_url(&body.username);
 
     Ok(admin_ok(
         serde_json::json!({ "key": key, "url": url }),

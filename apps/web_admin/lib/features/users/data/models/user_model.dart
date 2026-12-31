@@ -13,7 +13,9 @@ class UserModel {
   final String note;
   final String role;
   final String? positionId;
+  final String positionCode;
   final String positionName;
+  final int positionLevel;
   final String? visibilityScopeOverride;
   final List<String> visibleDepartmentIdsOverride;
   final String effectiveVisibilityScope;
@@ -43,7 +45,9 @@ class UserModel {
     required this.note,
     this.role = 'staff',
     this.positionId,
+    this.positionCode = '',
     this.positionName = '',
+    this.positionLevel = 100,
     this.visibilityScopeOverride,
     this.visibleDepartmentIdsOverride = const [],
     this.effectiveVisibilityScope = 'same_department',
@@ -63,12 +67,7 @@ class UserModel {
   });
 
   bool hasPermission(String perm) {
-    return AppPermissions.hasPermission(
-      permissions,
-      perm,
-      isAdmin: isAdmin,
-      isSuperAdmin: isSuperAdmin,
-    );
+    return AppPermissions.hasPermission(permissions, perm);
   }
 
   bool get isTfaEnabled =>
@@ -99,10 +98,10 @@ class UserModel {
   }
 
   String get roleDisplay {
-    if (isSuperAdmin) return 'Quản trị viên cấp cao (Super Admin)';
-    if (isAdmin) return 'Quản trị viên (Admin)';
     if (positionName.trim().isNotEmpty) return positionName.trim();
-    return 'Kỹ thuật viên';
+    if (isSuperAdmin) return 'Quản trị viên cấp cao';
+    if (isAdmin) return 'Quản trị viên CNTT';
+    return 'Chưa gán vai trò';
   }
 
   String get effectiveRoleDisplay => roleDisplay;
@@ -119,6 +118,18 @@ class UserModel {
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     final rawVisIds = json['visible_department_ids_override'];
+    final posCode = json['position_code']?.toString() ?? '';
+    final posLevel = (json['position_level'] as num?)?.toInt() ?? 100;
+    final perms = (json['permissions'] as List<dynamic>?)
+            ?.map((e) => AppPermissions.normalize(e.toString()))
+            .toList() ??
+        const <String>[];
+    final isSuper = json['is_super_admin'] == 1 ||
+        json['is_super_admin'] == true ||
+        json['isSuperAdmin'] == true ||
+        posCode == 'SUPER_ADMIN' ||
+        perms.contains(AppPermissions.usersManageAdmin);
+    final isAdmin = posLevel <= 10 || isSuper;
     return UserModel(
       id: (json['id'] as num?)?.toInt() ?? 0,
       uuid: json['uuid']?.toString() ?? '',
@@ -131,7 +142,9 @@ class UserModel {
       note: json['note']?.toString() ?? '',
       role: json['role']?.toString() ?? 'staff',
       positionId: json['position_id']?.toString(),
+      positionCode: posCode,
       positionName: json['position_name']?.toString() ?? '',
+      positionLevel: posLevel,
       visibilityScopeOverride: json['visibility_scope_override']?.toString(),
       visibleDepartmentIdsOverride: rawVisIds is List
           ? rawVisIds.map((e) => e.toString()).toList()
@@ -147,19 +160,11 @@ class UserModel {
       loginVerify: json['login_verify']?.toString() ?? 'access_token',
       tfaSecret: json['tfa_secret']?.toString() ?? '',
       status: (json['status'] as num?)?.toInt() ?? 1,
-      isAdmin: json['is_admin'] == 1 || json['is_admin'] == true,
-      isSuperAdmin: json['is_super_admin'] == 1 ||
-          json['is_super_admin'] == true ||
-          json['isSuperAdmin'] == true ||
-          (json['username']?.toString().toLowerCase().trim() == 'root') ||
-          (json['username']?.toString().toLowerCase().trim() == 'admin') ||
-          ((json['id'] as num?)?.toInt() ?? 0) == 1,
+      isAdmin: isAdmin,
+      isSuperAdmin: isSuper,
       itDutyEligible:
           json['it_duty_eligible'] == 1 || json['it_duty_eligible'] == true,
-      permissions: (json['permissions'] as List<dynamic>?)
-              ?.map((e) => e.toString())
-              .toList() ??
-          [],
+      permissions: perms,
       createdAt: json['created_at']?.toString() ?? '',
     );
   }

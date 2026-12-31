@@ -30,11 +30,13 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
     return report?.ok ?? false;
   }
 
-  Future<AuthTokenPayload> login({
+  Future<LoginOutcome> loginWithOutcome({
     required String baseUrl,
     required String employeeCode,
     required String password,
     required String deviceId,
+    String? totpCode,
+    String? tfaTicket,
   }) async {
     final json = await _callJsonObject(
       baseUrl: baseUrl,
@@ -43,7 +45,48 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
       body: {
         'employee_code': employeeCode.trim().toUpperCase(),
         'password': password,
-        'totp_code': null,
+        'totp_code': totpCode,
+        'tfa_ticket': tfaTicket,
+        'device': {
+          'device_id': deviceId,
+          'machine_name': Platform.localHostname,
+          'os_platform': Platform.operatingSystem,
+          'app_version': '0.1.0',
+        },
+      },
+    );
+    if (json['require_tfa_setup'] == true) {
+      return LoginOutcome(
+        requireTfaSetup: true,
+        tfaSetupTicket: json['tfa_setup_ticket'] as String?,
+        tfaSecret: json['tfa_secret'] as String?,
+        tfaUrl: json['tfa_url'] as String?,
+        username: json['username'] as String? ?? employeeCode.trim().toUpperCase(),
+      );
+    }
+    if (json['require_tfa'] == true) {
+      return LoginOutcome(
+        requireTfa: true,
+        tfaTicket: json['tfa_ticket'] as String?,
+        username: json['username'] as String? ?? employeeCode.trim().toUpperCase(),
+      );
+    }
+    return LoginOutcome(tokens: _parseAuth(json));
+  }
+
+  Future<AuthTokenPayload> confirmTfaEnrollment({
+    required String baseUrl,
+    required String tfaSetupTicket,
+    required String totpCode,
+    required String deviceId,
+  }) async {
+    final json = await _callJsonObject(
+      baseUrl: baseUrl,
+      method: 'POST',
+      path: '/api/v1/auth/2fa/enroll-confirm',
+      body: {
+        'tfa_setup_ticket': tfaSetupTicket.trim(),
+        'totp_code': totpCode.trim(),
         'device': {
           'device_id': deviceId,
           'machine_name': Platform.localHostname,
@@ -53,6 +96,25 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
       },
     );
     return _parseAuth(json);
+  }
+
+  Future<AuthTokenPayload> login({
+    required String baseUrl,
+    required String employeeCode,
+    required String password,
+    required String deviceId,
+  }) async {
+    final outcome = await loginWithOutcome(
+      baseUrl: baseUrl,
+      employeeCode: employeeCode,
+      password: password,
+      deviceId: deviceId,
+    );
+    final tokens = outcome.tokens;
+    if (tokens == null) {
+      throw const HospitalApiException(401, 'Tài khoản yêu cầu xác thực 2FA');
+    }
+    return tokens;
   }
 
   Future<AuthTokenPayload> activate({
@@ -117,7 +179,11 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
       role: _parseRole(m['role'] as String? ?? 'staff'),
       presence: _parsePresence(m['presence'] as String? ?? 'online'),
       positionId: m['position_id'] as String?,
+      positionCode: m['position_code'] as String? ?? '',
       positionName: m['position_name'] as String? ?? '',
+      positionLevel: (m['position_level'] as num?)?.toInt() ?? 100,
+      isSuperAdmin: m['is_super_admin'] == true,
+      totpEnabled: m['totp_enabled'] == true,
       avatarVersion: (m['avatar_version'] as num?)?.toInt() ?? 0,
       permissions: _parsePermissions(m['permissions']),
       effectiveVisibilityScope: VisibilityScopeX.fromWire(
@@ -215,7 +281,11 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
       role: _parseRole(m['role'] as String? ?? 'staff'),
       presence: _parsePresence(m['presence'] as String? ?? 'online'),
       positionId: m['position_id'] as String?,
+      positionCode: m['position_code'] as String? ?? '',
       positionName: m['position_name'] as String? ?? '',
+      positionLevel: (m['position_level'] as num?)?.toInt() ?? 100,
+      isSuperAdmin: m['is_super_admin'] == true,
+      totpEnabled: m['totp_enabled'] == true,
       avatarVersion: (m['avatar_version'] as num?)?.toInt() ?? 0,
       permissions: _parsePermissions(m['permissions']),
       effectiveVisibilityScope: VisibilityScopeX.fromWire(

@@ -17,7 +17,10 @@ pub struct EffectiveUserAccess {
     pub role: UserRole,
     pub department_id: Uuid,
     pub position_id: Option<Uuid>,
+    pub position_code: String,
     pub position_name: String,
+    pub position_level: i32,
+    pub totp_enabled: bool,
     pub permissions: HashSet<Permission>,
     pub effective_scope: VisibilityScope,
     pub effective_visible_department_ids: HashSet<Uuid>,
@@ -25,15 +28,49 @@ pub struct EffectiveUserAccess {
     pub presence_preference: PresenceStatus,
 }
 
+pub fn position_requires_mandatory_2fa(
+    position_code: &str,
+    position_level: i32,
+    permissions: &HashSet<Permission>,
+) -> bool {
+    position_code == "SUPER_ADMIN"
+        || position_code == "ADMIN_IT"
+        || position_level <= 10
+        || permissions.contains(&Permission::UsersManageAdmin)
+        || permissions.contains(&Permission::DevicesVipManage)
+}
+
+pub fn derive_legacy_role_from_position(code: &str, level: i32) -> UserRole {
+    match code {
+        "SUPER_ADMIN" | "ADMIN_IT" => UserRole::Admin,
+        "DEPT_HEAD" | "DEPUTY_HEAD" => UserRole::DepartmentHead,
+        "DOCTOR" => UserRole::Doctor,
+        "HEAD_NURSE" | "NURSE" => UserRole::Nurse,
+        _ if level <= 10 => UserRole::Admin,
+        _ => UserRole::Staff,
+    }
+}
+
 impl EffectiveUserAccess {
+    /// Strict role-only permission check (zero bypass via legacy `users.role`).
     pub fn has_permission(&self, perm: Permission) -> bool {
-        self.role.is_admin() || self.permissions.contains(&perm)
+        self.permissions.contains(&perm)
+    }
+
+    pub fn is_super_admin(&self) -> bool {
+        self.position_code == "SUPER_ADMIN"
+            || self.permissions.contains(&Permission::UsersManageAdmin)
+    }
+
+    pub fn is_admin_role(&self) -> bool {
+        self.position_level <= 10 || self.is_super_admin()
+    }
+
+    pub fn requires_mandatory_2fa(&self) -> bool {
+        position_requires_mandatory_2fa(&self.position_code, self.position_level, &self.permissions)
     }
 
     pub fn permissions_vec(&self) -> Vec<Permission> {
-        if self.role.is_admin() {
-            return Permission::all();
-        }
         let mut out: Vec<Permission> = self.permissions.iter().copied().collect();
         out.sort_by_key(|p| p.as_str());
         out
@@ -100,11 +137,11 @@ pub fn seed_default_positions() -> Vec<PositionDto> {
     use shared_protocol::auth::*;
     vec![
         PositionDto {
-            id: POS_ADMIN_IT,
-            code: "ADMIN_IT".to_string(),
-            name: "Quản trị viên CNTT".to_string(),
-            description: "Toàn quyền quản trị hệ thống, tài khoản, đơn vị, chức vụ và nhật ký kiểm toán.".to_string(),
-            level: 1,
+            id: POS_SUPER_ADMIN,
+            code: "SUPER_ADMIN".to_string(),
+            name: "Quản trị viên cấp cao".to_string(),
+            description: "Toàn quyền hệ thống, quản lý tài khoản quản trị, cấu hình máy VIP và bảo mật cấp cao.".to_string(),
+            level: 0,
             is_system: true,
             permissions: Permission::all(),
             default_visibility_scope: VisibilityScope::AllHospital,
@@ -112,101 +149,37 @@ pub fn seed_default_positions() -> Vec<PositionDto> {
             user_count: 0,
         },
         PositionDto {
-            id: POS_BOARD_DIRECTOR,
-            code: "BOARD_DIRECTOR".to_string(),
-            name: "Ban Giám đốc".to_string(),
-            description: "Lãnh đạo bệnh viện, xem toàn viện và phát thông báo khẩn toàn viện.".to_string(),
+            id: POS_ADMIN_IT,
+            code: "ADMIN_IT".to_string(),
+            name: "Quản trị viên CNTT".to_string(),
+            description: "Quản trị vận hành CNTT, người dùng cấp thấp hơn, thiết bị, triển khai và cấu hình chung (không quản lý tài khoản Admin/Super Admin hoặc máy VIP).".to_string(),
             level: 10,
             is_system: true,
             permissions: vec![
-                Permission::ViewAuditLogs,
-                Permission::BroadcastAllHospital,
-                Permission::CreateDepartmentRoom,
-                Permission::CreateGroupChat,
-                Permission::SendUrgentAlert,
-                Permission::ViewAllUsers,
+                Permission::UsersManage,
+                Permission::DepartmentsManage,
+                Permission::PositionsManage,
+                Permission::AuditView,
+                Permission::DirectoryViewAll,
+                Permission::ChatBroadcastAll,
+                Permission::ChatCreateDeptRoom,
+                Permission::ChatCreateGroup,
+                Permission::ChatSendUrgent,
+                Permission::DashboardView,
+                Permission::DevicesView,
+                Permission::DevicesControl,
+                Permission::DeviceGroupsManage,
+                Permission::JobsManage,
+                Permission::PackagesManage,
+                Permission::SupportManage,
+                Permission::ItDutyManage,
+                Permission::TasksManage,
+                Permission::TasksWork,
+                Permission::SessionsView,
+                Permission::WallpaperManage,
+                Permission::SettingsManage,
             ],
             default_visibility_scope: VisibilityScope::AllHospital,
-            default_visible_department_ids: Vec::new(),
-            user_count: 0,
-        },
-        PositionDto {
-            id: POS_DEPT_HEAD,
-            code: "DEPT_HEAD".to_string(),
-            name: "Trưởng khoa / phòng / trung tâm".to_string(),
-            description: "Quản lý điều phối chuyên môn trong đơn vị và các đơn vị trực thuộc.".to_string(),
-            level: 20,
-            is_system: true,
-            permissions: vec![
-                Permission::CreateDepartmentRoom,
-                Permission::CreateGroupChat,
-                Permission::SendUrgentAlert,
-            ],
-            default_visibility_scope: VisibilityScope::DepartmentTree,
-            default_visible_department_ids: Vec::new(),
-            user_count: 0,
-        },
-        PositionDto {
-            id: POS_DEPUTY_HEAD,
-            code: "DEPUTY_HEAD".to_string(),
-            name: "Phó khoa / phòng / trung tâm".to_string(),
-            description: "Hỗ trợ trưởng đơn vị điều phối trong cây đơn vị trực thuộc.".to_string(),
-            level: 30,
-            is_system: true,
-            permissions: vec![
-                Permission::CreateDepartmentRoom,
-                Permission::CreateGroupChat,
-                Permission::SendUrgentAlert,
-            ],
-            default_visibility_scope: VisibilityScope::DepartmentTree,
-            default_visible_department_ids: Vec::new(),
-            user_count: 0,
-        },
-        PositionDto {
-            id: POS_HEAD_NURSE,
-            code: "HEAD_NURSE".to_string(),
-            name: "Điều dưỡng trưởng".to_string(),
-            description: "Điều phối kíp điều dưỡng trong cùng khoa/phòng/trung tâm.".to_string(),
-            level: 40,
-            is_system: true,
-            permissions: vec![Permission::CreateGroupChat, Permission::SendUrgentAlert],
-            default_visibility_scope: VisibilityScope::SameDepartment,
-            default_visible_department_ids: Vec::new(),
-            user_count: 0,
-        },
-        PositionDto {
-            id: POS_DOCTOR,
-            code: "DOCTOR".to_string(),
-            name: "Bác sĩ".to_string(),
-            description: "Bác sĩ điều trị, trao đổi và gửi hội chẩn khẩn cấp.".to_string(),
-            level: 50,
-            is_system: true,
-            permissions: vec![Permission::CreateGroupChat, Permission::SendUrgentAlert],
-            default_visibility_scope: VisibilityScope::SameDepartment,
-            default_visible_department_ids: Vec::new(),
-            user_count: 0,
-        },
-        PositionDto {
-            id: POS_NURSE,
-            code: "NURSE".to_string(),
-            name: "Điều dưỡng".to_string(),
-            description: "Điều dưỡng viên trực ca và trao đổi nội bộ trong đơn vị.".to_string(),
-            level: 60,
-            is_system: true,
-            permissions: vec![Permission::CreateGroupChat, Permission::SendUrgentAlert],
-            default_visibility_scope: VisibilityScope::SameDepartment,
-            default_visible_department_ids: Vec::new(),
-            user_count: 0,
-        },
-        PositionDto {
-            id: POS_STAFF,
-            code: "STAFF".to_string(),
-            name: "Nhân viên".to_string(),
-            description: "Nhân viên hành chính / hỗ trợ nội bộ.".to_string(),
-            level: 70,
-            is_system: true,
-            permissions: vec![Permission::CreateGroupChat],
-            default_visibility_scope: VisibilityScope::SameDepartment,
             default_visible_department_ids: Vec::new(),
             user_count: 0,
         },
@@ -214,8 +187,8 @@ pub fn seed_default_positions() -> Vec<PositionDto> {
             id: POS_IT_TECH,
             code: "IT_TECH".to_string(),
             name: "Kỹ thuật viên CNTT".to_string(),
-            description: "Hỗ trợ từ xa, xử lý sự cố và triển khai phần mềm nội bộ (không tự động vượt quyền máy VIP).".to_string(),
-            level: 15,
+            description: "Hỗ trợ từ xa, xử lý sự cố và triển khai phần mềm nội bộ (chỉ vào máy VIP khi có trong allowlist).".to_string(),
+            level: 20,
             is_system: true,
             permissions: vec![
                 Permission::DashboardView,
@@ -227,10 +200,109 @@ pub fn seed_default_positions() -> Vec<PositionDto> {
                 Permission::SupportManage,
                 Permission::TasksWork,
                 Permission::SessionsView,
-                Permission::CreateGroupChat,
-                Permission::ViewAllUsers,
+                Permission::ChatCreateGroup,
+                Permission::DirectoryViewAll,
             ],
             default_visibility_scope: VisibilityScope::AllHospital,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_BOARD_DIRECTOR,
+            code: "BOARD_DIRECTOR".to_string(),
+            name: "Ban Giám đốc".to_string(),
+            description: "Lãnh đạo bệnh viện, xem toàn viện và phát thông báo khẩn toàn viện.".to_string(),
+            level: 30,
+            is_system: true,
+            permissions: vec![
+                Permission::AuditView,
+                Permission::ChatBroadcastAll,
+                Permission::ChatCreateDeptRoom,
+                Permission::ChatCreateGroup,
+                Permission::ChatSendUrgent,
+                Permission::DirectoryViewAll,
+            ],
+            default_visibility_scope: VisibilityScope::AllHospital,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_DEPT_HEAD,
+            code: "DEPT_HEAD".to_string(),
+            name: "Trưởng khoa / phòng / trung tâm".to_string(),
+            description: "Quản lý điều phối chuyên môn trong đơn vị và các đơn vị trực thuộc.".to_string(),
+            level: 40,
+            is_system: true,
+            permissions: vec![
+                Permission::ChatCreateDeptRoom,
+                Permission::ChatCreateGroup,
+                Permission::ChatSendUrgent,
+            ],
+            default_visibility_scope: VisibilityScope::DepartmentTree,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_DEPUTY_HEAD,
+            code: "DEPUTY_HEAD".to_string(),
+            name: "Phó khoa / phòng / trung tâm".to_string(),
+            description: "Hỗ trợ trưởng đơn vị điều phối trong cây đơn vị trực thuộc.".to_string(),
+            level: 50,
+            is_system: true,
+            permissions: vec![
+                Permission::ChatCreateDeptRoom,
+                Permission::ChatCreateGroup,
+                Permission::ChatSendUrgent,
+            ],
+            default_visibility_scope: VisibilityScope::DepartmentTree,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_HEAD_NURSE,
+            code: "HEAD_NURSE".to_string(),
+            name: "Điều dưỡng trưởng".to_string(),
+            description: "Điều phối kíp điều dưỡng trong cùng khoa/phòng/trung tâm.".to_string(),
+            level: 60,
+            is_system: true,
+            permissions: vec![Permission::ChatCreateGroup, Permission::ChatSendUrgent],
+            default_visibility_scope: VisibilityScope::SameDepartment,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_DOCTOR,
+            code: "DOCTOR".to_string(),
+            name: "Bác sĩ".to_string(),
+            description: "Bác sĩ điều trị, trao đổi và gửi hội chẩn khẩn cấp.".to_string(),
+            level: 70,
+            is_system: true,
+            permissions: vec![Permission::ChatCreateGroup, Permission::ChatSendUrgent],
+            default_visibility_scope: VisibilityScope::SameDepartment,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_NURSE,
+            code: "NURSE".to_string(),
+            name: "Điều dưỡng".to_string(),
+            description: "Điều dưỡng viên trực ca và trao đổi nội bộ trong đơn vị.".to_string(),
+            level: 80,
+            is_system: true,
+            permissions: vec![Permission::ChatCreateGroup, Permission::ChatSendUrgent],
+            default_visibility_scope: VisibilityScope::SameDepartment,
+            default_visible_department_ids: Vec::new(),
+            user_count: 0,
+        },
+        PositionDto {
+            id: POS_STAFF,
+            code: "STAFF".to_string(),
+            name: "Nhân viên".to_string(),
+            description: "Nhân viên hành chính / hỗ trợ nội bộ.".to_string(),
+            level: 90,
+            is_system: true,
+            permissions: vec![Permission::ChatCreateGroup],
+            default_visibility_scope: VisibilityScope::SameDepartment,
             default_visible_department_ids: Vec::new(),
             user_count: 0,
         },
@@ -241,8 +313,7 @@ pub fn compute_visible_department_ids(
     access: &EffectiveUserAccess,
     departments: &[DepartmentDto],
 ) -> Option<HashSet<Uuid>> {
-    if access.role.is_admin()
-        || access.permissions.contains(&Permission::ViewAllUsers)
+    if access.permissions.contains(&Permission::DirectoryViewAll)
         || access.effective_scope == VisibilityScope::AllHospital
     {
         return None;
@@ -369,8 +440,9 @@ pub async fn resolve_user_access(
                 r#"
                 SELECT u.id, u.employee_code, u.full_name, u.title, u.role, u.department_id,
                        u.position_id, u.visibility_scope_override, u.visible_department_ids_override,
-                       u.avatar_version, u.presence_preference,
-                       p.name AS position_name, p.permissions AS pos_permissions,
+                       u.avatar_version, u.presence_preference, u.totp_enabled,
+                       p.code AS position_code, p.name AS position_name, p.level AS position_level,
+                       p.permissions AS pos_permissions,
                        p.default_visibility_scope AS pos_scope,
                        p.default_visible_department_ids AS pos_visible_depts
                 FROM users u
@@ -386,28 +458,24 @@ pub async fn resolve_user_access(
 
             let role = UserRole::from_db_str(&r_str(&row, "role"));
             let pos_perms_val: Option<serde_json::Value> = row.get("pos_permissions");
-            let mut permissions: HashSet<Permission> = pos_perms_val
+            let permissions: HashSet<Permission> = pos_perms_val
                 .as_ref()
                 .map(parse_permissions_json)
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            if role.is_admin() {
-                permissions.extend(Permission::all());
-            }
 
             let scope_override: Option<String> = row.get("visibility_scope_override");
             let pos_scope: Option<String> = row.get("pos_scope");
-            let effective_scope =
-                if role.is_admin() || permissions.contains(&Permission::ViewAllUsers) {
-                    VisibilityScope::AllHospital
-                } else if let Some(s) = scope_override {
-                    VisibilityScope::from_db_str(&s)
-                } else if let Some(s) = pos_scope {
-                    VisibilityScope::from_db_str(&s)
-                } else {
-                    VisibilityScope::SameDepartment
-                };
+            let effective_scope = if permissions.contains(&Permission::DirectoryViewAll) {
+                VisibilityScope::AllHospital
+            } else if let Some(s) = scope_override {
+                VisibilityScope::from_db_str(&s)
+            } else if let Some(s) = pos_scope {
+                VisibilityScope::from_db_str(&s)
+            } else {
+                VisibilityScope::SameDepartment
+            };
 
             let override_depts: Option<serde_json::Value> =
                 row.get("visible_department_ids_override");
@@ -433,9 +501,14 @@ pub async fn resolve_user_access(
                 role,
                 department_id: row.get("department_id"),
                 position_id: row.get("position_id"),
+                position_code: row
+                    .get::<Option<String>, _>("position_code")
+                    .unwrap_or_default(),
                 position_name: row
                     .get::<Option<String>, _>("position_name")
                     .unwrap_or_default(),
+                position_level: row.get::<Option<i32>, _>("position_level").unwrap_or(100),
+                totp_enabled: row.get("totp_enabled"),
                 permissions,
                 effective_scope,
                 effective_visible_department_ids,
@@ -448,6 +521,145 @@ pub async fn resolve_user_access(
 
 fn r_str(row: &sqlx::postgres::PgRow, col: &str) -> String {
     row.get(col)
+}
+
+pub async fn load_position_by_id(state: &AppState, pos_id: Uuid) -> Result<PositionDto, AppError> {
+    match &state.store {
+        DataStore::Memory(mem) => mem
+            .list_positions()
+            .await
+            .into_iter()
+            .find(|p| p.id == pos_id)
+            .ok_or_else(|| AppError::BadRequest("Chức vụ RBAC không tồn tại".to_string())),
+        DataStore::Postgres(pool) => {
+            let row = sqlx::query(
+                r#"SELECT p.id, p.code, p.name, p.description, p.level, p.is_system,
+                          p.permissions, p.default_visibility_scope, p.default_visible_department_ids,
+                          (SELECT COUNT(*)::int FROM users u WHERE u.position_id = p.id) AS user_count
+                   FROM positions p WHERE p.id = $1"#,
+            )
+            .bind(pos_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(format!("load position failed: {e}")))?
+            .ok_or_else(|| AppError::BadRequest("Chức vụ RBAC không tồn tại".to_string()))?;
+            let perms_val: serde_json::Value = row.get("permissions");
+            let vis_ids_val: serde_json::Value = row.get("default_visible_department_ids");
+            Ok(PositionDto {
+                id: row.get("id"),
+                code: row.get("code"),
+                name: row.get("name"),
+                description: row.get("description"),
+                level: row.get("level"),
+                is_system: row.get("is_system"),
+                permissions: parse_permissions_json(&perms_val),
+                default_visibility_scope: VisibilityScope::from_db_str(
+                    &row.get::<String, _>("default_visibility_scope"),
+                ),
+                default_visible_department_ids: parse_uuid_list_json(&vis_ids_val),
+                user_count: row.get::<i32, _>("user_count").max(0) as u32,
+            })
+        }
+    }
+}
+
+pub async fn count_active_super_admins(state: &AppState) -> Result<i64, AppError> {
+    match &state.store {
+        DataStore::Memory(mem) => Ok(mem.count_active_super_admins().await),
+        DataStore::Postgres(pool) => {
+            let cnt: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM users u
+                   INNER JOIN positions p ON p.id = u.position_id
+                   WHERE u.status = 'active' AND p.code = 'SUPER_ADMIN'"#,
+            )
+            .fetch_one(pool)
+            .await
+            .map_err(|e| AppError::Internal(format!("count super admins failed: {e}")))?;
+            Ok(cnt)
+        }
+    }
+}
+
+pub fn assert_can_assign_position(
+    caller: &EffectiveUserAccess,
+    pos: &PositionDto,
+) -> Result<(), AppError> {
+    let privileged = pos.code == "SUPER_ADMIN"
+        || pos.level <= 10
+        || pos.permissions.contains(&Permission::UsersManageAdmin)
+        || pos.permissions.contains(&Permission::DevicesVipManage)
+        || pos.permissions.contains(&Permission::DevicesVipOverride);
+    if privileged && !caller.has_permission(Permission::UsersManageAdmin) {
+        return Err(AppError::Forbidden(
+            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền gán vai trò quản trị / đặc quyền"
+                .to_string(),
+        ));
+    }
+    if pos.level < caller.position_level && !caller.is_super_admin() {
+        return Err(AppError::Forbidden(
+            "Không thể gán vai trò có cấp bậc cao hơn tài khoản của bạn".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn assert_can_manage_target_user(
+    caller: &EffectiveUserAccess,
+    target: &EffectiveUserAccess,
+) -> Result<(), AppError> {
+    if !caller.has_permission(Permission::UsersManage) {
+        return Err(AppError::Forbidden(
+            "Missing required permission: users:manage".to_string(),
+        ));
+    }
+    let target_is_privileged = target.position_level <= 10
+        || target.is_super_admin()
+        || target.permissions.contains(&Permission::UsersManageAdmin);
+    if target_is_privileged {
+        if !caller.has_permission(Permission::UsersManageAdmin) {
+            return Err(AppError::Forbidden(
+                "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền thao tác tài khoản Quản trị"
+                    .to_string(),
+            ));
+        }
+        if caller.position_level > target.position_level && !caller.is_super_admin() {
+            return Err(AppError::Forbidden(
+                "Không thể thao tác tài khoản có cấp bậc cao hơn bạn".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn assert_can_edit_position(
+    caller: &EffectiveUserAccess,
+    existing: Option<&PositionDto>,
+    new_level: i32,
+    new_perms: &[Permission],
+) -> Result<(), AppError> {
+    if !caller.has_permission(Permission::PositionsManage) {
+        return Err(AppError::Forbidden(
+            "Missing required permission: positions:manage".to_string(),
+        ));
+    }
+    let touches_privileged =
+        new_level <= 10 || existing.is_some_and(|p| p.level <= 10 || p.code == "SUPER_ADMIN");
+    if touches_privileged && !caller.has_permission(Permission::UsersManageAdmin) {
+        return Err(AppError::Forbidden(
+            "Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền tạo/chỉnh sửa vai trò cấp quản trị (level <= 10)"
+                .to_string(),
+        ));
+    }
+    // Anti-privilege-escalation: caller may only grant permissions they own.
+    for perm in new_perms {
+        if !caller.has_permission(*perm) {
+            return Err(AppError::Forbidden(format!(
+                "Không thể cấp quyền '{}' mà tài khoản của bạn không sở hữu",
+                perm.as_str()
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub async fn require_permission(

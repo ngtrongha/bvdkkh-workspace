@@ -95,6 +95,7 @@ async fn full_hospital_realtime_auth_chat_call_and_audit_flow() {
                 employee_code: "ADMIN001".to_string(),
                 password: "Admin#2026!".to_string(),
                 totp_code: None,
+                tfa_ticket: None,
                 device: admin_device,
             })
             .unwrap(),

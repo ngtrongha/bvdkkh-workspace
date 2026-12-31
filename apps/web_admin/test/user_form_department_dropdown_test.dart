@@ -1,57 +1,72 @@
 import 'package:bvdkkh_workspace_admin/core/network/dio_client.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/data/repositories/auth_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/presentation/bloc/auth_bloc.dart';
-import 'package:bvdkkh_workspace_admin/features/device_groups/data/models/device_group_model.dart';
-import 'package:bvdkkh_workspace_admin/features/device_groups/data/repositories/device_group_repository.dart';
+import 'package:bvdkkh_workspace_admin/features/users/data/models/org_rbac_models.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/models/user_model.dart';
+import 'package:bvdkkh_workspace_admin/features/users/data/repositories/user_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/users/presentation/widgets/user_form_dialog.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_localizations/flutter_localizations.dart' as fl;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-class _StubDeviceGroupRepository extends DeviceGroupRepository {
-  final List<DeviceGroupModel> groups;
-
-  _StubDeviceGroupRepository(this.groups) : super(DioClient());
+class _StubUserRepository extends UserRepository {
+  _StubUserRepository() : super(DioClient());
 
   @override
-  Future<List<DeviceGroupModel>> getGroups() async => groups;
+  Future<List<DepartmentModel>> getDepartments() async => const [
+        DepartmentModel(
+          id: 'dept-cntt',
+          code: 'CNTT',
+          name: 'Phòng Công nghệ Thông tin',
+          unitType: 'phong',
+        ),
+        DepartmentModel(
+          id: 'dept-cc',
+          code: 'CC',
+          name: 'Khoa Cấp cứu',
+          unitType: 'khoa',
+        ),
+        DepartmentModel(
+          id: 'dept-bgd',
+          code: 'BGD',
+          name: 'Ban Giám đốc',
+          unitType: 'board',
+        ),
+      ];
+
+  @override
+  Future<List<PositionModel>> getPositions() async => const [
+        PositionModel(
+          id: 'pos-staff',
+          code: 'STAFF',
+          name: 'Nhân viên',
+          level: 90,
+          permissions: ['chat:create_group'],
+        ),
+      ];
 }
 
 void main() {
   testWidgets(
-      'UserFormDialog loads device groups into department dropdown and preserves existing value',
+      'UserFormDialog loads strictly org departments (no device groups) and preserves existing value',
       (tester) async {
-    final repo = _StubDeviceGroupRepository(const [
-      DeviceGroupModel(
-        guid: 'g-1',
-        name: 'Phòng Công nghệ Thông tin',
-        note: '',
-        deviceCount: 12,
-        createdAt: '',
-      ),
-      DeviceGroupModel(
-        guid: 'g-2',
-        name: 'Khoa Cấp cứu',
-        note: '',
-        deviceCount: 8,
-        createdAt: '',
-      ),
-    ]);
-
-    final user = const UserModel(
+    final userRepo = _StubUserRepository();
+    const user = UserModel(
       id: 2,
       username: 'HA032',
       name: 'Nguyễn Trọng Hà',
       email: '',
+      departmentId: 'dept-bgd',
       department: 'Ban Giám đốc',
+      positionId: 'pos-staff',
+      positionName: 'Nhân viên',
       note: '',
       licensedDevices: 0,
       loginVerify: 'access_token',
       tfaSecret: '',
       status: 1,
-      isAdmin: true,
+      isAdmin: false,
       createdAt: '',
     );
 
@@ -76,7 +91,7 @@ void main() {
           home: Scaffold(
             body: UserFormDialog(
               user: user,
-              deviceGroupRepository: repo,
+              userRepository: userRepo,
               onSuccess: () {},
             ),
           ),
@@ -85,8 +100,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Khoa / Phòng / Đơn vị (Nhóm thiết bị)'), findsOneWidget);
+    expect(find.text('Khoa / Phòng / Đơn vị *'), findsOneWidget);
     expect(find.text('Ban Giám đốc'), findsOneWidget);
+    expect(find.text('Quyền Quản trị viên (Admin)'), findsNothing);
+    expect(find.text('Quản trị viên cấp cao (Super Admin)'), findsNothing);
+    expect(find.text('Số thiết bị cho phép'), findsNothing);
 
     await tester.tap(find.text('Ban Giám đốc'));
     await tester.pumpAndSettle();

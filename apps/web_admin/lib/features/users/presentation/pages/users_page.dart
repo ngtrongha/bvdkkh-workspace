@@ -949,69 +949,51 @@ class _UsersPageState extends State<UsersPage> {
                       ),
                       DaviColumn<UserModel>(
                       id: 'role',
-                      name: 'Nhóm / Quyền hạn',
-                      width: 150,
+                      name: 'Vai trò RBAC',
+                      width: 170,
                       grow: 1,
                       sortable: true,
                       dataComparator: (va, vb, a, b) =>
-                      a.roleDisplay.compareTo(b.roleDisplay),
+                      a.positionLevel.compareTo(b.positionLevel),
                       cellWidget: (params) {
                       final u = params.data;
+                      final tint = u.positionLevel == 0
+                          ? colors.danger
+                          : (u.positionLevel <= 10
+                              ? colors.warning
+                              : (u.positionLevel <= 20
+                                  ? colors.primary
+                                  : colors.textSecondary));
                       return Align(
                       alignment: Alignment.centerLeft,
                       child: Container(
                       padding: const EdgeInsets.symmetric(
                       horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                      color: (u.isSuperAdmin
-                      ? colors.danger
-                      : u.isAdmin
-                      ? colors.warning
-                      : colors.primary)
-                      .withValues(alpha: 0.12),
+                      color: tint.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(
-                      color: (u.isSuperAdmin
-                      ? colors.danger
-                      : u.isAdmin
-                      ? colors.warning
-                      : colors.primary)
-                      .withValues(alpha: 0.3),
+                      color: tint.withValues(alpha: 0.3),
                       ),
                       ),
                       child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                       Icon(
-                      u.isSuperAdmin
-                      ? Icons.verified_user_rounded
-                      : u.isAdmin
-                      ? Icons
-                      .admin_panel_settings_rounded
-                      : Icons.person_rounded,
+                      u.positionLevel == 0
+                          ? Icons.verified_user_rounded
+                          : (u.positionLevel <= 10
+                              ? Icons.admin_panel_settings_rounded
+                              : Icons.badge_rounded),
                       size: 13,
-                      color: u.isSuperAdmin
-                      ? colors.danger
-                      : u.isAdmin
-                      ? colors.warning
-                      : colors.primary,
+                      color: tint,
                       ),
                       const SizedBox(width: 4),
                       Flexible(
                       child: Text(
-                      u.isSuperAdmin
-                      ? 'Super Admin'
-                      : (u.isAdmin
-                      ? 'Admin'
-                      : (u.positionName.isNotEmpty
-                      ? u.positionName
-                      : 'Kỹ thuật viên')),
+                      u.roleDisplay,
                       style: TextStyle(
-                      color: u.isSuperAdmin
-                      ? colors.danger
-                      : u.isAdmin
-                      ? colors.warning
-                      : colors.primary,
+                      color: tint,
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
                       ),
@@ -1076,32 +1058,6 @@ class _UsersPageState extends State<UsersPage> {
                       ),
                       ],
                       ),
-                      ),
-                      );
-                      },
-                      ),
-                      DaviColumn<UserModel>(
-                      id: 'devices',
-                      name: 'Thiết bị cấp phép',
-                      width: 130,
-                      sortable: true,
-                      dataComparator: (va, vb, a, b) =>
-                      a.licensedDevices
-                      .compareTo(b.licensedDevices),
-                      cellWidget: (params) {
-                      final u = params.data;
-                      return Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                      u.licensedDevicesDisplay,
-                      style: TextStyle(
-                      color: colors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: u.licensedDevices > 0
-                      ? FontWeight.w600
-                      : FontWeight.normal,
-                      ),
-                      overflow: TextOverflow.ellipsis,
                       ),
                       );
                       },

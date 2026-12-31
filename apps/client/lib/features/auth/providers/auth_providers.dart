@@ -9,7 +9,6 @@ import '../../../core/services/sound_alert_service.dart';
 import '../../../data/remote/hospital_api_client.dart';
 import '../../../data/remote/realtime_sync_service.dart';
 import '../../../domain/models/staff_user.dart';
-import '../../admin/providers/admin_providers.dart';
 import '../../call/providers/call_providers.dart';
 import '../../chat/providers/chat_providers.dart';
 import '../../chat/providers/media_providers.dart';
@@ -21,6 +20,42 @@ import 'package:uuid/uuid.dart';
 const int _maxAvatarBytes = 2 * 1024 * 1024;
 const List<String> _allowedAvatarExts = <String>['png', 'jpg', 'jpeg', 'webp'];
 
+final class TfaLoginChallenge {
+  const TfaLoginChallenge({
+    required this.employeeCode,
+    required this.tfaTicket,
+    required this.keepSignedIn,
+    required this.rememberCredentials,
+    this.savedPassword = '',
+  });
+
+  final String employeeCode;
+  final String tfaTicket;
+  final bool keepSignedIn;
+  final bool rememberCredentials;
+  final String savedPassword;
+}
+
+final class TfaSetupChallenge {
+  const TfaSetupChallenge({
+    required this.employeeCode,
+    required this.tfaSetupTicket,
+    required this.tfaSecret,
+    required this.tfaUrl,
+    required this.keepSignedIn,
+    required this.rememberCredentials,
+    this.savedPassword = '',
+  });
+
+  final String employeeCode;
+  final String tfaSetupTicket;
+  final String tfaSecret;
+  final String tfaUrl;
+  final bool keepSignedIn;
+  final bool rememberCredentials;
+  final String savedPassword;
+}
+
 final class AuthSession {
   const AuthSession({
     required this.user,
@@ -29,6 +64,8 @@ final class AuthSession {
     this.isLiveServerMode = false,
     this.isSubmitting = false,
     this.errorMessage,
+    this.tfaChallenge,
+    this.tfaSetupChallenge,
   });
 
   final StaffUser? user;
@@ -37,6 +74,8 @@ final class AuthSession {
   final bool isLiveServerMode;
   final bool isSubmitting;
   final String? errorMessage;
+  final TfaLoginChallenge? tfaChallenge;
+  final TfaSetupChallenge? tfaSetupChallenge;
 
   bool get isAuthenticated => user != null;
 }
@@ -254,7 +293,11 @@ class AuthController extends Notifier<AuthSession> {
     role: tokens.role,
     presence: tokens.presence,
     positionId: tokens.positionId,
+    positionCode: tokens.positionCode,
     positionName: tokens.positionName,
+    positionLevel: tokens.positionLevel,
+    isSuperAdmin: tokens.isSuperAdmin,
+    totpEnabled: tokens.totpEnabled,
     avatarVersion: tokens.avatarVersion,
     permissions: tokens.permissions,
     effectiveVisibilityScope: tokens.effectiveVisibilityScope,
@@ -292,29 +335,6 @@ class AuthController extends Notifier<AuthSession> {
           currentUserId: hydrated.id,
         );
 
-    if (hydrated.hasPermission(AppPermission.manageDepartments) ||
-        hydrated.hasPermission(AppPermission.manageUsers) ||
-        hydrated.hasPermission(AppPermission.managePositions)) {
-      try {
-        await ref.read(adminDepartmentsProvider.notifier).refreshFromServer();
-      } catch (_) {}
-    }
-    if (hydrated.hasPermission(AppPermission.managePositions) ||
-        hydrated.hasPermission(AppPermission.manageUsers)) {
-      try {
-        await ref.read(adminPositionsProvider.notifier).refreshFromServer();
-      } catch (_) {}
-    }
-    if (hydrated.hasPermission(AppPermission.manageUsers)) {
-      try {
-        await ref.read(adminUsersProvider.notifier).refreshFromServer();
-      } catch (_) {}
-    }
-    if (hydrated.hasPermission(AppPermission.viewAuditLogs)) {
-      try {
-        await ref.read(auditLogsProvider.notifier).refreshFromServer();
-      } catch (_) {}
-    }
     try {
       await ref.read(callHistoryProvider.notifier).refreshFromServer();
     } catch (_) {}
@@ -384,13 +404,44 @@ class AuthController extends Notifier<AuthSession> {
 
     if (serverHealthy) {
       try {
-        final tokens = await api.login(
+        final outcome = await api.loginWithOutcome(
           baseUrl: prefs.lanServerUrl,
           employeeCode: code,
           password: password,
           deviceId: prefs.getOrCreateDeviceId(),
         );
         if (!ref.mounted) return false;
+        if (outcome.requireTfaSetup) {
+          state = AuthSession(
+            user: null,
+            isLocked: false,
+            tfaSetupChallenge: TfaSetupChallenge(
+              employeeCode: outcome.username ?? code,
+              tfaSetupTicket: outcome.tfaSetupTicket ?? '',
+              tfaSecret: outcome.tfaSecret ?? '',
+              tfaUrl: outcome.tfaUrl ?? '',
+              keepSignedIn: effectiveKeepSignedIn,
+              rememberCredentials: effectiveRemember,
+              savedPassword: password,
+            ),
+          );
+          return false;
+        }
+        if (outcome.requireTfa) {
+          state = AuthSession(
+            user: null,
+            isLocked: false,
+            tfaChallenge: TfaLoginChallenge(
+              employeeCode: outcome.username ?? code,
+              tfaTicket: outcome.tfaTicket ?? '',
+              keepSignedIn: effectiveKeepSignedIn,
+              rememberCredentials: effectiveRemember,
+              savedPassword: password,
+            ),
+          );
+          return false;
+        }
+        final tokens = outcome.tokens!;
         _hydratedRestoredAccessToken = tokens.accessToken;
         await _hydrateAfterLiveAuth(
           api: api,
@@ -437,6 +488,146 @@ class AuthController extends Notifier<AuthSession> {
           'Vui lòng kiểm tra địa chỉ máy chủ hoặc kết nối mạng nội bộ.',
     );
     return false;
+  }
+
+  void cancelTfa() {
+    state = const AuthSession(user: null, isLocked: false);
+  }
+
+  Future<bool> submitTfaCode(String otpCode) async {
+    final challenge = state.tfaChallenge;
+    if (challenge == null) return false;
+    final cleanCode = otpCode.trim();
+    if (cleanCode.length != 6) {
+      state = AuthSession(
+        user: null,
+        isLocked: false,
+        tfaChallenge: challenge,
+        errorMessage: 'Vui lòng nhập đủ 6 chữ số OTP từ ứng dụng Authenticator.',
+      );
+      return false;
+    }
+    state = AuthSession(
+      user: null,
+      isLocked: false,
+      isSubmitting: true,
+      tfaChallenge: challenge,
+    );
+    final prefs = ref.read(appPreferencesProvider);
+    final api = ref.read(hospitalApiClientProvider);
+    try {
+      final outcome = await api.loginWithOutcome(
+        baseUrl: prefs.lanServerUrl,
+        employeeCode: challenge.employeeCode,
+        password: '',
+        totpCode: cleanCode,
+        tfaTicket: challenge.tfaTicket,
+        deviceId: prefs.getOrCreateDeviceId(),
+      );
+      final tokens = outcome.tokens;
+      if (tokens == null) {
+        throw const HospitalApiException(401, 'Xác thực 2FA thất bại');
+      }
+      if (!ref.mounted) return false;
+      _hydratedRestoredAccessToken = tokens.accessToken;
+      await _hydrateAfterLiveAuth(
+        api: api,
+        baseUrl: prefs.lanServerUrl,
+        accessToken: tokens.accessToken,
+        initialUser: _staffFromAuthPayload(tokens),
+      );
+      if (!ref.mounted) return true;
+      if (challenge.rememberCredentials && challenge.savedPassword.isNotEmpty) {
+        await prefs.saveCredentials(
+          employeeCode: challenge.employeeCode,
+          password: challenge.savedPassword,
+        );
+      }
+      final activeUser = state.user;
+      if (challenge.keepSignedIn && activeUser != null) {
+        await prefs.saveAuthSession(
+          user: activeUser,
+          isLiveServerMode: true,
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+        );
+      }
+      return true;
+    } on HospitalApiException catch (err) {
+      if (!ref.mounted) return false;
+      state = AuthSession(
+        user: null,
+        isLocked: false,
+        tfaChallenge: challenge,
+        errorMessage: err.message,
+      );
+      return false;
+    }
+  }
+
+  Future<bool> confirmTfaSetup(String otpCode) async {
+    final challenge = state.tfaSetupChallenge;
+    if (challenge == null) return false;
+    final cleanCode = otpCode.trim();
+    if (cleanCode.length != 6) {
+      state = AuthSession(
+        user: null,
+        isLocked: false,
+        tfaSetupChallenge: challenge,
+        errorMessage: 'Vui lòng nhập đủ 6 chữ số OTP xác nhận kích hoạt 2FA.',
+      );
+      return false;
+    }
+    state = AuthSession(
+      user: null,
+      isLocked: false,
+      isSubmitting: true,
+      tfaSetupChallenge: challenge,
+    );
+    final prefs = ref.read(appPreferencesProvider);
+    final api = ref.read(hospitalApiClientProvider);
+    try {
+      final tokens = await api.confirmTfaEnrollment(
+        baseUrl: prefs.lanServerUrl,
+        tfaSetupTicket: challenge.tfaSetupTicket,
+        totpCode: cleanCode,
+        deviceId: prefs.getOrCreateDeviceId(),
+      );
+      if (!ref.mounted) return false;
+      _hydratedRestoredAccessToken = tokens.accessToken;
+      await _hydrateAfterLiveAuth(
+        api: api,
+        baseUrl: prefs.lanServerUrl,
+        accessToken: tokens.accessToken,
+        initialUser: _staffFromAuthPayload(tokens),
+      );
+      if (!ref.mounted) return true;
+      if (challenge.rememberCredentials && challenge.savedPassword.isNotEmpty) {
+        await prefs.saveCredentials(
+          employeeCode: challenge.employeeCode,
+          password: challenge.savedPassword,
+        );
+      }
+      final activeUser = state.user;
+      if (challenge.keepSignedIn && activeUser != null) {
+        await prefs.saveAuthSession(
+          user: activeUser,
+          isLiveServerMode: true,
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+        );
+      }
+      return true;
+    } on HospitalApiException catch (err) {
+      if (!ref.mounted) return false;
+      state = AuthSession(
+        user: null,
+        isLocked: false,
+        tfaSetupChallenge: challenge,
+        errorMessage: err.message,
+      );
+      return false;
+    }
   }
 
   Future<bool> activateProvisionedAccount({

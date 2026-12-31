@@ -74,14 +74,13 @@ final appRouter = GoRouter(
     if (!isLoggedIn && !isGoingToLogin) {
       return '/login';
     }
-    final isAdmin = userInfo?.isAdmin ?? false;
     if (isLoggedIn && isGoingToLogin) {
-      if (isAdmin || (userInfo?.hasPermission(AppPermissions.dashboardView) ?? false)) {
+      if (userInfo?.hasPermission(AppPermissions.dashboardView) ?? false) {
         return '/dashboard';
       }
       return '/devices';
     }
-    if (isLoggedIn && !isAdmin) {
+    if (isLoggedIn) {
       final loc = state.matchedLocation;
       if (loc == '/web-client') {
         if (!(userInfo?.hasPermission(AppPermissions.devicesControl) ?? false)) {

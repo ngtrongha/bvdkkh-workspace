@@ -6,10 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../../../../core/responsive/responsive.dart';
+import '../../../../core/security/app_permissions.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/theme_cubit.dart';
+import '../../../../core/utils/app_toast.dart';
 import '../../../../shared/widgets/api_connection_badge.dart';
 import '../bloc/auth_bloc.dart';
 
@@ -28,6 +31,9 @@ class _LoginPageState extends State<LoginPage> {
   bool _obscurePassword = true;
   String? _activeTfaTicket;
   String? _activeTfaUsername;
+  String? _activeTfaSetupTicket;
+  String? _activeTfaSetupSecret;
+  String? _activeTfaSetupUrl;
 
   @override
   void initState() {
@@ -58,6 +64,16 @@ class _LoginPageState extends State<LoginPage> {
   void _submitTfa() {
     final code = _tfaCodeController.text.trim();
     if (code.length != 6) return;
+    if (_activeTfaSetupTicket != null && _activeTfaUsername != null) {
+      context.read<AuthBloc>().add(AuthTfaSetupSubmitted(
+            username: _activeTfaUsername!,
+            tfaSetupTicket: _activeTfaSetupTicket!,
+            tfaSecret: _activeTfaSetupSecret ?? '',
+            tfaUrl: _activeTfaSetupUrl ?? '',
+            tfaCode: code,
+          ));
+      return;
+    }
     if (_activeTfaTicket == null || _activeTfaUsername == null) return;
     context.read<AuthBloc>().add(AuthTfaSubmitted(
           username: _activeTfaUsername!,
@@ -70,6 +86,9 @@ class _LoginPageState extends State<LoginPage> {
     setState(() {
       _activeTfaTicket = null;
       _activeTfaUsername = null;
+      _activeTfaSetupTicket = null;
+      _activeTfaSetupSecret = null;
+      _activeTfaSetupUrl = null;
       _tfaCodeController.clear();
     });
     context.read<AuthBloc>().add(AuthTfaCancelled());
@@ -127,13 +146,25 @@ class _LoginPageState extends State<LoginPage> {
             BlocConsumer<AuthBloc, AuthState>(
               listener: (context, state) {
                 if (state is AuthAuthenticated) {
-                  if (state.userInfo.isAdmin) {
+                  if (state.userInfo.hasPermission(AppPermissions.dashboardView)) {
                     context.go('/dashboard');
                   } else {
                     context.go('/devices');
                   }
+                } else if (state is AuthTfaSetupRequiredState) {
+                  setState(() {
+                    _activeTfaTicket = null;
+                    _activeTfaSetupTicket = state.tfaSetupTicket;
+                    _activeTfaSetupSecret = state.tfaSecret;
+                    _activeTfaSetupUrl = state.tfaUrl;
+                    _activeTfaUsername = state.username;
+                    _tfaCodeController.clear();
+                  });
                 } else if (state is AuthTfaRequiredState) {
                   setState(() {
+                    _activeTfaSetupTicket = null;
+                    _activeTfaSetupSecret = null;
+                    _activeTfaSetupUrl = null;
                     _activeTfaTicket = state.tfaTicket;
                     _activeTfaUsername = state.username;
                     _tfaCodeController.clear();
@@ -141,20 +172,28 @@ class _LoginPageState extends State<LoginPage> {
                 } else if (state is AuthUnauthenticated) {
                   setState(() {
                     _activeTfaTicket = null;
+                    _activeTfaSetupTicket = null;
+                    _activeTfaSetupSecret = null;
+                    _activeTfaSetupUrl = null;
                     _activeTfaUsername = null;
                     _tfaCodeController.clear();
                   });
                 }
               },
               builder: (context, state) {
+                final isTfaSetupStep = _activeTfaSetupTicket != null;
                 final isTfaStep = _activeTfaTicket != null;
-                final errorMessage = isTfaStep
-                    ? (state is AuthTfaRequiredState
+                final errorMessage = isTfaSetupStep
+                    ? (state is AuthTfaSetupRequiredState
                         ? state.errorMessage
                         : null)
-                    : (state is AuthUnauthenticated
-                        ? state.errorMessage
-                        : null);
+                    : (isTfaStep
+                        ? (state is AuthTfaRequiredState
+                            ? state.errorMessage
+                            : null)
+                        : (state is AuthUnauthenticated
+                            ? state.errorMessage
+                            : null));
                 final isLoading = state is AuthLoading;
 
                 return Padding(
@@ -181,11 +220,14 @@ class _LoginPageState extends State<LoginPage> {
                               ? const []
                               : AppDesignTokens.floatingShadow(false),
                         ),
-                        child: isTfaStep
-                            ? _buildTfaForm(
+                        child: isTfaSetupStep
+                            ? _buildTfaSetupForm(
                                 context, colors, errorMessage, isLoading)
-                            : _buildLoginForm(
-                                context, colors, errorMessage, isLoading),
+                            : (isTfaStep
+                                ? _buildTfaForm(
+                                    context, colors, errorMessage, isLoading)
+                                : _buildLoginForm(
+                                    context, colors, errorMessage, isLoading)),
                       ),
                     ),
                   ),
@@ -374,6 +416,203 @@ class _LoginPageState extends State<LoginPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildTfaSetupForm(
+    BuildContext context,
+    AppColorPalette colors,
+    String? errorMessage,
+    bool isLoading,
+  ) {
+    final secret = _activeTfaSetupSecret ?? '';
+    final url = _activeTfaSetupUrl ?? '';
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.enter): () {
+          if (!isLoading) _submitTfa();
+        },
+        const SingleActivator(LogicalKeyboardKey.numpadEnter): () {
+          if (!isLoading) _submitTfa();
+        },
+      },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: colors.warning.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              Icons.phonelink_lock_rounded,
+              size: 28,
+              color: colors.warning,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Thiết lập 2FA bắt buộc',
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Tài khoản quản trị (${_activeTfaUsername ?? ""}) bắt buộc kích hoạt xác thực 2 bước (TOTP) trước khi truy cập hệ thống.',
+            style: TextStyle(
+              color: colors.textSecondary,
+              fontSize: 12,
+              height: 1.4,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 14),
+          if (url.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: colors.border),
+              ),
+              child: QrImageView(
+                data: url,
+                version: QrVersions.auto,
+                size: 164,
+                padding: EdgeInsets.zero,
+              ),
+            ),
+          if (secret.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: colors.surfaceDark,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: colors.border),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      secret,
+                      style: TextStyle(
+                        color: colors.primary,
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Sao chép khóa bí mật',
+                    icon: Icon(Icons.copy_rounded,
+                        size: 16, color: colors.textSecondary),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: secret));
+                      AppToast.success(
+                        context,
+                        title: 'Đã sao chép',
+                        description: 'Đã sao chép khóa 2FA vào bộ nhớ tạm',
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          if (errorMessage != null && errorMessage.isNotEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.danger.withValues(alpha: 0.1),
+                borderRadius:
+                    BorderRadius.circular(AppDesignTokens.radiusControl),
+                border: Border.all(
+                  color: colors.danger.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.error_outline_rounded,
+                      size: 16, color: colors.danger),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      errorMessage,
+                      style: TextStyle(
+                        color: colors.danger,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          TextFormField(
+            controller: _tfaCodeController,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textAlign: TextAlign.center,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => _submitTfa(),
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontFamily: 'monospace',
+              fontSize: 22,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 8,
+              fontFeatures: AppDesignTokens.tabular,
+            ),
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(6),
+            ],
+            decoration: const InputDecoration(
+              labelText: 'Mã OTP 6 số xác nhận',
+              hintText: '000000',
+              prefixIcon: Icon(Icons.pin_outlined, size: 18),
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: colors.primaryButtonText,
+              ),
+              onPressed: isLoading ? null : _submitTfa,
+              child: isLoading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Kích hoạt 2FA & Đăng nhập'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextButton.icon(
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: const Text('Quay lại đăng nhập'),
+            onPressed: isLoading ? null : _cancelTfa,
+          ),
+        ],
       ),
     );
   }

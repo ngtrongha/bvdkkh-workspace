@@ -823,7 +823,7 @@ pub async fn save_from_attachment(
             if !mem
                 .is_attachment_accessible_to(req.attachment_id, claims.sub)
                 .await
-                && !viewer.has_permission(Permission::ManageUsers)
+                && !viewer.has_permission(Permission::UsersManage)
             {
                 return Err(AppError::Forbidden(
                     "Not authorized to save this attachment".to_string(),
@@ -895,7 +895,7 @@ pub async fn save_from_attachment(
             let is_room_member: bool = att_row.get("is_room_member");
             if uploader_id != claims.sub
                 && !is_room_member
-                && !viewer.has_permission(Permission::ManageUsers)
+                && !viewer.has_permission(Permission::UsersManage)
             {
                 return Err(AppError::Forbidden(
                     "Not authorized to save this attachment".to_string(),

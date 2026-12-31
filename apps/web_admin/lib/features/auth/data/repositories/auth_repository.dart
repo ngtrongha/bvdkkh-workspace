@@ -67,6 +67,9 @@ class AuthRepository {
       data: payload,
     );
     final body = response.data ?? <String, dynamic>{};
+    if (body['require_tfa'] == true || body['require_tfa_setup'] == true) {
+      return LoginResult.fromJson(body);
+    }
     if (body['access_token'] is String) {
       final result = LoginResult.fromWorkspaceAuthJson(body);
       if (result.token.isNotEmpty) {
@@ -94,6 +97,35 @@ class AuthRepository {
     throw Exception(
       apiResp.message.isNotEmpty ? apiResp.message : 'Đăng nhập thất bại',
     );
+  }
+
+  Future<LoginResult> confirmTfaEnrollment({
+    required String tfaSetupTicket,
+    required String tfaCode,
+  }) async {
+    final deviceId = await _client.authInterceptor.getOrCreateDeviceId();
+    final response = await _client.dio.post<Map<String, dynamic>>(
+      '/api/v1/auth/2fa/enroll-confirm',
+      data: {
+        'tfa_setup_ticket': tfaSetupTicket.trim(),
+        'totp_code': tfaCode.trim(),
+        'device': {
+          'device_id': deviceId,
+          'machine_name': 'BVDKKH Workspace WebAdmin',
+          'os_platform': 'web',
+          'app_version': '1.0.0',
+        },
+      },
+    );
+    final body = response.data ?? <String, dynamic>{};
+    final result = LoginResult.fromWorkspaceAuthJson(body);
+    if (result.token.isNotEmpty) {
+      await _client.authInterceptor.saveTokens(
+        accessToken: result.token,
+        refreshToken: result.refreshToken,
+      );
+    }
+    return result;
   }
 
   Future<UserInfo?> getUserInfo() async {

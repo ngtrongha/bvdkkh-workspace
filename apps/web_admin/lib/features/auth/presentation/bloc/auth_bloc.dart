@@ -31,6 +31,22 @@ class AuthTfaSubmitted extends AuthEvent {
   });
 }
 
+class AuthTfaSetupSubmitted extends AuthEvent {
+  final String username;
+  final String tfaSetupTicket;
+  final String tfaSecret;
+  final String tfaUrl;
+  final String tfaCode;
+
+  AuthTfaSetupSubmitted({
+    required this.username,
+    required this.tfaSetupTicket,
+    required this.tfaSecret,
+    required this.tfaUrl,
+    required this.tfaCode,
+  });
+}
+
 class AuthTfaCancelled extends AuthEvent {}
 
 // States
@@ -58,6 +74,22 @@ class AuthTfaRequiredState extends AuthState {
   });
 }
 
+class AuthTfaSetupRequiredState extends AuthState {
+  final String username;
+  final String tfaSetupTicket;
+  final String tfaSecret;
+  final String tfaUrl;
+  final String? errorMessage;
+
+  AuthTfaSetupRequiredState({
+    required this.username,
+    required this.tfaSetupTicket,
+    required this.tfaSecret,
+    required this.tfaUrl,
+    this.errorMessage,
+  });
+}
+
 class AuthAuthenticated extends AuthState {
   final UserInfo userInfo;
 
@@ -71,6 +103,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<AuthCheckRequested>(_onCheckRequested);
     on<AuthLoginSubmitted>(_onLoginSubmitted);
     on<AuthTfaSubmitted>(_onTfaSubmitted);
+    on<AuthTfaSetupSubmitted>(_onTfaSetupSubmitted);
     on<AuthTfaCancelled>(_onTfaCancelled);
     on<AuthLogoutRequested>(_onLogoutRequested);
   }
@@ -102,6 +135,15 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         username: event.username,
         password: event.password,
       );
+      if (result != null && result.requireTfaSetup) {
+        emit(AuthTfaSetupRequiredState(
+          username: result.username ?? event.username,
+          tfaSetupTicket: result.tfaSetupTicket ?? '',
+          tfaSecret: result.tfaSecret ?? '',
+          tfaUrl: result.tfaUrl ?? '',
+        ));
+        return;
+      }
       if (result != null && result.requireTfa) {
         emit(AuthTfaRequiredState(
           username: result.username ?? event.username,
@@ -150,6 +192,36 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       emit(AuthTfaRequiredState(
         username: event.username,
         tfaTicket: event.tfaTicket,
+        errorMessage: e.toString().replaceAll('Exception: ', ''),
+      ));
+    }
+  }
+
+  Future<void> _onTfaSetupSubmitted(
+    AuthTfaSetupSubmitted event,
+    Emitter<AuthState> emit,
+  ) async {
+    emit(AuthLoading());
+    try {
+      final result = await _repository.confirmTfaEnrollment(
+        tfaSetupTicket: event.tfaSetupTicket,
+        tfaCode: event.tfaCode,
+      );
+      final userInfo = result.userInfo ?? await _repository.getUserInfo();
+      if (userInfo == null) {
+        await _repository.logout();
+        emit(AuthUnauthenticated(
+          errorMessage: 'Không thể xác thực thông tin tài khoản',
+        ));
+        return;
+      }
+      emit(AuthAuthenticated(userInfo: userInfo));
+    } catch (e) {
+      emit(AuthTfaSetupRequiredState(
+        username: event.username,
+        tfaSetupTicket: event.tfaSetupTicket,
+        tfaSecret: event.tfaSecret,
+        tfaUrl: event.tfaUrl,
         errorMessage: e.toString().replaceAll('Exception: ', ''),
       ));
     }

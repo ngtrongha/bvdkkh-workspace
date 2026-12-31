@@ -144,6 +144,7 @@ async fn login_admin(app: &axum::Router) -> AuthResponse {
                 employee_code: "ADMIN001".to_string(),
                 password: "Admin#2026!".to_string(),
                 totp_code: None,
+                tfa_ticket: None,
                 device: dummy_device("ADMIN-PC"),
             })
             .unwrap(),
@@ -1132,6 +1133,296 @@ async fn wallpaper_privacy_settings_dashboard_tasks_and_pdf_ssrf_guard() {
             st_deny,
             StatusCode::FORBIDDEN,
             "Doctor must be denied on {method} {path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_devices_filters_sorting_and_negative_validation() {
+    let (app, _dirs) = setup_app().await;
+    let admin = login_admin(&app).await;
+
+    let tok_a = register_machine(&app, 71, "400000001").await;
+    let tok_b = register_machine(&app, 72, "400000002").await;
+    let tok_c = register_machine(&app, 73, "400000003").await;
+
+    // Report telemetry so versions, hostnames, IPs, and online state differ deterministically
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&tok_a),
+        Some(serde_json::json!({
+            "device_code": "400000001",
+            "hostname": "ALPHA-PC",
+            "version": "2.0.1",
+            "ip_address": "172.16.10.1"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&tok_b),
+        Some(serde_json::json!({
+            "device_code": "400000002",
+            "hostname": "BRAVO-PC",
+            "version": "2.0.2",
+            "ip_address": "172.16.10.2"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&tok_c),
+        Some(serde_json::json!({
+            "device_code": "400000003",
+            "hostname": "CHARLIE-PC",
+            "version": "",
+            "ip_address": "172.16.10.3"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Create device group and assign ALPHA-PC only
+    let (st, grp_json) = json_call(
+        &app,
+        "POST",
+        "/admin/device-groups/add",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "name": "Khoa Cap Cuu" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{grp_json}");
+    let group_guid = grp_json["data"]["guid"].as_str().unwrap().to_string();
+
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/admin/devices/assign-group",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "group_guid": group_guid,
+            "device_codes": ["400000001"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Mark BRAVO-PC as VIP and disable CHARLIE-PC
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/admin/devices/400000002/vip-access",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "is_vip": true, "user_ids": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/admin/devices/disable",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "device_codes": ["400000003"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Exact query sent by WebAdmin on load/filter/retry
+    let (st, all_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?current=1&size=10&vip=all",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{all_json}");
+    assert_eq!(all_json["data"]["total"], 3);
+    assert_eq!(all_json["data"]["current"], 1);
+    assert_eq!(all_json["data"]["size"], 10);
+    let first = all_json["data"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["device_code"] == "400000001")
+        .unwrap();
+    assert_eq!(first["ip"], "172.16.10.1");
+    assert_eq!(first["version"], "2.0.1");
+    assert_eq!(first["group_guid"], group_guid);
+    assert_eq!(first["group_name"], "Khoa Cap Cuu");
+
+    // VIP filter variants: vip, normal, true, false
+    for (qs, expected_code) in [
+        ("vip=vip", "400000002"),
+        ("vip=true", "400000002"),
+        ("vip=1", "400000002"),
+    ] {
+        let (st, j) = json_call(
+            &app,
+            "GET",
+            &format!("/admin/devices/list?{qs}"),
+            Some(&admin.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{qs}: {j}");
+        assert_eq!(j["data"]["total"], 1, "{qs}: {j}");
+        assert_eq!(j["data"]["list"][0]["device_code"], expected_code);
+    }
+
+    for qs in ["vip=normal", "vip=false", "vip=0"] {
+        let (st, j) = json_call(
+            &app,
+            "GET",
+            &format!("/admin/devices/list?{qs}"),
+            Some(&admin.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{qs}: {j}");
+        assert_eq!(j["data"]["total"], 2, "{qs}: {j}");
+    }
+
+    // Keyword, status, group_guid, version filters
+    let (st, kw_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?keyword=bravo",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kw_json["data"]["total"], 1);
+    assert_eq!(kw_json["data"]["list"][0]["device_code"], "400000002");
+
+    let (st, dis_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?status=disabled",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dis_json["data"]["total"], 1);
+    assert_eq!(dis_json["data"]["list"][0]["device_code"], "400000003");
+
+    let (st, on_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?status=online",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(on_json["data"]["total"], 3);
+
+    let (st, off_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?status=offline",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(off_json["data"]["total"], 0);
+
+    let (st, grp_null_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?group_guid=null",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(grp_null_json["data"]["total"], 2);
+
+    let (st, grp_filter_json) = json_call(
+        &app,
+        "GET",
+        &format!("/admin/devices/list?group_guid={group_guid}"),
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(grp_filter_json["data"]["total"], 1);
+    assert_eq!(
+        grp_filter_json["data"]["list"][0]["device_code"],
+        "400000001"
+    );
+
+    let (st, ver_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?version=2.0.1",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_json["data"]["total"], 1);
+    assert_eq!(ver_json["data"]["list"][0]["device_code"], "400000001");
+
+    let (st, ver_unk_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?version=unknown",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_unk_json["data"]["total"], 1);
+    assert_eq!(ver_unk_json["data"]["list"][0]["device_code"], "400000003");
+
+    // Sorting and pagination (current=2, size=1 with hostname DESC -> ALPHA, BRAVO, CHARLIE => page 2 is BRAVO)
+    let (st, page_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?sort_by=hostname&order=desc&current=2&size=1",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{page_json}");
+    assert_eq!(page_json["data"]["total"], 3);
+    assert_eq!(page_json["data"]["list"].as_array().unwrap().len(), 1);
+    assert_eq!(page_json["data"]["list"][0]["hostname"], "BRAVO-PC");
+
+    // Negative fail-closed validation tests
+    for bad_qs in [
+        "vip=invalid",
+        "status=bogus",
+        "online=maybe",
+        "sort_by=drop_table",
+        "order=sideways",
+    ] {
+        let (st, body) = json_call(
+            &app,
+            "GET",
+            &format!("/admin/devices/list?{bad_qs}"),
+            Some(&admin.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {bad_qs}, got {st}: {body}"
         );
     }
 }

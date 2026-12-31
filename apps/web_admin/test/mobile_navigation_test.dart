@@ -18,10 +18,20 @@ class _AuthBloc extends AuthBloc {
 const _admin = UserInfo(
   userId: 1,
   userName: 'admin',
+  positionCode: 'SUPER_ADMIN',
+  positionLevel: 0,
   isSuperAdmin: true,
   isAdmin: true,
   roles: [],
   buttons: [],
+  permissions: [
+    AppPermissions.dashboardView,
+    AppPermissions.tasksManage,
+    AppPermissions.devicesView,
+    AppPermissions.jobsManage,
+    AppPermissions.usersManage,
+    AppPermissions.settingsManage,
+  ],
 );
 
 Future<void> _mount(

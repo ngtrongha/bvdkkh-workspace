@@ -185,12 +185,32 @@ async fn migrate_positions(
         let level: i32 = r.get("level");
         let is_system: bool = r.get("is_system");
         let permissions: serde_json::Value = r.get("permissions");
-        let scope: String = r.get("default_visibility_scope");
+        let canonical_permissions: Vec<&'static str> = permissions
+            .as_array()
+            .map(|arr| {
+                let mut list: Vec<&'static str> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(shared_protocol::auth::Permission::from_str_opt)
+                    .map(|p| p.as_str())
+                    .collect();
+                list.sort_unstable();
+                list.dedup();
+                list
+            })
+            .unwrap_or_default();
+        let canonical_permissions_json = serde_json::to_value(&canonical_permissions)?;
+        let raw_scope: String = r.get("default_visibility_scope");
+        let scope = if raw_scope == "department_subtree" {
+            "department_tree".to_string()
+        } else {
+            raw_scope
+        };
         let visible_depts: serde_json::Value = r.get("default_visible_department_ids");
         let created_at: DateTime<Utc> = r.get("created_at");
         let updated_at: DateTime<Utc> = r.get("updated_at");
 
-        // ON CONFLICT DO NOTHING preserves IT Ops permissions seeded by migration 0007.
+        // ON CONFLICT DO NOTHING preserves canonical RBAC permissions seeded by migrations 0007/0017.
         sqlx::query(
             r#"INSERT INTO positions (id, code, name, description, level, is_system, permissions, default_visibility_scope, default_visible_department_ids, created_at, updated_at)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
@@ -202,7 +222,7 @@ async fn migrate_positions(
         .bind(&description)
         .bind(level)
         .bind(is_system)
-        .bind(&permissions)
+        .bind(&canonical_permissions_json)
         .bind(&scope)
         .bind(&visible_depts)
         .bind(created_at)
@@ -291,8 +311,24 @@ async fn migrate_users(
         let totp_secret: Option<Vec<u8>> = r.get("totp_secret_enc");
         let totp_enabled: bool = r.get("totp_enabled");
         let must_change: bool = r.get("must_change_password");
-        let position_id: Option<Uuid> = r.get("position_id");
-        let vis_override: Option<String> = r.get("visibility_scope_override");
+        let position_id: Uuid =
+            r.get::<Option<Uuid>, _>("position_id")
+                .unwrap_or(match role.as_str() {
+                    "admin" => shared_protocol::auth::POS_ADMIN_IT,
+                    "department_head" => shared_protocol::auth::POS_DEPT_HEAD,
+                    "doctor" => shared_protocol::auth::POS_DOCTOR,
+                    "nurse" => shared_protocol::auth::POS_NURSE,
+                    _ => shared_protocol::auth::POS_STAFF,
+                });
+        let vis_override: Option<String> = r
+            .get::<Option<String>, _>("visibility_scope_override")
+            .map(|s| {
+                if s == "department_subtree" {
+                    "department_tree".to_string()
+                } else {
+                    s
+                }
+            });
         let vis_depts: Option<serde_json::Value> = r.get("visible_department_ids_override");
         let avatar_key: Option<String> = r.get("avatar_object_key");
         let avatar_mime: Option<String> = r.get("avatar_mime_type");

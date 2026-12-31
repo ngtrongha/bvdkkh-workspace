@@ -66,7 +66,7 @@ class DeviceRepository {
     if (status != null && status.isNotEmpty) {
       params['status'] = status;
     }
-    if (vip != null && vip.isNotEmpty) {
+    if (vip != null && vip.isNotEmpty && vip != 'all') {
       params['vip'] = vip;
     }
     if (version != null && version.isNotEmpty) {

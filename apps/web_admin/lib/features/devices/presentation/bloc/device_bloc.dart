@@ -230,8 +230,12 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceState> {
     _vip = event.vip ?? _vip;
     _version = event.version ?? _version;
     _protocolVersion = event.protocolVersion ?? _protocolVersion;
-    _sortBy = event.sortBy ?? _sortBy;
-    _sortOrder = event.sortOrder ?? _sortOrder;
+    if (event.sortBy != null) {
+      _sortBy = event.sortBy!.isEmpty ? null : event.sortBy;
+    }
+    if (event.sortOrder != null) {
+      _sortOrder = event.sortOrder!.isEmpty ? null : event.sortOrder;
+    }
 
     emit(DeviceLoading());
     try {

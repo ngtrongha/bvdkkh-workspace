@@ -17,7 +17,11 @@ _StaffUser _$StaffUserFromJson(Map<String, dynamic> json) => _StaffUser(
       $enumDecodeNullable(_$PresenceStatusEnumMap, json['presence']) ??
       PresenceStatus.offline,
   positionId: json['positionId'] as String?,
+  positionCode: json['positionCode'] as String? ?? '',
   positionName: json['positionName'] as String? ?? '',
+  positionLevel: (json['positionLevel'] as num?)?.toInt() ?? 100,
+  isSuperAdmin: json['isSuperAdmin'] as bool? ?? false,
+  totpEnabled: json['totpEnabled'] as bool? ?? false,
   avatarVersion: (json['avatarVersion'] as num?)?.toInt() ?? 0,
   permissions:
       (json['permissions'] as List<dynamic>?)
@@ -47,7 +51,11 @@ Map<String, dynamic> _$StaffUserToJson(_StaffUser instance) =>
       'role': _$UserRoleEnumMap[instance.role]!,
       'presence': _$PresenceStatusEnumMap[instance.presence]!,
       'positionId': instance.positionId,
+      'positionCode': instance.positionCode,
       'positionName': instance.positionName,
+      'positionLevel': instance.positionLevel,
+      'isSuperAdmin': instance.isSuperAdmin,
+      'totpEnabled': instance.totpEnabled,
       'avatarVersion': instance.avatarVersion,
       'permissions': instance.permissions
           .map((e) => _$AppPermissionEnumMap[e]!)
@@ -73,18 +81,21 @@ const _$PresenceStatusEnumMap = {
 };
 
 const _$AppPermissionEnumMap = {
-  AppPermission.manageUsers: 'manageUsers',
-  AppPermission.manageDepartments: 'manageDepartments',
-  AppPermission.managePositions: 'managePositions',
-  AppPermission.viewAuditLogs: 'viewAuditLogs',
-  AppPermission.broadcastAllHospital: 'broadcastAllHospital',
-  AppPermission.createDepartmentRoom: 'createDepartmentRoom',
-  AppPermission.createGroupChat: 'createGroupChat',
-  AppPermission.sendUrgentAlert: 'sendUrgentAlert',
-  AppPermission.viewAllUsers: 'viewAllUsers',
+  AppPermission.usersManage: 'usersManage',
+  AppPermission.usersManageAdmin: 'usersManageAdmin',
+  AppPermission.departmentsManage: 'departmentsManage',
+  AppPermission.positionsManage: 'positionsManage',
+  AppPermission.auditView: 'auditView',
+  AppPermission.directoryViewAll: 'directoryViewAll',
+  AppPermission.chatBroadcastAll: 'chatBroadcastAll',
+  AppPermission.chatCreateDeptRoom: 'chatCreateDeptRoom',
+  AppPermission.chatCreateGroup: 'chatCreateGroup',
+  AppPermission.chatSendUrgent: 'chatSendUrgent',
+  AppPermission.dashboardView: 'dashboardView',
   AppPermission.devicesView: 'devicesView',
   AppPermission.devicesControl: 'devicesControl',
   AppPermission.devicesVipOverride: 'devicesVipOverride',
+  AppPermission.devicesVipManage: 'devicesVipManage',
   AppPermission.deviceGroupsManage: 'deviceGroupsManage',
   AppPermission.sessionsView: 'sessionsView',
   AppPermission.jobsManage: 'jobsManage',

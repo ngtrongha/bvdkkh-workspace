@@ -37,6 +37,7 @@ pub struct AppConfig {
     pub wallpaper_dir: PathBuf,
     pub task_attachments_dir: PathBuf,
     pub ollama_url: Option<String>,
+    pub enforce_admin_2fa: bool,
     pub is_production: bool,
 }
 
@@ -78,6 +79,7 @@ impl Default for AppConfig {
             wallpaper_dir: PathBuf::from("./data/wallpaper"),
             task_attachments_dir: PathBuf::from("./data/task_attachments"),
             ollama_url: None,
+            enforce_admin_2fa: false,
             is_production: false,
         }
     }
@@ -169,6 +171,21 @@ impl AppConfig {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("./data/task_attachments")),
             ollama_url: non_empty_env("OLLAMA_URL"),
+            enforce_admin_2fa: {
+                let prod = env_mode.eq_ignore_ascii_case("production");
+                if prod {
+                    true
+                } else {
+                    !matches!(
+                        env::var("ENFORCE_ADMIN_2FA")
+                            .ok()
+                            .as_deref()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .as_deref(),
+                        Some("0") | Some("false") | Some("no")
+                    )
+                }
+            },
             is_production: env_mode.eq_ignore_ascii_case("production"),
         }
     }

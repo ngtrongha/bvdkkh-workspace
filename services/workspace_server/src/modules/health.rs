@@ -1,8 +1,11 @@
-use crate::security::RequireAdmin;
+use crate::error::AppError;
+use crate::modules::access::require_any_permission;
+use crate::security::RequireAuth;
 use crate::state::AppState;
 use crate::store::DataStore;
 use axum::{Json, extract::State};
 use serde::Serialize;
+use shared_protocol::auth::Permission;
 
 #[derive(Serialize)]
 pub struct ServerMetricsResponse {
@@ -15,20 +18,30 @@ pub struct ServerMetricsResponse {
 
 pub async fn admin_metrics(
     State(state): State<AppState>,
-    RequireAdmin(_claims): RequireAdmin,
-) -> Json<ServerMetricsResponse> {
+    RequireAuth(claims): RequireAuth,
+) -> Result<Json<ServerMetricsResponse>, AppError> {
+    require_any_permission(
+        &state,
+        claims.sub,
+        &[
+            Permission::DashboardView,
+            Permission::SettingsManage,
+            Permission::AuditView,
+        ],
+    )
+    .await?;
     let (online_users, connected_ws) = state.hub.connection_stats().await;
     let (db_pool_size, db_pool_idle) = match &state.store {
         DataStore::Postgres(pool) => (pool.size(), pool.num_idle()),
         DataStore::Memory(_) => (0, 0),
     };
-    Json(ServerMetricsResponse {
+    Ok(Json(ServerMetricsResponse {
         online_users,
         connected_ws,
         db_pool_size,
         db_pool_idle,
         uptime_seconds: state.started_at.elapsed().as_secs(),
-    })
+    }))
 }
 
 #[derive(Serialize)]

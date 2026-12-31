@@ -1,10 +1,13 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/di/injection.dart';
+import '../../../../core/security/app_permissions.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/app_toast.dart';
 import '../../../../shared/widgets/app_dropdown.dart';
+import '../../../auth/presentation/bloc/auth_bloc.dart';
 import '../../data/models/org_rbac_models.dart';
 import '../../data/repositories/user_repository.dart';
 
@@ -53,12 +56,41 @@ class _PositionsTabState extends State<PositionsTab> {
 
   Future<void> _openEditor([PositionModel? existing]) async {
     final colors = AppColors.of(context);
+    final authState = context.read<AuthBloc>().state;
+    final caller = authState is AuthAuthenticated ? authState.userInfo : null;
+    final callerCanManageAdmin =
+        caller?.hasPermission(AppPermissions.usersManageAdmin) ?? false;
+    final isLockedSuperRole = existing?.code == 'SUPER_ADMIN';
+    final isPrivilegedRole = existing != null && existing.level <= 10;
+    if (isPrivilegedRole && !callerCanManageAdmin) {
+      AppToast.warning(
+        context,
+        title: 'Không đủ quyền',
+        description:
+            'Chỉ Quản trị viên cấp cao (Super Admin) mới có quyền chỉnh sửa vai trò cấp quản trị.',
+      );
+      return;
+    }
+
     final codeCtrl = TextEditingController(text: existing?.code ?? '');
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final descCtrl = TextEditingController(text: existing?.description ?? '');
     final levelCtrl = TextEditingController(text: '${existing?.level ?? 50}');
     var scope = existing?.defaultVisibilityScope ?? 'same_department';
-    final selectedPerms = Set<String>.from(existing?.permissions ?? const []);
+    if (scope == 'department_subtree') scope = 'department_tree';
+    final selectedPerms = Set<String>.from(
+      (existing?.permissions ?? const [])
+          .map(AppPermissions.normalize),
+    );
+    const superCorePerms = <String>{
+      AppPermissions.usersManage,
+      AppPermissions.usersManageAdmin,
+      AppPermissions.departmentsManage,
+      AppPermissions.positionsManage,
+      AppPermissions.auditView,
+      AppPermissions.devicesVipManage,
+      AppPermissions.devicesVipOverride,
+    };
     var saving = false;
     String? err;
 
@@ -92,15 +124,19 @@ class _PositionsTabState extends State<PositionsTab> {
                         label: Text(entry.value,
                             style: const TextStyle(fontSize: 12)),
                         selected: selectedPerms.contains(entry.key),
-                        onSelected: (checked) {
-                          setState(() {
-                            if (checked) {
-                              selectedPerms.add(entry.key);
-                            } else {
-                              selectedPerms.remove(entry.key);
-                            }
-                          });
-                        },
+                        onSelected: (isLockedSuperRole &&
+                                    superCorePerms.contains(entry.key)) ||
+                                !(caller?.hasPermission(entry.key) ?? false)
+                            ? null
+                            : (checked) {
+                                setState(() {
+                                  if (checked) {
+                                    selectedPerms.add(entry.key);
+                                  } else {
+                                    selectedPerms.remove(entry.key);
+                                  }
+                                });
+                              },
                       ),
                   ],
                 ),
@@ -144,6 +180,7 @@ class _PositionsTabState extends State<PositionsTab> {
                         Expanded(
                           child: TextField(
                             controller: levelCtrl,
+                            enabled: !isLockedSuperRole,
                             keyboardType: TextInputType.number,
                             style: TextStyle(color: colors.textPrimary),
                             decoration: const InputDecoration(
@@ -183,13 +220,23 @@ class _PositionsTabState extends State<PositionsTab> {
                     ),
                     const SizedBox(height: 16),
                     permSection(
-                      'Quyền Message & Tổ chức',
-                      PositionModel.messagePermissionLabels,
+                      '1. Quản trị & Tổ chức',
+                      PositionModel.adminPermissionLabels,
                     ),
                     const SizedBox(height: 14),
                     permSection(
-                      'Quyền Remote & IT Ops',
+                      '2. Danh bạ & Giao tiếp',
+                      PositionModel.chatPermissionLabels,
+                    ),
+                    const SizedBox(height: 14),
+                    permSection(
+                      '3. Remote & Máy trạm',
                       PositionModel.remotePermissionLabels,
+                    ),
+                    const SizedBox(height: 14),
+                    permSection(
+                      '4. Vận hành CNTT',
+                      PositionModel.itOpsPermissionLabels,
                     ),
                     if (err != null) ...[
                       const SizedBox(height: 10),

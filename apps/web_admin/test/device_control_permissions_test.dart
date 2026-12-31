@@ -30,7 +30,7 @@ void main() {
     expect(
       AppPermissions.hasPermission(
           const [], AppPermissions.devicesControl, isAdmin: true),
-      isTrue,
+      isFalse,
     );
   });
 

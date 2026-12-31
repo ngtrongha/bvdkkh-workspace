@@ -3,7 +3,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-// Fixed UUIDs for the 8 seeded system hospital positions
+// Fixed UUIDs for the 10 seeded system hospital positions
+pub const POS_SUPER_ADMIN: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000000);
 pub const POS_ADMIN_IT: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
 pub const POS_BOARD_DIRECTOR: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000002);
 pub const POS_DEPT_HEAD: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000003);
@@ -15,17 +16,27 @@ pub const POS_STAFF: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_0000000000
 pub const POS_IT_TECH: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000009);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Permission {
-    ManageUsers,
-    ManageDepartments,
-    ManagePositions,
-    ViewAuditLogs,
-    BroadcastAllHospital,
-    CreateDepartmentRoom,
-    CreateGroupChat,
-    SendUrgentAlert,
-    ViewAllUsers,
+    #[serde(rename = "users:manage", alias = "manage_users")]
+    UsersManage,
+    #[serde(rename = "users:manage_admin")]
+    UsersManageAdmin,
+    #[serde(rename = "departments:manage", alias = "manage_departments")]
+    DepartmentsManage,
+    #[serde(rename = "positions:manage", alias = "manage_positions")]
+    PositionsManage,
+    #[serde(rename = "audit:view", alias = "view_audit_logs")]
+    AuditView,
+    #[serde(rename = "directory:view_all", alias = "view_all_users")]
+    DirectoryViewAll,
+    #[serde(rename = "chat:broadcast_all", alias = "broadcast_all_hospital")]
+    ChatBroadcastAll,
+    #[serde(rename = "chat:create_dept_room", alias = "create_department_room")]
+    ChatCreateDeptRoom,
+    #[serde(rename = "chat:create_group", alias = "create_group_chat")]
+    ChatCreateGroup,
+    #[serde(rename = "chat:send_urgent", alias = "send_urgent_alert")]
+    ChatSendUrgent,
     #[serde(rename = "dashboard:view")]
     DashboardView,
     #[serde(rename = "devices:view")]
@@ -34,6 +45,8 @@ pub enum Permission {
     DevicesControl,
     #[serde(rename = "devices:vip_override")]
     DevicesVipOverride,
+    #[serde(rename = "devices:vip_manage")]
+    DevicesVipManage,
     #[serde(rename = "device_groups:manage")]
     DeviceGroupsManage,
     #[serde(rename = "jobs:manage")]
@@ -59,19 +72,21 @@ pub enum Permission {
 impl Permission {
     pub fn all() -> Vec<Self> {
         vec![
-            Self::ManageUsers,
-            Self::ManageDepartments,
-            Self::ManagePositions,
-            Self::ViewAuditLogs,
-            Self::BroadcastAllHospital,
-            Self::CreateDepartmentRoom,
-            Self::CreateGroupChat,
-            Self::SendUrgentAlert,
-            Self::ViewAllUsers,
+            Self::UsersManage,
+            Self::UsersManageAdmin,
+            Self::DepartmentsManage,
+            Self::PositionsManage,
+            Self::AuditView,
+            Self::DirectoryViewAll,
+            Self::ChatBroadcastAll,
+            Self::ChatCreateDeptRoom,
+            Self::ChatCreateGroup,
+            Self::ChatSendUrgent,
             Self::DashboardView,
             Self::DevicesView,
             Self::DevicesControl,
             Self::DevicesVipOverride,
+            Self::DevicesVipManage,
             Self::DeviceGroupsManage,
             Self::JobsManage,
             Self::PackagesManage,
@@ -87,19 +102,21 @@ impl Permission {
 
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::ManageUsers => "manage_users",
-            Self::ManageDepartments => "manage_departments",
-            Self::ManagePositions => "manage_positions",
-            Self::ViewAuditLogs => "view_audit_logs",
-            Self::BroadcastAllHospital => "broadcast_all_hospital",
-            Self::CreateDepartmentRoom => "create_department_room",
-            Self::CreateGroupChat => "create_group_chat",
-            Self::SendUrgentAlert => "send_urgent_alert",
-            Self::ViewAllUsers => "view_all_users",
+            Self::UsersManage => "users:manage",
+            Self::UsersManageAdmin => "users:manage_admin",
+            Self::DepartmentsManage => "departments:manage",
+            Self::PositionsManage => "positions:manage",
+            Self::AuditView => "audit:view",
+            Self::DirectoryViewAll => "directory:view_all",
+            Self::ChatBroadcastAll => "chat:broadcast_all",
+            Self::ChatCreateDeptRoom => "chat:create_dept_room",
+            Self::ChatCreateGroup => "chat:create_group",
+            Self::ChatSendUrgent => "chat:send_urgent",
             Self::DashboardView => "dashboard:view",
             Self::DevicesView => "devices:view",
             Self::DevicesControl => "devices:control",
             Self::DevicesVipOverride => "devices:vip_override",
+            Self::DevicesVipManage => "devices:vip_manage",
             Self::DeviceGroupsManage => "device_groups:manage",
             Self::JobsManage => "jobs:manage",
             Self::PackagesManage => "packages:manage",
@@ -114,20 +131,22 @@ impl Permission {
     }
 
     pub fn from_str_opt(raw: &str) -> Option<Self> {
-        match raw {
-            "manage_users" => Some(Self::ManageUsers),
-            "manage_departments" => Some(Self::ManageDepartments),
-            "manage_positions" => Some(Self::ManagePositions),
-            "view_audit_logs" => Some(Self::ViewAuditLogs),
-            "broadcast_all_hospital" => Some(Self::BroadcastAllHospital),
-            "create_department_room" => Some(Self::CreateDepartmentRoom),
-            "create_group_chat" => Some(Self::CreateGroupChat),
-            "send_urgent_alert" => Some(Self::SendUrgentAlert),
-            "view_all_users" => Some(Self::ViewAllUsers),
+        match raw.trim() {
+            "users:manage" | "manage_users" => Some(Self::UsersManage),
+            "users:manage_admin" => Some(Self::UsersManageAdmin),
+            "departments:manage" | "manage_departments" => Some(Self::DepartmentsManage),
+            "positions:manage" | "manage_positions" => Some(Self::PositionsManage),
+            "audit:view" | "view_audit_logs" => Some(Self::AuditView),
+            "directory:view_all" | "view_all_users" => Some(Self::DirectoryViewAll),
+            "chat:broadcast_all" | "broadcast_all_hospital" => Some(Self::ChatBroadcastAll),
+            "chat:create_dept_room" | "create_department_room" => Some(Self::ChatCreateDeptRoom),
+            "chat:create_group" | "create_group_chat" => Some(Self::ChatCreateGroup),
+            "chat:send_urgent" | "send_urgent_alert" => Some(Self::ChatSendUrgent),
             "dashboard:view" => Some(Self::DashboardView),
             "devices:view" => Some(Self::DevicesView),
             "devices:control" => Some(Self::DevicesControl),
             "devices:vip_override" => Some(Self::DevicesVipOverride),
+            "devices:vip_manage" => Some(Self::DevicesVipManage),
             "device_groups:manage" => Some(Self::DeviceGroupsManage),
             "jobs:manage" => Some(Self::JobsManage),
             "packages:manage" => Some(Self::PackagesManage),
@@ -180,9 +199,9 @@ impl VisibilityScope {
     }
 
     pub fn from_db_str(raw: &str) -> Self {
-        match raw {
+        match raw.trim() {
             "all_hospital" => Self::AllHospital,
-            "department_tree" => Self::DepartmentTree,
+            "department_tree" | "department_subtree" => Self::DepartmentTree,
             "selected_departments" => Self::SelectedDepartments,
             _ => Self::SameDepartment,
         }
@@ -295,8 +314,18 @@ pub struct DeviceRegistration {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
     pub employee_code: String,
+    #[serde(default)]
     pub password: String,
     pub totp_code: Option<String>,
+    #[serde(default, alias = "tfaTicket")]
+    pub tfa_ticket: Option<String>,
+    pub device: DeviceRegistration,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfirmTfaEnrollRequest {
+    pub tfa_setup_ticket: String,
+    pub totp_code: String,
     pub device: DeviceRegistration,
 }
 
@@ -332,7 +361,15 @@ pub struct AuthResponse {
     #[serde(default)]
     pub position_id: Option<Uuid>,
     #[serde(default)]
+    pub position_code: String,
+    #[serde(default)]
     pub position_name: String,
+    #[serde(default)]
+    pub position_level: i32,
+    #[serde(default)]
+    pub is_super_admin: bool,
+    #[serde(default)]
+    pub totp_enabled: bool,
     #[serde(default)]
     pub permissions: Vec<Permission>,
     #[serde(default)]
@@ -354,7 +391,15 @@ pub struct MeProfileDto {
     pub department_id: Uuid,
     pub role: UserRole,
     pub position_id: Option<Uuid>,
+    #[serde(default)]
+    pub position_code: String,
     pub position_name: String,
+    #[serde(default)]
+    pub position_level: i32,
+    #[serde(default)]
+    pub is_super_admin: bool,
+    #[serde(default)]
+    pub totp_enabled: bool,
     pub permissions: Vec<Permission>,
     pub effective_visibility_scope: VisibilityScope,
     pub visible_department_ids: Vec<Uuid>,
@@ -676,7 +721,7 @@ mod tests {
     #[test]
     fn permission_and_visibility_round_trip() {
         let all = Permission::all();
-        assert_eq!(all.len(), 23);
+        assert_eq!(all.len(), 25);
         for perm in all {
             assert_eq!(Permission::from_str_opt(perm.as_str()), Some(perm));
             let json = serde_json::to_string(&perm).unwrap();
@@ -684,11 +729,31 @@ mod tests {
             let parsed: Permission = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed, perm);
         }
+        // Legacy snake_case aliases still deserialize cleanly into canonical variants.
+        assert_eq!(
+            Permission::from_str_opt("manage_users"),
+            Some(Permission::UsersManage)
+        );
+        assert_eq!(
+            Permission::from_str_opt("view_audit_logs"),
+            Some(Permission::AuditView)
+        );
+        let legacy_parsed: Permission = serde_json::from_str("\"manage_departments\"").unwrap();
+        assert_eq!(legacy_parsed, Permission::DepartmentsManage);
+        assert_eq!(
+            serde_json::to_string(&legacy_parsed).unwrap(),
+            "\"departments:manage\""
+        );
         assert_eq!(
             VisibilityScope::from_db_str(VisibilityScope::SelectedDepartments.as_str()),
             VisibilityScope::SelectedDepartments
         );
+        assert_eq!(
+            VisibilityScope::from_db_str("department_subtree"),
+            VisibilityScope::DepartmentTree
+        );
         assert_eq!(UserRole::Doctor.default_position_id(), POS_DOCTOR);
+        assert_ne!(POS_SUPER_ADMIN, POS_ADMIN_IT);
         assert_ne!(POS_IT_TECH, POS_ADMIN_IT);
     }
 
@@ -696,12 +761,12 @@ mod tests {
     fn can_control_device_enforces_rbac_and_vip_lock() {
         // Staff without devices:control is denied on both normal and VIP devices.
         assert!(!can_control_device(
-            &[Permission::CreateGroupChat],
+            &[Permission::ChatCreateGroup],
             false,
             false
         ));
         assert!(!can_control_device(
-            &[Permission::CreateGroupChat],
+            &[Permission::ChatCreateGroup],
             true,
             true
         ));

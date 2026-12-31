@@ -93,6 +93,7 @@ async fn login_admin(app: &axum::Router) -> AuthResponse {
                 employee_code: "ADMIN001".to_string(),
                 password: "Admin#2026!".to_string(),
                 totp_code: None,
+                tfa_ticket: None,
                 device: DeviceRegistration {
                     device_id: Uuid::now_v7(),
                     machine_name: "IT-ADMIN".to_string(),
@@ -178,7 +179,7 @@ async fn presence_avatar_org_crud_rbac_and_visibility_flow() {
         admin.effective_visibility_scope,
         VisibilityScope::AllHospital
     );
-    assert!(admin.permissions.contains(&Permission::ManagePositions));
+    assert!(admin.permissions.contains(&Permission::PositionsManage));
 
     // 1. Org unit CRUD: create Khoa/Phong/Trung tam + parent-child + auto chat room
     let (st, root_json) = json_call(

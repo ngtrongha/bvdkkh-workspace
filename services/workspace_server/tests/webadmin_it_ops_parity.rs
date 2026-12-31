@@ -149,6 +149,7 @@ async fn login_admin(app: &axum::Router) -> AuthResponse {
                 employee_code: "ADMIN001".to_string(),
                 password: "Admin#2026!".to_string(),
                 totp_code: None,
+                tfa_ticket: None,
                 device: dummy_device("ADMIN-PC"),
             })
             .unwrap(),

@@ -713,7 +713,7 @@ pub async fn download_media_content(
             let is_room_member: bool = row.get("is_room_member");
             if uploader_id != claims.sub
                 && !is_room_member
-                && !viewer.has_permission(Permission::ManageUsers)
+                && !viewer.has_permission(Permission::UsersManage)
             {
                 let _ = record_security_event(
                     &state.store,
@@ -749,7 +749,7 @@ pub async fn download_media_content(
         let accessible = mem
             .is_attachment_accessible_to(attachment_id, claims.sub)
             .await;
-        if !accessible && !viewer.has_permission(Permission::ManageUsers) {
+        if !accessible && !viewer.has_permission(Permission::UsersManage) {
             let _ = record_security_event(
                 &state.store,
                 Some(claims.sub),
@@ -854,7 +854,7 @@ pub async fn stream_media_content(
             let accessible = mem
                 .is_attachment_accessible_to(attachment_id, claims.sub)
                 .await;
-            if !accessible && !viewer.has_permission(Permission::ManageUsers) {
+            if !accessible && !viewer.has_permission(Permission::UsersManage) {
                 return Err(AppError::Forbidden(
                     "Not authorized to download this attachment".to_string(),
                 ));
@@ -888,7 +888,7 @@ pub async fn stream_media_content(
             let is_room_member: bool = row.get("is_room_member");
             if uploader_id != claims.sub
                 && !is_room_member
-                && !viewer.has_permission(Permission::ManageUsers)
+                && !viewer.has_permission(Permission::UsersManage)
             {
                 return Err(AppError::Forbidden(
                     "Not authorized to download this attachment".to_string(),

@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use crate::modules::access::{
-    EffectiveUserAccess, seed_default_positions, would_create_department_cycle,
+    EffectiveUserAccess, derive_legacy_role_from_position, seed_default_positions,
+    would_create_department_cycle,
 };
 use crate::security::{
     EnvelopeEncryptor, hash_password_async, is_legacy_bcrypt_hash, sha256_hex,
@@ -11,9 +12,9 @@ use rand::RngCore;
 use shared_protocol::auth::{
     AccountStatus, AdminUserSummary, AuditCategory, AuditChainVerifyResponse, AuditLogDto,
     AuditLogPageResponse, AuditLogSummaryDto, AuditOutcome, AuditSeverity, CreatePositionRequest,
-    DeviceRegistration, POS_ADMIN_IT, Permission, PositionDto, ProvisionUserRequest,
-    ProvisionUserResponse, UpdateAdminUserRequest, UpdatePositionRequest, UserRole,
-    VisibilityScope,
+    DeviceRegistration, POS_ADMIN_IT, POS_SUPER_ADMIN, Permission, PositionDto,
+    ProvisionUserRequest, ProvisionUserResponse, UpdateAdminUserRequest, UpdatePositionRequest,
+    UserRole, VisibilityScope,
 };
 use shared_protocol::crypto::{EnvelopePayload, normalize_vietnamese};
 use shared_protocol::documents::{
@@ -79,7 +80,9 @@ pub struct WebAdminUserRecord {
     pub status: AccountStatus,
     pub role: UserRole,
     pub position_id: Option<Uuid>,
+    pub position_code: String,
     pub position_name: String,
+    pub position_level: i32,
     pub visibility_scope_override: Option<VisibilityScope>,
     pub visible_department_ids_override: Option<Vec<Uuid>>,
     pub effective_visibility_scope: VisibilityScope,
@@ -482,7 +485,7 @@ impl MemoryStore {
             department_id: cntt_id,
             role: UserRole::Admin,
             is_super_admin: true,
-            position_id: Some(POS_ADMIN_IT),
+            position_id: Some(POS_SUPER_ADMIN),
             visibility_scope_override: None,
             visible_department_ids_override: None,
             avatar_version: 0,
@@ -565,24 +568,20 @@ impl MemoryStore {
         let pos = user
             .position_id
             .and_then(|pid| db.positions.get(&pid).cloned());
-        let mut permissions: HashSet<Permission> = pos
+        let permissions: HashSet<Permission> = pos
             .as_ref()
             .map(|p| p.permissions.iter().copied().collect())
             .unwrap_or_default();
-        if user.role.is_admin() {
-            permissions.extend(Permission::all());
-        }
 
-        let effective_scope =
-            if user.role.is_admin() || permissions.contains(&Permission::ViewAllUsers) {
-                VisibilityScope::AllHospital
-            } else if let Some(s) = user.visibility_scope_override {
-                s
-            } else if let Some(ref p) = pos {
-                p.default_visibility_scope
-            } else {
-                VisibilityScope::SameDepartment
-            };
+        let effective_scope = if permissions.contains(&Permission::DirectoryViewAll) {
+            VisibilityScope::AllHospital
+        } else if let Some(s) = user.visibility_scope_override {
+            s
+        } else if let Some(ref p) = pos {
+            p.default_visibility_scope
+        } else {
+            VisibilityScope::SameDepartment
+        };
 
         let effective_visible_department_ids: HashSet<Uuid> =
             if let Some(ids) = &user.visible_department_ids_override {
@@ -601,13 +600,137 @@ impl MemoryStore {
             role: user.role,
             department_id: user.department_id,
             position_id: user.position_id,
-            position_name: pos.map(|p| p.name).unwrap_or_default(),
+            position_code: pos.as_ref().map(|p| p.code.clone()).unwrap_or_default(),
+            position_name: pos.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
+            position_level: pos.as_ref().map(|p| p.level).unwrap_or(100),
+            totp_enabled: user.totp_enabled,
             permissions,
             effective_scope,
             effective_visible_department_ids,
             avatar_version: user.avatar_version,
             presence_preference: user.presence_preference,
         })
+    }
+
+    pub async fn find_user_id_by_employee_code(&self, employee_code: &str) -> Option<Uuid> {
+        let code = employee_code.trim().to_uppercase();
+        self.inner
+            .read()
+            .await
+            .employee_code_index
+            .get(&code)
+            .copied()
+    }
+
+    pub async fn get_user_totp_state(
+        &self,
+        user_id: Uuid,
+    ) -> Option<(bool, Option<Vec<u8>>, AccountStatus, bool)> {
+        let db = self.inner.read().await;
+        let u = db.users.get(&user_id)?;
+        Some((
+            u.totp_enabled,
+            u.totp_secret_enc.clone(),
+            u.status,
+            u.must_change_password,
+        ))
+    }
+
+    pub async fn set_user_totp_enabled(
+        &self,
+        user_id: Uuid,
+        enabled: bool,
+        secret_enc: Option<Vec<u8>>,
+    ) -> Result<(), AppError> {
+        let mut db = self.inner.write().await;
+        let u = db
+            .users
+            .get_mut(&user_id)
+            .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+        u.totp_enabled = enabled;
+        u.totp_secret_enc = secret_enc;
+        u.updated_at = Utc::now();
+        Ok(())
+    }
+
+    pub async fn issue_device_session(
+        &self,
+        user_id: Uuid,
+        device_id: Uuid,
+    ) -> Result<String, AppError> {
+        let mut db = self.inner.write().await;
+        if !db.users.contains_key(&user_id) {
+            return Err(AppError::NotFound("User not found".to_string()));
+        }
+        let refresh_token = generate_hex_token(32);
+        let refresh_hash = sha256_hex(refresh_token.as_bytes());
+        db.devices.insert(
+            (user_id, device_id),
+            StoredDevice {
+                user_id,
+                refresh_token_hash: refresh_hash,
+                token_family_id: Uuid::now_v7(),
+                revoked_at: None,
+                last_seen_at: Utc::now(),
+            },
+        );
+        Ok(refresh_token)
+    }
+
+    pub async fn verify_user_credentials_without_session(
+        &self,
+        employee_code: &str,
+        password: &str,
+    ) -> Result<StoredUser, AppError> {
+        let code = employee_code.trim().to_uppercase();
+        let (user_id, user, hash) = {
+            let mut db = self.inner.write().await;
+            Self::ensure_positions_seeded(&mut db);
+            let user_id = *db
+                .employee_code_index
+                .get(&code)
+                .ok_or_else(|| AppError::Unauthorized("Invalid credentials".to_string()))?;
+            let user = db
+                .users
+                .get(&user_id)
+                .cloned()
+                .ok_or_else(|| AppError::Unauthorized("Invalid credentials".to_string()))?;
+            if user.status != AccountStatus::Active {
+                return Err(AppError::Forbidden(
+                    "Account is not active. Please contact IT Admin.".to_string(),
+                ));
+            }
+            let hash = user.password_hash.clone().ok_or_else(|| {
+                AppError::Forbidden("Account requires activation first".to_string())
+            })?;
+            (user_id, user, hash)
+        };
+        if !verify_password_async(password.to_string(), hash.clone()).await? {
+            return Err(AppError::Unauthorized("Invalid credentials".to_string()));
+        }
+        if is_legacy_bcrypt_hash(&hash)
+            && let Ok(new_hash) = hash_password_async(password.to_string()).await
+        {
+            let mut db = self.inner.write().await;
+            if let Some(u) = db.users.get_mut(&user_id) {
+                u.password_hash = Some(new_hash);
+            }
+        }
+        Ok(user)
+    }
+
+    pub async fn count_active_super_admins(&self) -> i64 {
+        let mut db = self.inner.write().await;
+        Self::ensure_positions_seeded(&mut db);
+        db.users
+            .values()
+            .filter(|u| {
+                u.status == AccountStatus::Active
+                    && u.position_id
+                        .and_then(|pid| db.positions.get(&pid))
+                        .is_some_and(|p| p.code == "SUPER_ADMIN")
+            })
+            .count() as i64
     }
 
     pub async fn set_presence_preference(
@@ -1059,7 +1182,7 @@ impl MemoryStore {
             title: req.title.trim().to_string(),
             department_id: req.department_id,
             role: req.role,
-            is_super_admin: false,
+            is_super_admin: position_id == POS_SUPER_ADMIN,
             position_id: Some(position_id),
             visibility_scope_override: req.visibility_scope_override,
             visible_department_ids_override: req.visible_department_ids_override.clone(),
@@ -1123,9 +1246,11 @@ impl MemoryStore {
         let position_id = req
             .position_id
             .unwrap_or_else(|| req.role.default_position_id());
-        if !db.positions.contains_key(&position_id) {
-            return Err(AppError::BadRequest("Position not found".to_string()));
-        }
+        let pos = db
+            .positions
+            .get(&position_id)
+            .cloned()
+            .ok_or_else(|| AppError::BadRequest("Position not found".to_string()))?;
 
         let old_dept_id = {
             let user = db
@@ -1137,7 +1262,8 @@ impl MemoryStore {
             user.full_name_normalized = normalize_vietnamese(&req.full_name);
             user.title = req.title.trim().to_string();
             user.department_id = req.department_id;
-            user.role = req.role;
+            user.role = derive_legacy_role_from_position(&pos.code, pos.level);
+            user.is_super_admin = pos.code == "SUPER_ADMIN";
             user.position_id = Some(position_id);
             user.visibility_scope_override = req.visibility_scope_override;
             user.visible_department_ids_override = req.visible_department_ids_override.clone();
@@ -1172,10 +1298,9 @@ impl MemoryStore {
             .unwrap_or_default();
         let pos = u.position_id.and_then(|pid| db.positions.get(&pid));
         let position_name = pos.map(|p| p.name.clone()).unwrap_or_default();
-        let effective_visibility_scope = if u.role.is_admin()
-            || pos
-                .map(|p| p.permissions.contains(&Permission::ViewAllUsers))
-                .unwrap_or(false)
+        let effective_visibility_scope = if pos
+            .map(|p| p.permissions.contains(&Permission::DirectoryViewAll))
+            .unwrap_or(false)
         {
             VisibilityScope::AllHospital
         } else {
@@ -1541,12 +1666,26 @@ impl MemoryStore {
         }
 
         let mut perms = req.permissions.clone();
-        if existing.id == POS_ADMIN_IT {
+        if existing.id == POS_SUPER_ADMIN {
             for mandatory in [
-                Permission::ManageUsers,
-                Permission::ManageDepartments,
-                Permission::ManagePositions,
-                Permission::ViewAuditLogs,
+                Permission::UsersManage,
+                Permission::UsersManageAdmin,
+                Permission::DepartmentsManage,
+                Permission::PositionsManage,
+                Permission::AuditView,
+                Permission::DevicesVipManage,
+                Permission::DevicesVipOverride,
+            ] {
+                if !perms.contains(&mandatory) {
+                    perms.push(mandatory);
+                }
+            }
+        } else if existing.id == POS_ADMIN_IT {
+            for mandatory in [
+                Permission::UsersManage,
+                Permission::DepartmentsManage,
+                Permission::PositionsManage,
+                Permission::AuditView,
             ] {
                 if !perms.contains(&mandatory) {
                     perms.push(mandatory);
@@ -1557,16 +1696,22 @@ impl MemoryStore {
         let updated = PositionDto {
             id: pos_id,
             code: if existing.is_system {
-                existing.code
+                existing.code.clone()
             } else {
                 code
             },
             name: req.name.trim().to_string(),
             description: req.description.trim().to_string(),
-            level: req.level.unwrap_or(existing.level),
+            level: if existing.id == POS_SUPER_ADMIN {
+                0
+            } else {
+                req.level.unwrap_or(existing.level)
+            },
             is_system: existing.is_system,
             permissions: perms,
-            default_visibility_scope: if existing.id == POS_ADMIN_IT {
+            default_visibility_scope: if existing.id == POS_SUPER_ADMIN
+                || existing.id == POS_ADMIN_IT
+            {
                 VisibilityScope::AllHospital
             } else {
                 req.default_visibility_scope
@@ -3858,17 +4003,21 @@ impl MemoryStore {
     }
 
     pub async fn is_user_super_admin(&self, user_id: Uuid) -> bool {
-        let db = self.inner.read().await;
-        db.users.get(&user_id).is_some_and(|u| {
-            u.role.is_admin()
-                && (u.is_super_admin
-                    || u.employee_code.eq_ignore_ascii_case("ADMIN001")
-                    || u.legacy_remote_user_id == 1)
-        })
+        let mut db = self.inner.write().await;
+        Self::ensure_positions_seeded(&mut db);
+        let Some(u) = db.users.get(&user_id) else {
+            return false;
+        };
+        u.position_id
+            .and_then(|pid| db.positions.get(&pid))
+            .is_some_and(|p| {
+                p.code == "SUPER_ADMIN" || p.permissions.contains(&Permission::UsersManageAdmin)
+            })
     }
 
     pub async fn webadmin_list_users(&self) -> Vec<WebAdminUserRecord> {
-        let db = self.inner.read().await;
+        let mut db = self.inner.write().await;
+        Self::ensure_positions_seeded(&mut db);
         let mut list: Vec<WebAdminUserRecord> = db
             .users
             .values()
@@ -3880,28 +4029,29 @@ impl MemoryStore {
                     .map(|d| d.name.clone())
                     .unwrap_or_default();
                 let pos = u.position_id.and_then(|pid| db.positions.get(&pid));
+                let position_code = pos.map(|p| p.code.clone()).unwrap_or_default();
                 let position_name = pos.map(|p| p.name.clone()).unwrap_or_default();
+                let position_level = pos.map(|p| p.level).unwrap_or(100);
                 let has_view_all = pos
-                    .map(|p| p.permissions.contains(&Permission::ViewAllUsers))
+                    .map(|p| p.permissions.contains(&Permission::DirectoryViewAll))
                     .unwrap_or(false);
-                let effective_visibility_scope = if u.role.is_admin() || has_view_all {
+                let effective_visibility_scope = if has_view_all {
                     VisibilityScope::AllHospital
                 } else {
                     u.visibility_scope_override
                         .or_else(|| pos.map(|p| p.default_visibility_scope))
                         .unwrap_or(VisibilityScope::SameDepartment)
                 };
-                let perms = if u.role.is_admin() {
-                    vec!["*".to_string()]
-                } else {
-                    pos.map(|p| {
+                let perms: Vec<String> = pos
+                    .map(|p| {
                         p.permissions
                             .iter()
                             .map(|perm| perm.as_str().to_string())
                             .collect()
                     })
-                    .unwrap_or_default()
-                };
+                    .unwrap_or_default();
+                let is_super_admin = position_code == "SUPER_ADMIN"
+                    || pos.is_some_and(|p| p.permissions.contains(&Permission::UsersManageAdmin));
                 let storage_used_bytes: u64 = db
                     .personal_documents
                     .values()
@@ -3927,7 +4077,9 @@ impl MemoryStore {
                     status: u.status,
                     role: u.role,
                     position_id: u.position_id,
+                    position_code,
                     position_name,
+                    position_level,
                     visibility_scope_override: u.visibility_scope_override,
                     visible_department_ids_override: u.visible_department_ids_override.clone(),
                     effective_visibility_scope,
@@ -3935,10 +4087,7 @@ impl MemoryStore {
                     storage_used_bytes,
                     active_devices,
                     avatar_version: u.avatar_version,
-                    is_super_admin: u.role.is_admin()
-                        && (u.is_super_admin
-                            || u.employee_code.eq_ignore_ascii_case("ADMIN001")
-                            || u.legacy_remote_user_id == 1),
+                    is_super_admin,
                     it_duty_eligible: u.it_duty_eligible,
                     permissions: perms,
                     created_at: u.created_at,
@@ -3947,49 +4096,6 @@ impl MemoryStore {
             .collect();
         list.sort_by_key(|u| u.legacy_id);
         list
-    }
-
-    fn resolve_or_create_custom_position(db: &mut MemoryDb, perms: &[String]) -> Option<Uuid> {
-        let mut parsed: Vec<Permission> = perms
-            .iter()
-            .filter_map(|p| Permission::from_str_opt(p.trim()))
-            .collect();
-        parsed.sort_by_key(|p| p.as_str());
-        parsed.dedup();
-        if parsed.is_empty() {
-            return None;
-        }
-        let code = format!(
-            "WA_PERM_{}",
-            &sha256_hex(
-                parsed
-                    .iter()
-                    .map(Permission::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",")
-                    .as_bytes()
-            )[..12]
-        );
-        if let Some(pos) = db.positions.values().find(|p| p.code == code) {
-            return Some(pos.id);
-        }
-        let id = Uuid::now_v7();
-        db.positions.insert(
-            id,
-            PositionDto {
-                id,
-                code: code.clone(),
-                name: format!("Quyền tùy chỉnh ({code})"),
-                description: "WebAdmin custom permission set".to_string(),
-                level: 0,
-                default_visibility_scope: VisibilityScope::SameDepartment,
-                default_visible_department_ids: Vec::new(),
-                permissions: parsed,
-                is_system: false,
-                user_count: 0,
-            },
-        );
-        Some(id)
     }
 
     pub async fn webadmin_add_user(
@@ -4053,18 +4159,20 @@ impl MemoryStore {
         };
 
         let now = Utc::now();
-        let position_id = if let Some(pid) = input.position_id {
-            if !db.positions.contains_key(&pid) {
-                return Err(AppError::BadRequest(
-                    "Chức vụ RBAC không tồn tại".to_string(),
-                ));
+        let position_id = input.position_id.unwrap_or({
+            if input.is_super_admin {
+                POS_SUPER_ADMIN
+            } else if input.is_admin {
+                POS_ADMIN_IT
+            } else {
+                shared_protocol::auth::POS_STAFF
             }
-            Some(pid)
-        } else if input.is_admin {
-            Some(POS_ADMIN_IT)
-        } else {
-            Self::resolve_or_create_custom_position(&mut db, &input.permissions)
-        };
+        });
+        let pos = db
+            .positions
+            .get(&position_id)
+            .cloned()
+            .ok_or_else(|| AppError::BadRequest("Chức vụ RBAC không tồn tại".to_string()))?;
         let legacy_id = db
             .users
             .values()
@@ -4080,11 +4188,8 @@ impl MemoryStore {
         } else {
             input.full_name.trim().to_string()
         };
-        let resolved_role = if input.is_admin {
-            UserRole::Admin
-        } else {
-            input.role.unwrap_or(UserRole::Staff)
-        };
+        let resolved_role = derive_legacy_role_from_position(&pos.code, pos.level);
+        let is_super = pos.code == "SUPER_ADMIN";
         let use_activation = input.activation_code_hash.is_some();
         let quota = input
             .storage_quota_bytes
@@ -4105,8 +4210,8 @@ impl MemoryStore {
                 title: input.title.trim().to_string(),
                 department_id,
                 role: resolved_role,
-                is_super_admin: input.is_admin && input.is_super_admin,
-                position_id,
+                is_super_admin: is_super,
+                position_id: Some(position_id),
                 visibility_scope_override: input.visibility_scope_override,
                 visible_department_ids_override: input.visible_department_ids_override,
                 avatar_version: 0,
@@ -4172,13 +4277,26 @@ impl MemoryStore {
         }
         .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
 
-        let (is_root, cur_is_admin, cur_is_super) = {
+        let (is_root, cur_pos_id) = {
             let u = &db.users[&user_id];
             let root =
                 u.employee_code.eq_ignore_ascii_case("ADMIN001") || u.legacy_remote_user_id == 1;
-            (root, u.role.is_admin(), u.is_super_admin || root)
+            (root, u.position_id)
         };
-        if is_root && (input.is_admin == Some(false) || input.is_super_admin == Some(false)) {
+        let cur_pos = cur_pos_id.and_then(|pid| db.positions.get(&pid).cloned());
+        let next_pos_dto =
+            if let Some(Some(pid)) = input.position_id {
+                Some(db.positions.get(&pid).cloned().ok_or_else(|| {
+                    AppError::BadRequest("Chức vụ RBAC không tồn tại".to_string())
+                })?)
+            } else {
+                cur_pos.clone()
+            };
+        if is_root
+            && next_pos_dto
+                .as_ref()
+                .is_some_and(|p| p.code != "SUPER_ADMIN")
+        {
             return Err(AppError::BadRequest(
                 "Không thể hạ quyền tài khoản Root/Admin hệ thống".to_string(),
             ));
@@ -4236,25 +4354,6 @@ impl MemoryStore {
                 }
             })
         };
-        let next_is_admin = input.is_admin.unwrap_or(cur_is_admin);
-        let next_pos = if let Some(pos_override) = input.position_id {
-            if let Some(pid) = pos_override
-                && !db.positions.contains_key(&pid)
-            {
-                return Err(AppError::BadRequest(
-                    "Chức vụ RBAC không tồn tại".to_string(),
-                ));
-            }
-            Some(pos_override)
-        } else if next_is_admin {
-            Some(Some(POS_ADMIN_IT))
-        } else {
-            input
-                .permissions
-                .as_deref()
-                .map(|p| Self::resolve_or_create_custom_position(&mut db, p))
-        };
-
         let mut revoke_sessions = false;
         let legacy_id = {
             let u = db.users.get_mut(&user_id).expect("user exists");
@@ -4276,26 +4375,12 @@ impl MemoryStore {
             if let Some(dept_id) = resolved_dept {
                 u.department_id = dept_id;
             }
-            if let Some(is_admin) = input.is_admin {
-                u.role = if is_admin {
-                    UserRole::Admin
-                } else {
-                    input.role.unwrap_or(UserRole::Staff)
-                };
-            } else if let Some(role) = input.role
-                && !is_root
+            if let Some(ref pos) = next_pos_dto
+                && input.position_id.is_some()
             {
-                u.role = role;
-            }
-            u.is_super_admin = if !u.role.is_admin() {
-                false
-            } else if is_root {
-                true
-            } else {
-                input.is_super_admin.unwrap_or(cur_is_super)
-            };
-            if let Some(pos_opt) = next_pos {
-                u.position_id = pos_opt;
+                u.position_id = Some(pos.id);
+                u.role = derive_legacy_role_from_position(&pos.code, pos.level);
+                u.is_super_admin = pos.code == "SUPER_ADMIN";
             }
             if let Some(scope_opt) = input.visibility_scope_override {
                 u.visibility_scope_override = scope_opt;

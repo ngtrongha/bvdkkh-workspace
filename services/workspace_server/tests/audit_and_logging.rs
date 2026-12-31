@@ -33,6 +33,7 @@ async fn setup_app() -> (axum::Router, AuthResponse, Uuid) {
         employee_code: "ADMIN001".to_string(),
         password: "Admin#2026!".to_string(),
         totp_code: None,
+        tfa_ticket: None,
         device: DeviceRegistration {
             device_id: Uuid::now_v7(),
             machine_name: "IT-WORKSTATION-01".to_string(),

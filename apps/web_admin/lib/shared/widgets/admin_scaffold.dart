@@ -389,11 +389,13 @@ class _AdminScaffoldState extends State<AdminScaffold> {
                         ),
                       ),
                       Text(
-                        isSuperAdmin
-                            ? 'Quản trị viên cấp cao (Super Admin)'
-                            : (isAdmin
-                                ? 'Quản trị viên Hệ thống'
-                                : 'Tài khoản người dùng'),
+                        userInfo?.department.trim().isNotEmpty == true
+                            ? userInfo!.department.trim()
+                            : (isSuperAdmin
+                                ? 'Quản trị viên cấp cao'
+                                : (isAdmin
+                                    ? 'Quản trị viên CNTT'
+                                    : 'Tài khoản người dùng')),
                         style: TextStyle(
                           color:
                               isSuperAdmin ? colors.danger : colors.textMuted,
@@ -893,7 +895,9 @@ class _AdminScaffoldState extends State<AdminScaffold> {
                         ),
                       ),
                       Text(
-                        isAdmin ? 'Quản trị hệ thống' : 'Kỹ thuật viên',
+                        userInfo?.department.trim().isNotEmpty == true
+                            ? userInfo!.department.trim()
+                            : (isAdmin ? 'Quản trị hệ thống' : 'Nhân viên'),
                         style: TextStyle(
                           color: colors.textMuted,
                           fontSize: 12,

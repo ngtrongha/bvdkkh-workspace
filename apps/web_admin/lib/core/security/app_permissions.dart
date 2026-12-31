@@ -1,44 +1,62 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Single source of truth for all role-based feature permissions in the BVĐKKH - Remote Admin Portal.
+/// Single source of truth for all 25 canonical RBAC permissions in BVDKKH Workspace.
+/// Uses strictly `domain:action` keys with zero wildcard (`*`) or role-flag bypasses.
 class AppPermissions {
   AppPermissions._();
 
-  // Wildcard permission (Admin / SuperAdmin has all permissions)
-  static const String all = '*';
+  // Administration & Organization
+  static const String usersManage = 'users:manage';
+  static const String usersManageAdmin = 'users:manage_admin';
+  static const String departmentsManage = 'departments:manage';
+  static const String positionsManage = 'positions:manage';
+  static const String auditView = 'audit:view';
+  static const String settingsManage = 'settings:manage';
 
-  // Devices & Groups module
+  // Directory & Messaging
+  static const String directoryViewAll = 'directory:view_all';
+  static const String chatBroadcastAll = 'chat:broadcast_all';
+  static const String chatCreateDeptRoom = 'chat:create_dept_room';
+  static const String chatCreateGroup = 'chat:create_group';
+  static const String chatSendUrgent = 'chat:send_urgent';
+
+  // Devices & Remote Control
   static const String devicesView = 'devices:view';
   static const String devicesControl = 'devices:control';
   static const String devicesVipOverride = 'devices:vip_override';
+  static const String devicesVipManage = 'devices:vip_manage';
   static const String deviceGroupsManage = 'device_groups:manage';
+  static const String sessionsView = 'sessions:view';
 
-  // Software & Job Deployment module
+  // IT Operations
+  static const String dashboardView = 'dashboard:view';
   static const String jobsManage = 'jobs:manage';
   static const String packagesManage = 'packages:manage';
-
-  // IT Support module
   static const String supportManage = 'support:manage';
   static const String itDutyManage = 'it_duty:manage';
   static const String tasksWork = 'tasks:work';
   static const String tasksManage = 'tasks:manage';
+  static const String wallpaperManage = 'wallpaper:manage';
 
-  // Monitoring & Audit module
-  static const String sessionsView = 'sessions:view';
-  static const String auditView = 'audit:view';
-  static const String dashboardView = 'dashboard:view';
+  static const Map<String, String> _legacyAliases = {
+    'manage_users': usersManage,
+    'manage_departments': departmentsManage,
+    'manage_positions': positionsManage,
+    'view_audit_logs': auditView,
+    'view_all_users': directoryViewAll,
+    'broadcast_all_hospital': chatBroadcastAll,
+    'create_department_room': chatCreateDeptRoom,
+    'create_group_chat': chatCreateGroup,
+    'send_urgent_alert': chatSendUrgent,
+  };
 
-  // Administration module
-  static const String usersManage = 'users:manage';
-  static const String settingsManage = 'settings:manage';
+  /// Normalizes a legacy snake_case permission key to its canonical `domain:action` key.
+  static String normalize(String raw) {
+    final trimmed = raw.trim();
+    return _legacyAliases[trimmed] ?? trimmed;
+  }
 
-  /// Default permissions granted to standard technicians upon creation.
-  static const List<String> defaultPermissions = [
-    devicesView,
-    devicesControl,
-  ];
-
-  /// Checks whether a given permission list satisfies [requiredPerm].
+  /// Strict role-only permission check (fail-closed, zero bypasses).
   static bool hasPermission(
     List<String> permissions,
     String requiredPerm, {
@@ -46,20 +64,93 @@ class AppPermissions {
     bool isSuperAdmin = false,
     bool treatEmptyAsDefault = false,
   }) {
-    if (isAdmin || isSuperAdmin) return true;
-    if (permissions.contains(all)) return true;
-    if (permissions.isEmpty) {
-      return treatEmptyAsDefault && defaultPermissions.contains(requiredPerm);
+    final target = normalize(requiredPerm);
+    for (final perm in permissions) {
+      if (normalize(perm) == target) return true;
     }
-    if (permissions.contains(requiredPerm)) return true;
-    final prefix = requiredPerm.split(':').first;
-    return permissions.contains('$prefix:*');
+    return false;
   }
 
-  /// Categorized definitions for rendering permission checkboxes in Admin forms.
+  /// Categorized definitions for rendering permissions in the Positions RBAC tab.
   static const List<PermissionCategory> categories = [
     PermissionCategory(
-      title: 'Quản lý Thiết bị & Máy trạm',
+      title: 'Quản trị & Tổ chức',
+      items: [
+        PermissionItem(
+          key: usersManage,
+          title: 'Quản lý tài khoản nhân viên',
+          description: 'Tạo, sửa, khóa và thu hồi phiên các tài khoản cấp thấp hơn',
+          icon: Icons.people_alt_rounded,
+        ),
+        PermissionItem(
+          key: usersManageAdmin,
+          title: 'Quản lý tài khoản Quản trị (Admin / Super Admin)',
+          description: 'Quyền đặc biệt gán, sửa, xóa vai trò quản trị và tài khoản cấp cao',
+          icon: Icons.admin_panel_settings_rounded,
+        ),
+        PermissionItem(
+          key: departmentsManage,
+          title: 'Quản lý khoa / phòng',
+          description: 'Thêm, sửa, sắp xếp cơ cấu tổ chức bệnh viện',
+          icon: Icons.apartment_rounded,
+        ),
+        PermissionItem(
+          key: positionsManage,
+          title: 'Quản lý vai trò RBAC',
+          description: 'Thiết lập bộ quyền cho từng chức vụ/vai trò',
+          icon: Icons.badge_rounded,
+        ),
+        PermissionItem(
+          key: auditView,
+          title: 'Nhật ký & Kiểm toán (Audit)',
+          description: 'Tra cứu lịch sử kết nối, điều khiển và kiểm tra hash-chain',
+          icon: Icons.shield_outlined,
+        ),
+        PermissionItem(
+          key: settingsManage,
+          title: 'Cấu hình hệ thống',
+          description: 'Cấu hình tham số vận hành máy chủ nội bộ',
+          icon: Icons.settings_rounded,
+        ),
+      ],
+    ),
+    PermissionCategory(
+      title: 'Danh bạ & Giao tiếp',
+      items: [
+        PermissionItem(
+          key: directoryViewAll,
+          title: 'Xem toàn bộ danh bạ',
+          description: 'Hiển thị nhân viên của toàn bệnh viện',
+          icon: Icons.contacts_rounded,
+        ),
+        PermissionItem(
+          key: chatBroadcastAll,
+          title: 'Gửi thông báo toàn viện',
+          description: 'Phát tin trong kênh Thông báo toàn viện',
+          icon: Icons.campaign_rounded,
+        ),
+        PermissionItem(
+          key: chatCreateDeptRoom,
+          title: 'Tạo phòng chat khoa / phòng',
+          description: 'Tạo phòng trao đổi chính thức cho đơn vị',
+          icon: Icons.meeting_room_rounded,
+        ),
+        PermissionItem(
+          key: chatCreateGroup,
+          title: 'Tạo nhóm chat',
+          description: 'Tạo nhóm trao đổi / hội chẩn nội bộ',
+          icon: Icons.group_add_rounded,
+        ),
+        PermissionItem(
+          key: chatSendUrgent,
+          title: 'Gửi cảnh báo khẩn',
+          description: 'Đánh dấu tin nhắn cảnh báo khẩn cấp',
+          icon: Icons.priority_high_rounded,
+        ),
+      ],
+    ),
+    PermissionCategory(
+      title: 'Remote & Máy trạm',
       items: [
         PermissionItem(
           key: devicesView,
@@ -70,28 +161,44 @@ class AppPermissions {
         PermissionItem(
           key: devicesControl,
           title: 'Điều khiển Máy trạm',
-          description:
-              'Điều khiển từ xa qua BVDKKH Workspace (Ed25519 JWT + E2EE)',
+          description: 'Điều khiển từ xa qua BVDKKH Workspace (Ed25519 JWT + E2EE)',
           icon: Icons.cast_connected_rounded,
         ),
         PermissionItem(
           key: devicesVipOverride,
-          title: 'Vượt khóa Máy VIP (VIP Override)',
-          description:
-              'Cho phép kết nối tới máy trạm VIP được bảo vệ ngoài allowlist mặc định',
+          title: 'Vào máy VIP (VIP Override)',
+          description: 'Kết nối tới máy trạm VIP mà không cần nằm trong allowlist riêng',
           icon: Icons.verified_user_rounded,
+        ),
+        PermissionItem(
+          key: devicesVipManage,
+          title: 'Quản lý cờ & allowlist máy VIP',
+          description: 'Bật/tắt chế độ VIP và cấp danh sách kỹ thuật viên được phép truy cập',
+          icon: Icons.security_rounded,
         ),
         PermissionItem(
           key: deviceGroupsManage,
           title: 'Quản lý Nhóm Thiết bị',
-          description: 'Tạo nhóm, phân loại máy theo khoa phòng',
+          description: 'Tạo nhóm, phân loại máy trạm theo khoa phòng',
           icon: Icons.folder_shared_rounded,
+        ),
+        PermissionItem(
+          key: sessionsView,
+          title: 'Giám sát Phiên hoạt động',
+          description: 'Theo dõi các kết nối remote đang diễn ra',
+          icon: Icons.laptop_chromebook_rounded,
         ),
       ],
     ),
     PermissionCategory(
-      title: 'Triển khai Phần mềm & Lập lịch Job',
+      title: 'Vận hành CNTT',
       items: [
+        PermissionItem(
+          key: dashboardView,
+          title: 'Báo cáo Tổng quan Dashboard',
+          description: 'Xem thống kê số lượng máy, sự cố và biểu đồ tổng hợp',
+          icon: Icons.dashboard_rounded,
+        ),
         PermissionItem(
           key: jobsManage,
           title: 'Quản lý Lập lịch Job',
@@ -104,15 +211,10 @@ class AppPermissions {
           description: 'Tải lên bộ cài đặt .exe, .msi vào kho phần mềm',
           icon: Icons.inventory_2_rounded,
         ),
-      ],
-    ),
-    PermissionCategory(
-      title: 'Hỗ trợ IT & Giám sát Hệ thống',
-      items: [
         PermissionItem(
           key: supportManage,
           title: 'Tiếp nhận Hỗ trợ IT (Tickets)',
-          description: 'Xử lý yêu cầu trợ giúp kỹ thuật máy tính từ các khoa phòng',
+          description: 'Xử lý yêu cầu trợ giúp kỹ thuật từ các khoa phòng',
           icon: Icons.headset_mic_rounded,
         ),
         PermissionItem(
@@ -134,22 +236,10 @@ class AppPermissions {
           icon: Icons.assignment_rounded,
         ),
         PermissionItem(
-          key: sessionsView,
-          title: 'Giám sát Phiên hoạt động',
-          description: 'Theo dõi các kết nối remote đang diễn ra trong bệnh viện',
-          icon: Icons.laptop_chromebook_rounded,
-        ),
-        PermissionItem(
-          key: auditView,
-          title: 'Nhật ký & Kiểm toán (Audit)',
-          description: 'Tra cứu lịch sử kết nối, log điều khiển và gửi lệnh WOL',
-          icon: Icons.shield_outlined,
-        ),
-        PermissionItem(
-          key: dashboardView,
-          title: 'Báo cáo Tổng quan Dashboard',
-          description: 'Xem thống kê số lượng máy, sự cố và biểu đồ tổng hợp',
-          icon: Icons.dashboard_rounded,
+          key: wallpaperManage,
+          title: 'Quản lý hình nền máy trạm',
+          description: 'Cập nhật hình nền thông tin đồng bộ trên các máy trạm',
+          icon: Icons.wallpaper_rounded,
         ),
       ],
     ),

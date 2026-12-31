@@ -172,11 +172,11 @@ void main() {
     for (final perm in AppPermission.values) {
       expect(AppPermissionX.fromWire(perm.wireValue), perm);
     }
-    expect(AppPermission.values.length, 22);
+    expect(AppPermission.values.length, 25);
 
     final doctor = _makeUser(
       role: UserRole.doctor,
-      perms: const [AppPermission.createGroupChat, AppPermission.sendUrgentAlert],
+      perms: const [AppPermission.chatCreateGroup, AppPermission.chatSendUrgent],
     );
     expect(doctor.canControlRemoteDevices, isFalse);
     expect(doctor.canViewDevices, isFalse);
@@ -188,7 +188,10 @@ void main() {
     expect(tech.canControlRemoteDevices, isTrue);
     expect(tech.canViewDevices, isTrue);
 
-    final admin = _makeUser(role: UserRole.admin);
+    final admin = _makeUser(
+      role: UserRole.admin,
+      perms: const [AppPermission.devicesControl],
+    );
     expect(admin.canControlRemoteDevices, isTrue);
   });
 
@@ -378,7 +381,7 @@ void main() {
           AuthSession(
             user: _makeUser(
               role: UserRole.doctor,
-              perms: const [AppPermission.createGroupChat],
+              perms: const [AppPermission.chatCreateGroup],
             ),
             accessToken: 'tok-doc',
             isLiveServerMode: false,
@@ -1119,7 +1122,10 @@ void main() {
         appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
         initialAuthSessionProvider.overrideWithValue(
           AuthSession(
-            user: _makeUser(role: UserRole.admin),
+            user: _makeUser(
+              role: UserRole.admin,
+              perms: const [AppPermission.devicesControl],
+            ),
             accessToken: 'tok-admin',
             isLiveServerMode: false,
             isLocked: false,

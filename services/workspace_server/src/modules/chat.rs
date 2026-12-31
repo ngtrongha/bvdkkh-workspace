@@ -202,9 +202,9 @@ pub async fn create_conversation(
     // Check RBAC permissions for room creation
     match req.conv_type {
         ConversationType::Department => {
-            let allowed = viewer.has_permission(Permission::CreateDepartmentRoom)
-                || viewer.has_permission(Permission::BroadcastAllHospital)
-                || viewer.has_permission(Permission::ManageDepartments);
+            let allowed = viewer.has_permission(Permission::ChatCreateDeptRoom)
+                || viewer.has_permission(Permission::ChatBroadcastAll)
+                || viewer.has_permission(Permission::DepartmentsManage);
             if !allowed {
                 return Err(AppError::Forbidden(
                     "Missing permission to create a department room".to_string(),
@@ -212,8 +212,8 @@ pub async fn create_conversation(
             }
         }
         ConversationType::Group => {
-            if !viewer.has_permission(Permission::CreateGroupChat)
-                && !viewer.has_permission(Permission::ManageDepartments)
+            if !viewer.has_permission(Permission::ChatCreateGroup)
+                && !viewer.has_permission(Permission::DepartmentsManage)
             {
                 return Err(AppError::Forbidden(
                     "Missing permission to create a group conversation".to_string(),

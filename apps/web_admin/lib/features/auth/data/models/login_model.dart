@@ -6,6 +6,10 @@ class LoginResult {
   final String? type;
   final bool requireTfa;
   final String? tfaTicket;
+  final bool requireTfaSetup;
+  final String? tfaSetupTicket;
+  final String? tfaSecret;
+  final String? tfaUrl;
   final String? username;
   final UserInfo? userInfo;
 
@@ -15,6 +19,10 @@ class LoginResult {
     this.type,
     this.requireTfa = false,
     this.tfaTicket,
+    this.requireTfaSetup = false,
+    this.tfaSetupTicket,
+    this.tfaSecret,
+    this.tfaUrl,
     this.username,
     this.userInfo,
   });
@@ -31,6 +39,10 @@ class LoginResult {
           json['require_2fa'] == true,
       tfaTicket:
           json['tfa_ticket']?.toString() ?? json['tfaTicket']?.toString(),
+      requireTfaSetup: json['require_tfa_setup'] == true,
+      tfaSetupTicket: json['tfa_setup_ticket']?.toString(),
+      tfaSecret: json['tfa_secret']?.toString(),
+      tfaUrl: json['tfa_url']?.toString(),
       username:
           json['employee_code']?.toString() ?? json['username']?.toString(),
     );
@@ -56,6 +68,9 @@ class UserInfo {
   final String userName;
   final String username;
   final String department;
+  final String positionCode;
+  final int positionLevel;
+  final bool totpEnabled;
   final bool isSuperAdmin;
   final bool isAdmin;
   final List<String> roles;
@@ -68,6 +83,9 @@ class UserInfo {
     required this.userName,
     this.username = '',
     this.department = '',
+    this.positionCode = '',
+    this.positionLevel = 100,
+    this.totpEnabled = false,
     this.isSuperAdmin = false,
     this.isAdmin = false,
     required this.roles,
@@ -82,12 +100,7 @@ class UserInfo {
       userName.trim().isNotEmpty ? userName.trim() : effectiveUsername;
 
   bool hasPermission(String perm) {
-    return AppPermissions.hasPermission(
-      permissions,
-      perm,
-      isAdmin: isAdmin,
-      isSuperAdmin: isSuperAdmin,
-    );
+    return AppPermissions.hasPermission(permissions, perm);
   }
 
   bool get canAccessTasks =>
@@ -100,20 +113,18 @@ class UserInfo {
     final rolesList =
         (json['roles'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
             (roleStr.isNotEmpty ? <String>[roleStr] : <String>[]);
-    final isRoleAdmin = roleStr == 'admin' || roleStr == 'super_admin';
-    final isSuper = json['isSuperAdmin'] == true ||
-        json['is_super_admin'] == true ||
-        isRoleAdmin ||
-        rolesList.contains('R_SUPER');
-    final isAdmin = json['isAdmin'] == true ||
-        json['is_admin'] == true ||
-        isRoleAdmin ||
-        isSuper;
-
+    final positionCode = json['position_code']?.toString() ?? '';
+    final positionLevel = (json['position_level'] as num?)?.toInt() ?? 100;
+    final totpEnabled = json['totp_enabled'] == true;
     final permsList = (json['permissions'] as List<dynamic>?)
-            ?.map((e) => e.toString())
+            ?.map((e) => AppPermissions.normalize(e.toString()))
             .toList() ??
-        [];
+        const <String>[];
+    final isSuper = json['is_super_admin'] == true ||
+        json['isSuperAdmin'] == true ||
+        positionCode == 'SUPER_ADMIN' ||
+        permsList.contains(AppPermissions.usersManageAdmin);
+    final isAdmin = positionLevel <= 10 || isSuper;
 
     final rawId = json['user_id'] ?? json['userId'] ?? json['id'];
     final int parsedIntId = rawId is int
@@ -141,6 +152,9 @@ class UserInfo {
       department: json['position_name']?.toString() ??
           json['department']?.toString() ??
           '',
+      positionCode: positionCode,
+      positionLevel: positionLevel,
+      totpEnabled: totpEnabled,
       isSuperAdmin: isSuper,
       isAdmin: isAdmin,
       roles: rolesList,

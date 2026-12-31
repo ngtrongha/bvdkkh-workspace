@@ -77,6 +77,7 @@ async fn login(app: &axum::Router, code: &str, password: &str) -> AuthResponse {
                 employee_code: code.to_string(),
                 password: password.to_string(),
                 totp_code: None,
+                tfa_ticket: None,
                 device: dummy_device("TEST-PC"),
             })
             .unwrap(),

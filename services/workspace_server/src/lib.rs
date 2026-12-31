@@ -35,6 +35,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Authentication (Admin-provisioned accounts only)
         .route("/api/v1/auth/login", post(auth::login))
+        .route(
+            "/api/v1/auth/2fa/enroll-confirm",
+            post(auth::confirm_tfa_enrollment),
+        )
         .route("/api/v1/auth/activate", post(auth::activate))
         .route("/api/v1/auth/refresh", post(auth::refresh))
         .route("/api/v1/auth/logout", post(auth::logout))

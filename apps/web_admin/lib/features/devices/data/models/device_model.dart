@@ -376,6 +376,13 @@ class DeviceModel {
     return [];
   }
 
+  static String _stringifyJsonField(dynamic raw) {
+    if (raw == null) return '';
+    if (raw is String) return raw;
+    if (raw is Map || raw is List) return jsonEncode(raw);
+    return raw.toString();
+  }
+
   factory DeviceModel.fromJson(Map<String, dynamic> json) {
     final bool online = json['is_online'] == true ||
         json['online'] == true ||
@@ -384,9 +391,11 @@ class DeviceModel {
 
     final bool isDisabled = json['disabled'] == true || json['disabled'] == 1;
 
-    String resolvedIp =
-        json['ip']?.toString() ?? json['remote_ip']?.toString() ?? '';
-    final String netInfo = json['network_info']?.toString() ?? '';
+    String resolvedIp = json['ip']?.toString() ??
+        json['ip_address']?.toString() ??
+        json['remote_ip']?.toString() ??
+        '';
+    final String netInfo = _stringifyJsonField(json['network_info']);
 
     // If ip is empty, extract primary IPv4 from netInfo
     if (resolvedIp.isEmpty && netInfo.isNotEmpty) {
@@ -413,6 +422,7 @@ class DeviceModel {
     }
 
     final rawVersion = json['version']?.toString() ??
+        json['agent_version']?.toString() ??
         json['client_version']?.toString() ??
         '';
     final rawProto = json['protocol_version']?.toString() ?? 'v2-workspace';
@@ -442,7 +452,7 @@ class DeviceModel {
       groupName:
           json['group_name']?.toString() ?? json['group']?.toString() ?? '',
       groupGuid: json['group_guid']?.toString() ?? '',
-      hardwareInfo: json['hardware_info']?.toString() ?? '',
+      hardwareInfo: _stringifyJsonField(json['hardware_info']),
       networkInfo: netInfo,
       isVip: json['is_vip'] == true || json['is_vip'] == 1,
       isAccessible: json['is_accessible'] != false && json['is_accessible'] != 0,

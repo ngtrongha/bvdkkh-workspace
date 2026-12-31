@@ -1021,9 +1021,9 @@ pub async fn set_device_vip(
 ) -> Result<Json<DeviceVipResponse>, AppError> {
     let device_code = validate_device_code(&device_code)?;
     let access = resolve_user_access(&state, claims.sub).await?;
-    if !access.has_permission(Permission::DevicesVipOverride) {
+    if !access.has_permission(Permission::DevicesVipManage) {
         return Err(AppError::Forbidden(
-            "missing devices:vip_override permission".to_string(),
+            "missing devices:vip_manage permission".to_string(),
         ));
     }
 
@@ -1073,9 +1073,9 @@ pub async fn grant_vip_access(
 ) -> Result<Json<VipAccessResponse>, AppError> {
     let device_code = validate_device_code(&device_code)?;
     let access = resolve_user_access(&state, claims.sub).await?;
-    if !access.has_permission(Permission::DevicesVipOverride) {
+    if !access.has_permission(Permission::DevicesVipManage) {
         return Err(AppError::Forbidden(
-            "missing devices:vip_override permission".to_string(),
+            "missing devices:vip_manage permission".to_string(),
         ));
     }
 
@@ -1113,9 +1113,9 @@ pub async fn revoke_vip_access(
 ) -> Result<Json<VipAccessResponse>, AppError> {
     let device_code = validate_device_code(&device_code)?;
     let access = resolve_user_access(&state, claims.sub).await?;
-    if !access.has_permission(Permission::DevicesVipOverride) {
+    if !access.has_permission(Permission::DevicesVipManage) {
         return Err(AppError::Forbidden(
-            "missing devices:vip_override permission".to_string(),
+            "missing devices:vip_manage permission".to_string(),
         ));
     }
 

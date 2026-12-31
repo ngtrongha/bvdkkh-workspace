@@ -10,8 +10,6 @@ import '../../../domain/models/call_models.dart';
 import '../../../domain/models/conversation.dart';
 import '../../../domain/models/department.dart';
 import '../../../domain/models/staff_user.dart';
-import '../../admin/presentation/department_editor_dialog.dart';
-import '../../admin/providers/admin_providers.dart';
 import '../../auth/providers/auth_providers.dart';
 import '../../call/providers/call_providers.dart';
 import '../../chat/providers/chat_providers.dart';
@@ -103,34 +101,9 @@ class OrgDirectoryScreen extends HookConsumerWidget {
     }).toList();
 
     final p = context.palette;
-    final currentUser = ref.watch(authControllerProvider).user;
-    final canManageDepts =
-        currentUser?.hasPermission(AppPermission.manageDepartments) ?? false;
     final onlineCount = staff
         .where((s) => s.presence != PresenceStatus.offline)
         .length;
-
-    void notify(String message, {bool isError = false}) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(message),
-            backgroundColor: isError ? AppTheme.crimsonUrgent : null,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-    }
-
-    Future<List<Department>> loadLatestDepts() async {
-      final auth = ref.read(authControllerProvider);
-      if (auth.isLiveServerMode) {
-        await ref.read(adminDepartmentsProvider.notifier).refreshFromServer();
-        return ref.read(adminDepartmentsProvider);
-      }
-      return departments;
-    }
 
     Future<void> openDirectChat(StaffUser person) async {
       final authNow = ref.read(authControllerProvider);
@@ -296,25 +269,6 @@ class OrgDirectoryScreen extends HookConsumerWidget {
                           ),
                         ),
                       ),
-                      if (canManageDepts)
-                        IconButton(
-                          tooltip: 'Thêm Khoa / Phòng / Trung tâm',
-                          onPressed: () async {
-                            final allDepts = await loadLatestDepts();
-                            if (!context.mounted) return;
-                            await showDepartmentEditorDialog(
-                              context,
-                              ref,
-                              departments: allDepts,
-                              onNotify: notify,
-                            );
-                          },
-                          icon: Icon(
-                            Icons.add_business_outlined,
-                            size: 18,
-                            color: p.primary,
-                          ),
-                        ),
                     ],
                   ),
                 ),
@@ -429,47 +383,6 @@ class OrgDirectoryScreen extends HookConsumerWidget {
                                 ),
                               ),
                             ),
-                            if (canManageDepts)
-                              PopupMenuButton<String>(
-                                tooltip: 'Quản lý đơn vị',
-                                iconSize: 16,
-                                padding: EdgeInsets.zero,
-                                icon: Icon(
-                                  Icons.more_vert_outlined,
-                                  size: 16,
-                                  color: p.inkMuted,
-                                ),
-                                onSelected: (action) async {
-                                  final allDepts = await loadLatestDepts();
-                                  if (!context.mounted) return;
-                                  if (action == 'edit') {
-                                    await showDepartmentEditorDialog(
-                                      context,
-                                      ref,
-                                      existing: dept,
-                                      departments: allDepts,
-                                      onNotify: notify,
-                                    );
-                                  } else if (action == 'delete') {
-                                    await confirmAndDeleteDepartment(
-                                      context,
-                                      ref,
-                                      department: dept,
-                                      onNotify: notify,
-                                    );
-                                  }
-                                },
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(
-                                    value: 'edit',
-                                    child: Text('Sửa đơn vị'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Text('Xóa đơn vị'),
-                                  ),
-                                ],
-                              ),
                           ],
                         ),
                         onTap: () => ref
