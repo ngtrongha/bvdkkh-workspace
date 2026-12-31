@@ -235,7 +235,7 @@ class AppPreferences {
 
   // Network & Device
   String get lanServerUrl =>
-      _box.get(_lanServerUrlKey, defaultValue: 'https://chat.bvdkkh.local')
+      _box.get(_lanServerUrlKey, defaultValue: 'https://workspace.bvdkkh.local')
           as String;
 
   Future<void> setLanServerUrl(String url) =>
@@ -738,7 +738,7 @@ class MemoryAppPreferences implements AppPreferences {
 
   @override
   String get lanServerUrl =>
-      (_data['lan_server_url'] as String?) ?? 'https://chat.bvdkkh.local';
+      (_data['lan_server_url'] as String?) ?? 'https://workspace.bvdkkh.local';
 
   @override
   Future<void> setLanServerUrl(String url) async {

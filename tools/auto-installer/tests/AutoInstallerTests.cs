@@ -222,6 +222,33 @@ namespace BVDKKH.Workspace.AutoInstaller
                     Assert(File.Exists(Path.Combine(tmp, "identity_test")) == false, "No legacy identity present on host");
                 }
 
+                // 14. Managed internal hosts mapping (idempotent + fail-closed validation)
+                Assert(Program.IsAllowedInternalDomain("workspace.bvdkkh.local"), "Allow canonical domain");
+                Assert(Program.IsAllowedInternalDomain("chat.bvdkkh.local"), "Allow *.bvdkkh.local domain");
+                Assert(!Program.IsAllowedInternalDomain("google.com"), "Reject external domain");
+                Assert(!Program.IsAllowedInternalDomain("workspace.bvdkkh.local.evil.com"), "Reject domain suffix spoof");
+                Assert(!Program.IsAllowedInternalDomain("workspace.bvdkkh.local\r\n1.2.3.4 evil.com"), "Reject CRLF domain injection");
+                Assert(Program.ResolveHostsTargetIp("https://10.0.2.209") == "10.0.2.209", "Resolve RFC1918 origin IP");
+                Assert(Program.ResolveHostsTargetIp("https://workspace.bvdkkh.local") == Program.DefaultServerIp, "Resolve domain origin to default IP");
+                Assert(Program.ResolveHostsTargetIp("https://8.8.8.8") == null, "Reject public IP origin");
+                Assert(Program.ResolveHostsTargetIp("https://evil.example") == null, "Reject external origin");
+
+                string hostsPath = Path.Combine(tmp, "hosts");
+                File.WriteAllText(hostsPath, "127.0.0.1 localhost\r\n192.168.1.9 other.internal\r\n", new UTF8Encoding(false));
+                Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.209", "workspace.bvdkkh.local");
+                Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.210", "workspace.bvdkkh.local");
+                string hostsContent = File.ReadAllText(hostsPath, new UTF8Encoding(false));
+                Assert(hostsContent.Contains("127.0.0.1 localhost"), "Preserve localhost entry");
+                Assert(hostsContent.Contains("192.168.1.9 other.internal"), "Preserve unrelated entry");
+                Assert(!hostsContent.Contains("10.0.2.209 workspace.bvdkkh.local"), "Replace old managed IP cleanly");
+                Assert(hostsContent.Contains("10.0.2.210 workspace.bvdkkh.local " + Program.ManagedHostsMarker), "Write updated managed entry");
+                int markerCount = hostsContent.Split(new[] { Program.ManagedHostsMarker }, StringSplitOptions.None).Length - 1;
+                Assert(markerCount == 1, "Idempotent managed hosts entry count == 1");
+                ExpectThrows<ArgumentException>(() => Program.EnsureManagedHostsEntry(hostsPath, "8.8.8.8", "workspace.bvdkkh.local"), "Reject public IP in hosts");
+                ExpectThrows<ArgumentException>(() => Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.209", "google.com"), "Reject external domain in hosts");
+                ExpectThrows<ArgumentException>(() => Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.209", "workspace.bvdkkh.local.evil.com"), "Reject spoof domain in hosts");
+                ExpectThrows<ArgumentException>(() => Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.209", "workspace.bvdkkh.local\r\n1.2.3.4 evil.com"), "Reject CRLF in hosts");
+
                 string aclDir = Path.Combine(tmp, "acl_test");
                 Program.HardenDirectoryAcl(aclDir, false);
                 Assert(Directory.Exists(aclDir), "HardenDirectoryAcl created dir");

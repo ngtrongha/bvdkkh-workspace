@@ -1,0 +1,16 @@
+.:53 {
+    errors
+    health :8080
+    ready
+    hosts {
+        10.0.2.209 workspace.bvdkkh.local
+        10.0.2.209 chat.bvdkkh.local
+        fallthrough
+    }
+    forward . 8.8.8.8 8.8.4.4 {
+        max_concurrent 1000
+    }
+    cache 300
+    loop
+    reload
+}

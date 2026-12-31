@@ -101,7 +101,7 @@ $manifest = @{
     }
 } | ConvertTo-Json -Depth 5
 
-Set-Content -LiteralPath $manifestPath -Value $manifest -Encoding UTF8
+[System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
 
 $signingKeyVal = [Environment]::GetEnvironmentVariable($SigningKeyEnv)
 if ($RequireSignature -or (-not [string]::IsNullOrWhiteSpace($signingKeyVal))) {

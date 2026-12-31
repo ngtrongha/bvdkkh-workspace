@@ -81,7 +81,7 @@ class LoginScreen extends HookConsumerWidget {
                   controller: urlController,
                   decoration: const InputDecoration(
                     labelText: 'Địa chỉ máy chủ',
-                    hintText: 'https://chat.bvdkkh.local',
+                    hintText: 'https://workspace.bvdkkh.local',
                   ),
                 ),
               ],

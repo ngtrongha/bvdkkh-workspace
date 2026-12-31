@@ -24,6 +24,9 @@ namespace BVDKKH.Workspace.AutoInstaller
     {
         public const string DefaultLanShare = @"\\172.16.2.9\chuongtrinhtest\_BVDKKHWorkspace";
         public const string DefaultServerOrigin = "https://10.0.2.209";
+        public const string DefaultServerIp = "10.0.2.209";
+        public const string CanonicalInternalDomain = "workspace.bvdkkh.local";
+        public const string ManagedHostsMarker = "# BVDKKH-Workspace-Managed";
         public const string LanManifestUrl = DefaultServerOrigin + "/api/v1/releases/latest";
         public const string CanonicalInstallSubdir = "BVDKKH-Workspace";
         public const string CanonicalDataDir = @"C:\ProgramData\BVDKKH-Workspace";
@@ -253,6 +256,64 @@ namespace BVDKKH.Workspace.AutoInstaller
                    (b[0] == 192 && b[1] == 168);
         }
 
+        public static bool IsAllowedInternalDomain(string domain)
+        {
+            if (string.IsNullOrWhiteSpace(domain)) return false;
+            if (domain.IndexOf('\r') >= 0 || domain.IndexOf('\n') >= 0) return false;
+            string trimmed = domain.Trim();
+            if (trimmed.Equals(CanonicalInternalDomain, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return Regex.IsMatch(trimmed, "^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*\\.bvdkkh\\.local$", RegexOptions.IgnoreCase);
+        }
+
+        public static string ResolveHostsTargetIp(string serverOrigin)
+        {
+            string validated = NormalizeAndValidateServerOrigin(serverOrigin);
+            if (validated == null) return null;
+            Uri uri = new Uri(validated);
+            IPAddress ip;
+            if (IPAddress.TryParse(uri.Host, out ip))
+                return IsPrivateLanIpv4(ip) ? ip.ToString() : null;
+            if (IsAllowedInternalDomain(uri.Host))
+                return DefaultServerIp;
+            return null;
+        }
+
+        public static void EnsureManagedHostsEntry(string hostsFilePath, string ipAddress, string domain = CanonicalInternalDomain)
+        {
+            if (string.IsNullOrWhiteSpace(hostsFilePath))
+                throw new ArgumentException("Hosts file path cannot be empty.", "hostsFilePath");
+            IPAddress ip;
+            if (!IPAddress.TryParse(ipAddress, out ip) || !IsPrivateLanIpv4(ip))
+                throw new ArgumentException("Hosts target IP must be an RFC1918 private IPv4 address: " + ipAddress, "ipAddress");
+            if (!IsAllowedInternalDomain(domain))
+                throw new ArgumentException("Hosts domain must be *.bvdkkh.local: " + domain, "domain");
+
+            var utf8NoBom = new UTF8Encoding(false);
+            var kept = new System.Collections.Generic.List<string>();
+            if (File.Exists(hostsFilePath))
+            {
+                string existing = File.ReadAllText(hostsFilePath, utf8NoBom);
+                string[] lines = existing.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
+                foreach (string line in lines)
+                {
+                    if (line.IndexOf(ManagedHostsMarker, StringComparison.OrdinalIgnoreCase) >= 0)
+                        continue;
+                    kept.Add(line);
+                }
+                while (kept.Count > 0 && string.IsNullOrWhiteSpace(kept[kept.Count - 1]))
+                    kept.RemoveAt(kept.Count - 1);
+            }
+
+            string canonicalDomain = domain.Trim().ToLowerInvariant();
+            kept.Add(string.Format("{0} {1} {2}", ip.ToString(), canonicalDomain, ManagedHostsMarker));
+
+            string parent = Path.GetDirectoryName(hostsFilePath);
+            if (!string.IsNullOrEmpty(parent))
+                Directory.CreateDirectory(parent);
+            File.WriteAllText(hostsFilePath, string.Join("\r\n", kept.ToArray()) + "\r\n", utf8NoBom);
+        }
+
         public static bool IsAllowedReleaseUrl(string url)
         {
             if (string.IsNullOrWhiteSpace(url)) return false;
@@ -473,6 +534,20 @@ namespace BVDKKH.Workspace.AutoInstaller
             report("Đang kiểm tra chứng chỉ nội bộ, định danh thiết bị & phân quyền dữ liệu...");
             HardenDirectoryAcl(CanonicalDataDir, true);
             InstallBundledRootCaIfVerified(baseDir, sourceDir, CanonicalDataDir);
+            string hostsIp = ResolveHostsTargetIp(serverOrigin);
+            if (!string.IsNullOrEmpty(hostsIp))
+            {
+                try
+                {
+                    string hostsPath = Path.Combine(Environment.SystemDirectory, @"drivers\etc\hosts");
+                    EnsureManagedHostsEntry(hostsPath, hostsIp, CanonicalInternalDomain);
+                    Log("Updated Windows hosts mapping: " + hostsIp + " -> " + CanonicalInternalDomain);
+                }
+                catch (Exception hostsEx)
+                {
+                    Log("WARNING: Could not update Windows hosts file: " + hostsEx.Message);
+                }
+            }
             string resolvedId = DeviceIdentity.ResolveAndPersistIdentity(CanonicalDataDir, DeviceIdentity.LegacyExePath, serverOrigin);
             Log("Resolved device_code=" + (resolvedId ?? "(null)"));
 

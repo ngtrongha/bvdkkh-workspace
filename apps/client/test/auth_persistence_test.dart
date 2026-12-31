@@ -363,7 +363,7 @@ void main() {
 
       final recorder = rustCore as _RecordingHealthRustCoreService;
       expect(recorder.lastPinnedCaPem, equals(caBytes));
-      expect(recorder.lastUrl, 'https://chat.bvdkkh.local/api/v1/health');
+      expect(recorder.lastUrl, 'https://workspace.bvdkkh.local/api/v1/health');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(Duration.zero);
