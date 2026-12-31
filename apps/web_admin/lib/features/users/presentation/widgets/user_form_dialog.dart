@@ -9,14 +9,22 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_toast.dart';
 import '../../../../shared/widgets/app_dropdown.dart';
 import '../../../auth/presentation/bloc/auth_bloc.dart';
+import '../../../device_groups/data/models/device_group_model.dart';
+import '../../../device_groups/data/repositories/device_group_repository.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/user_repository.dart';
 
 class UserFormDialog extends StatefulWidget {
   final UserModel? user;
   final VoidCallback onSuccess;
+  final DeviceGroupRepository? deviceGroupRepository;
 
-  const UserFormDialog({super.key, this.user, required this.onSuccess});
+  const UserFormDialog({
+    super.key,
+    this.user,
+    required this.onSuccess,
+    this.deviceGroupRepository,
+  });
 
   @override
   State<UserFormDialog> createState() => _UserFormDialogState();
@@ -27,11 +35,14 @@ class _UserFormDialogState extends State<UserFormDialog> {
   late TextEditingController _usernameController;
   late TextEditingController _nameController;
   late TextEditingController _emailController;
-  late TextEditingController _departmentController;
   late TextEditingController _passwordController;
   late TextEditingController _noteController;
   late TextEditingController _licensedDevicesController;
   late TextEditingController _tfaConfirmCodeController;
+
+  String _selectedDepartment = '';
+  List<DeviceGroupModel> _deviceGroups = const [];
+  bool _isLoadingGroups = false;
 
   bool _isAdmin = false;
   bool _isSuperAdmin = false;
@@ -55,7 +66,7 @@ class _UserFormDialogState extends State<UserFormDialog> {
     _usernameController = TextEditingController(text: u?.username ?? '');
     _nameController = TextEditingController(text: u?.name ?? '');
     _emailController = TextEditingController(text: u?.email ?? '');
-    _departmentController = TextEditingController(text: u?.department ?? '');
+    _selectedDepartment = u?.department.trim() ?? '';
     _passwordController = TextEditingController();
     _noteController = TextEditingController(text: u?.note ?? '');
     _licensedDevicesController =
@@ -75,6 +86,26 @@ class _UserFormDialogState extends State<UserFormDialog> {
     if (_loginVerify == 'tfa_check' && (u == null || !u.isTfaEnabled)) {
       _fetchTotpSecret();
     }
+    _loadDeviceGroups();
+  }
+
+  Future<void> _loadDeviceGroups() async {
+    final repo = widget.deviceGroupRepository ??
+        (getIt.isRegistered<DeviceGroupRepository>()
+            ? getIt<DeviceGroupRepository>()
+            : null);
+    if (repo == null) return;
+    setState(() => _isLoadingGroups = true);
+    try {
+      final groups = await repo.getGroups();
+      if (!mounted) return;
+      setState(() {
+        _deviceGroups = groups;
+        _isLoadingGroups = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingGroups = false);
+    }
   }
 
   @override
@@ -82,7 +113,6 @@ class _UserFormDialogState extends State<UserFormDialog> {
     _usernameController.dispose();
     _nameController.dispose();
     _emailController.dispose();
-    _departmentController.dispose();
     _passwordController.dispose();
     _noteController.dispose();
     _licensedDevicesController.dispose();
@@ -136,7 +166,7 @@ class _UserFormDialogState extends State<UserFormDialog> {
             ? _nameController.text.trim()
             : _usernameController.text.trim(),
         'email': _emailController.text.trim(),
-        'department': _departmentController.text.trim(),
+        'department': _selectedDepartment,
         'note': _noteController.text.trim(),
         'licensed_devices':
             int.tryParse(_licensedDevicesController.text.trim()) ?? 0,
@@ -339,17 +369,68 @@ class _UserFormDialogState extends State<UserFormDialog> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Department
-                      TextFormField(
-                        controller: _departmentController,
-                        style: TextStyle(color: colors.textPrimary),
-                        decoration: const InputDecoration(
-                          labelText: 'Khoa / Phòng / Đơn vị',
-                          hintText: 'ví dụ: Tổ CNTT, Khoa Nội, Phòng KHTH',
-                          prefixIcon:
-                              Icon(Icons.apartment_outlined, size: 18),
-                        ),
-                      ),
+                      // Department (populated from Device Groups)
+                      Builder(builder: (context) {
+                        final seen = <String>{};
+                        final groupNames = <String>[];
+                        for (final g in _deviceGroups) {
+                          final name = g.name.trim();
+                          if (name.isNotEmpty && seen.add(name.toLowerCase())) {
+                            groupNames.add(name);
+                          }
+                        }
+                        groupNames.sort(
+                          (a, b) => a.toLowerCase().compareTo(b.toLowerCase()),
+                        );
+                        final deptItems = <AppDropdownItem<String>>[
+                          const AppDropdownItem<String>(
+                            value: '',
+                            label: 'Chưa chọn đơn vị',
+                          ),
+                          if (_selectedDepartment.isNotEmpty &&
+                              !seen.contains(_selectedDepartment.toLowerCase()))
+                            AppDropdownItem<String>(
+                              value: _selectedDepartment,
+                              label: _selectedDepartment,
+                              icon: Icons.apartment_outlined,
+                              subtitle: 'Đơn vị hiện tại',
+                            ),
+                          ...groupNames.map(
+                            (name) => AppDropdownItem<String>(
+                              value: name,
+                              label: name,
+                              icon: Icons.folder_rounded,
+                            ),
+                          ),
+                        ];
+                        final selectedItem = deptItems.firstWhere(
+                          (item) =>
+                              item.value.toLowerCase() ==
+                              _selectedDepartment.toLowerCase(),
+                          orElse: () => deptItems.first,
+                        );
+                        return AppDropdown<AppDropdownItem<String>>.search(
+                          key: ValueKey(
+                            'dept_${_selectedDepartment}_${_deviceGroups.length}_$_isLoadingGroups',
+                          ),
+                          labelText: 'Khoa / Phòng / Đơn vị (Nhóm thiết bị)',
+                          hintText: _isLoadingGroups
+                              ? 'Đang tải danh sách nhóm thiết bị...'
+                              : 'Chọn khoa / phòng / trung tâm',
+                          prefixIcon: Icon(
+                            Icons.apartment_outlined,
+                            size: 18,
+                            color: colors.primary,
+                          ),
+                          items: deptItems,
+                          initialItem: selectedItem,
+                          onChanged: (val) {
+                            setState(
+                              () => _selectedDepartment = val?.value ?? '',
+                            );
+                          },
+                        );
+                      }),
                       const SizedBox(height: 12),
 
                       // Password
@@ -520,12 +601,15 @@ class _UserFormDialogState extends State<UserFormDialog> {
                                                 color: colors.danger,
                                               ),
                                               const SizedBox(width: 6),
-                                              Text(
-                                                'Quản trị viên cấp cao (Super Admin)',
-                                                style: TextStyle(
-                                                  color: colors.textPrimary,
-                                                  fontWeight: FontWeight.w600,
-                                                  fontSize: 13,
+                                              Flexible(
+                                                child: Text(
+                                                  'Quản trị viên cấp cao (Super Admin)',
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: colors.textPrimary,
+                                                    fontWeight: FontWeight.w600,
+                                                    fontSize: 13,
+                                                  ),
                                                 ),
                                               ),
                                             ],

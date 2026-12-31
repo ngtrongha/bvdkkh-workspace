@@ -201,6 +201,44 @@ async fn webadmin_users_crud_security_and_settings_post_routes() {
     .await;
     assert_eq!(st, StatusCode::OK, "{edited}");
 
+    // Assign a device group name that does not yet exist in departments
+    let (st, dg_resp) = json_call(
+        &app,
+        "POST",
+        "/admin/device-groups/add",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "name": "Khoa Ngoại Chấn thương" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{dg_resp}");
+
+    let (st, edited_dept) = json_call(
+        &app,
+        "POST",
+        "/admin/users/edit",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "id": new_id,
+            "department": "Khoa Ngoại Chấn thương"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{edited_dept}");
+
+    let (st, filtered_dept) = json_call(
+        &app,
+        "GET",
+        "/admin/users/list?current=1&size=10&keyword=it009",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        filtered_dept["data"]["records"][0]["department"],
+        "Khoa Ngoại Chấn thương"
+    );
+
     // 5. Negative: deleting root ADMIN001 (id=1) is rejected
     let (st, del_root) = json_call(
         &app,

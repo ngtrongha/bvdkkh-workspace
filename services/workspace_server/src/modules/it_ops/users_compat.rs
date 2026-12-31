@@ -455,6 +455,88 @@ pub struct AddUserBody {
     pub tfa_code: Option<String>,
 }
 
+fn infer_unit_type(name: &str) -> &'static str {
+    let lower = name.trim().to_lowercase();
+    if lower.starts_with("ban ") || lower == "ban giám đốc" {
+        "board"
+    } else if lower.starts_with("phòng ") || lower.starts_with("phong ") {
+        "phong"
+    } else if lower.starts_with("trung tâm") || lower.starts_with("trung tam") {
+        "trung_tam"
+    } else if lower.starts_with("tổ ") || lower.starts_with("to ") {
+        "to_truc"
+    } else {
+        "khoa"
+    }
+}
+
+async fn resolve_or_create_pg_department(
+    pool: &sqlx::PgPool,
+    raw_name: &str,
+) -> Result<Option<Uuid>, AppError> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    if let Some(dept_id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM departments WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    {
+        let _ = sqlx::query(
+            "UPDATE device_groups SET department_id = $1 WHERE department_id IS NULL AND LOWER(TRIM(name)) = LOWER($2)",
+        )
+        .bind(dept_id)
+        .bind(trimmed)
+        .execute(pool)
+        .await;
+        return Ok(Some(dept_id));
+    }
+
+    if let Some(dept_id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT department_id FROM device_groups WHERE LOWER(TRIM(name)) = LOWER($1) AND department_id IS NOT NULL LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    {
+        return Ok(Some(dept_id));
+    }
+
+    let new_id = Uuid::now_v7();
+    let code = format!(
+        "DG_{}",
+        new_id.simple().to_string()[..10].to_ascii_uppercase()
+    );
+    let unit_type = infer_unit_type(trimmed);
+    sqlx::query(
+        r#"INSERT INTO departments (id, code, name, unit_type, sort_order, is_active, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, 100, TRUE, NOW(), NOW())"#,
+    )
+    .bind(new_id)
+    .bind(&code)
+    .bind(trimmed)
+    .bind(unit_type)
+    .execute(pool)
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    let _ = sqlx::query(
+        "UPDATE device_groups SET department_id = $1 WHERE department_id IS NULL AND LOWER(TRIM(name)) = LOWER($2)",
+    )
+    .bind(new_id)
+    .bind(trimmed)
+    .execute(pool)
+    .await;
+
+    Ok(Some(new_id))
+}
+
 pub async fn add_user(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
@@ -525,27 +607,17 @@ pub async fn add_user(
                 )));
             }
 
-            let dept_name = body.department.trim();
-            let dept_id: Uuid = if !dept_name.is_empty() {
-                sqlx::query_scalar::<_, Uuid>(
-                    "SELECT id FROM departments WHERE LOWER(name) = LOWER($1) LIMIT 1",
-                )
-                .bind(dept_name)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| AppError::Internal(e.to_string()))?
-            } else {
-                None
-            }
-            .unwrap_or(
-                sqlx::query_scalar::<_, Uuid>(
-                    "SELECT id FROM departments ORDER BY sort_order ASC, name ASC LIMIT 1",
-                )
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| AppError::Internal(e.to_string()))?
-                .ok_or_else(|| AppError::BadRequest("no department available".to_string()))?,
-            );
+            let dept_id: Uuid =
+                match resolve_or_create_pg_department(pool, &body.department).await? {
+                    Some(id) => id,
+                    None => sqlx::query_scalar::<_, Uuid>(
+                        "SELECT id FROM departments ORDER BY sort_order ASC, name ASC LIMIT 1",
+                    )
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| AppError::Internal(e.to_string()))?
+                    .ok_or_else(|| AppError::BadRequest("no department available".to_string()))?,
+                };
 
             let position_id = if body.is_admin {
                 Some(POS_ADMIN_IT)
@@ -732,15 +804,9 @@ pub async fn edit_user(
                 ));
             }
 
-            let dept_id: Option<Uuid> = match body.department.as_deref().map(str::trim) {
-                Some(d) if !d.is_empty() => sqlx::query_scalar::<_, Uuid>(
-                    "SELECT id FROM departments WHERE LOWER(name) = LOWER($1) LIMIT 1",
-                )
-                .bind(d)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| AppError::Internal(e.to_string()))?,
-                _ => None,
+            let dept_id: Option<Uuid> = match body.department.as_deref() {
+                Some(d) => resolve_or_create_pg_department(pool, d).await?,
+                None => None,
             };
 
             let next_is_admin = body.is_admin.unwrap_or(cur_role.is_admin());

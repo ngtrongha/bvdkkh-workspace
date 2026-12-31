@@ -3932,14 +3932,42 @@ impl MemoryStore {
             return Err(AppError::Conflict(format!("Tài khoản {code} đã tồn tại")));
         }
 
-        let dept_needle = input.department_name.trim().to_lowercase();
-        let department_id = db
-            .departments
-            .values()
-            .find(|d| !dept_needle.is_empty() && d.name.to_lowercase() == dept_needle)
-            .or_else(|| db.departments.values().next())
-            .map(|d| d.id)
-            .ok_or_else(|| AppError::BadRequest("no department available".to_string()))?;
+        let dept_trimmed = input.department_name.trim();
+        let department_id = if !dept_trimmed.is_empty() {
+            let needle = dept_trimmed.to_lowercase();
+            if let Some(existing) = db
+                .departments
+                .values()
+                .find(|d| d.name.trim().to_lowercase() == needle)
+            {
+                existing.id
+            } else {
+                let id = Uuid::now_v7();
+                let dept_code =
+                    format!("DG_{}", id.simple().to_string()[..10].to_ascii_uppercase());
+                db.departments.insert(
+                    id,
+                    DepartmentDto {
+                        id,
+                        parent_id: None,
+                        code: dept_code,
+                        name: dept_trimmed.to_string(),
+                        sort_order: 100,
+                        unit_type: DepartmentUnitType::Khoa,
+                        description: String::new(),
+                        is_active: true,
+                        staff_count: 0,
+                    },
+                );
+                id
+            }
+        } else {
+            db.departments
+                .values()
+                .next()
+                .map(|d| d.id)
+                .ok_or_else(|| AppError::BadRequest("no department available".to_string()))?
+        };
 
         let now = Utc::now();
         let position_id = if input.is_admin {
@@ -4048,14 +4076,37 @@ impl MemoryStore {
 
         let now = Utc::now();
         let resolved_dept = input.department_name.as_deref().and_then(|name| {
-            let needle = name.trim().to_lowercase();
-            if needle.is_empty() {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
                 None
             } else {
-                db.departments
+                let needle = trimmed.to_lowercase();
+                if let Some(existing) = db
+                    .departments
                     .values()
-                    .find(|d| d.name.to_lowercase() == needle)
-                    .map(|d| d.id)
+                    .find(|d| d.name.trim().to_lowercase() == needle)
+                {
+                    Some(existing.id)
+                } else {
+                    let id = Uuid::now_v7();
+                    let dept_code =
+                        format!("DG_{}", id.simple().to_string()[..10].to_ascii_uppercase());
+                    db.departments.insert(
+                        id,
+                        DepartmentDto {
+                            id,
+                            parent_id: None,
+                            code: dept_code,
+                            name: trimmed.to_string(),
+                            sort_order: 100,
+                            unit_type: DepartmentUnitType::Khoa,
+                            description: String::new(),
+                            is_active: true,
+                            staff_count: 0,
+                        },
+                    );
+                    Some(id)
+                }
             }
         });
         let next_is_admin = input.is_admin.unwrap_or(cur_is_admin);
