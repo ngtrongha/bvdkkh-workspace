@@ -165,6 +165,34 @@ final class RemoteDisplayInfo {
   }
 }
 
+final class RemoteSessionChatItem {
+  const RemoteSessionChatItem({
+    required this.sender,
+    required this.text,
+    required this.timestampMs,
+    this.isSelf = false,
+  });
+
+  final String sender;
+  final String text;
+  final int timestampMs;
+  final bool isSelf;
+}
+
+final class RemoteWhiteboardStroke {
+  const RemoteWhiteboardStroke({
+    required this.strokeId,
+    required this.colorArgb,
+    required this.width,
+    required this.points,
+  });
+
+  final String strokeId;
+  final int colorArgb;
+  final double width;
+  final List<List<double>> points;
+}
+
 final class RemoteSessionTabState {
   const RemoteSessionTabState({
     required this.targetDeviceCode,
@@ -173,12 +201,17 @@ final class RemoteSessionTabState {
     this.connecting = false,
     this.isVip = false,
     this.audioMuted = false,
+    this.blockInput = false,
+    this.privacyMode = false,
+    this.uacActive = false,
+    this.grabSystemKeys = false,
     this.frameSeq = 0,
     this.width = 0,
     this.height = 0,
     this.fps = 0,
     this.rttMs,
     this.lastError,
+    this.notificationMessage,
     this.qualityPreset = 'balanced',
     this.customQuality = 75,
     this.targetFps = 30,
@@ -192,6 +225,8 @@ final class RemoteSessionTabState {
     this.codecHw = false,
     this.currentDisplay = 0,
     this.displays = const [],
+    this.chatMessages = const [],
+    this.whiteboardStrokes = const [],
     this.rgba,
   });
 
@@ -201,12 +236,17 @@ final class RemoteSessionTabState {
   final bool connecting;
   final bool isVip;
   final bool audioMuted;
+  final bool blockInput;
+  final bool privacyMode;
+  final bool uacActive;
+  final bool grabSystemKeys;
   final int frameSeq;
   final int width;
   final int height;
   final double fps;
   final int? rttMs;
   final String? lastError;
+  final String? notificationMessage;
   final String qualityPreset;
   final int customQuality;
   final int targetFps;
@@ -220,6 +260,8 @@ final class RemoteSessionTabState {
   final bool codecHw;
   final int currentDisplay;
   final List<RemoteDisplayInfo> displays;
+  final List<RemoteSessionChatItem> chatMessages;
+  final List<RemoteWhiteboardStroke> whiteboardStrokes;
   final Uint8List? rgba;
 
   RemoteDisplayInfo? get activeDisplayInfo {
@@ -239,6 +281,10 @@ final class RemoteSessionTabState {
     bool? connecting,
     bool? isVip,
     bool? audioMuted,
+    bool? blockInput,
+    bool? privacyMode,
+    bool? uacActive,
+    bool? grabSystemKeys,
     int? frameSeq,
     int? width,
     int? height,
@@ -246,6 +292,8 @@ final class RemoteSessionTabState {
     int? rttMs,
     String? lastError,
     bool clearError = false,
+    String? notificationMessage,
+    bool clearNotification = false,
     String? qualityPreset,
     int? customQuality,
     int? targetFps,
@@ -259,6 +307,8 @@ final class RemoteSessionTabState {
     bool? codecHw,
     int? currentDisplay,
     List<RemoteDisplayInfo>? displays,
+    List<RemoteSessionChatItem>? chatMessages,
+    List<RemoteWhiteboardStroke>? whiteboardStrokes,
     Uint8List? rgba,
   }) => RemoteSessionTabState(
     targetDeviceCode: targetDeviceCode,
@@ -267,12 +317,19 @@ final class RemoteSessionTabState {
     connecting: connecting ?? this.connecting,
     isVip: isVip ?? this.isVip,
     audioMuted: audioMuted ?? this.audioMuted,
+    blockInput: blockInput ?? this.blockInput,
+    privacyMode: privacyMode ?? this.privacyMode,
+    uacActive: uacActive ?? this.uacActive,
+    grabSystemKeys: grabSystemKeys ?? this.grabSystemKeys,
     frameSeq: frameSeq ?? this.frameSeq,
     width: width ?? this.width,
     height: height ?? this.height,
     fps: fps ?? this.fps,
     rttMs: rttMs ?? this.rttMs,
     lastError: clearError ? null : (lastError ?? this.lastError),
+    notificationMessage: clearNotification
+        ? null
+        : (notificationMessage ?? this.notificationMessage),
     qualityPreset: qualityPreset ?? this.qualityPreset,
     customQuality: customQuality ?? this.customQuality,
     targetFps: targetFps ?? this.targetFps,
@@ -286,6 +343,8 @@ final class RemoteSessionTabState {
     codecHw: codecHw ?? this.codecHw,
     currentDisplay: currentDisplay ?? this.currentDisplay,
     displays: displays ?? this.displays,
+    chatMessages: chatMessages ?? this.chatMessages,
+    whiteboardStrokes: whiteboardStrokes ?? this.whiteboardStrokes,
     rgba: rgba ?? this.rgba,
   );
 }

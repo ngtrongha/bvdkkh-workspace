@@ -788,3 +788,117 @@ fn security_verify_password_accepts_legacy_bcrypt_and_rejects_plaintext() {
     assert!(!workspace_server::security::verify_password("WrongPass", &hash).unwrap());
     assert!(!workspace_server::security::verify_password("plain", "plain").unwrap());
 }
+
+#[tokio::test]
+async fn legacy_compat_session_token_endpoint_accepts_flat_payload_and_fails_closed() {
+    let (app, _) = setup_app().await;
+    let admin = login_admin(&app).await;
+    let (s_dept, dept_json) = json_call(
+        &app,
+        "GET",
+        "/api/v1/org/departments",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(s_dept, StatusCode::OK, "departments failed: {dept_json}");
+    let depts: Vec<DepartmentDto> = serde_json::from_value(dept_json).unwrap();
+    let dept_id = depts[0].id;
+    let doctor = provision_and_activate(
+        &app,
+        &admin.access_token,
+        dept_id,
+        "BSCOMPAT1",
+        "BS Test Compat",
+        UserRole::Doctor,
+        POS_DOCTOR,
+    )
+    .await;
+    let tech = provision_and_activate(
+        &app,
+        &admin.access_token,
+        dept_id,
+        "KTVCOMPAT1",
+        "KTV Test Compat",
+        UserRole::Staff,
+        POS_IT_TECH,
+    )
+    .await;
+
+    let key = SigningKey::from_bytes(&[91u8; 32]);
+    let reg = signed_register_req(&key, "400000001", "GUID-COMPAT-1", Utc::now().timestamp());
+    let (s_reg, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/agent/register",
+        None,
+        Some(serde_json::to_value(reg).unwrap()),
+    )
+    .await;
+    assert_eq!(s_reg, StatusCode::OK);
+
+    // Authorized tech using legacy flat payload + file_transfer mode gets both canonical and compat fields
+    let (s_ok, ok_json) = json_call(
+        &app,
+        "POST",
+        "/api/remote/session-token",
+        Some(&tech.access_token),
+        Some(serde_json::json!({
+            "target_device_code": "400000001",
+            "mode": "file_transfer",
+        })),
+    )
+    .await;
+    assert_eq!(s_ok, StatusCode::OK, "{ok_json}");
+    let relay_tok = ok_json["relay_token"].as_str().unwrap_or("");
+    let session_tok = ok_json["session_token"].as_str().unwrap_or("");
+    assert!(!relay_tok.is_empty());
+    assert_eq!(relay_tok, session_tok);
+    assert_eq!(ok_json["target_device_code"], "400000001");
+    assert_eq!(ok_json["is_vip"], false);
+    assert_eq!(ok_json["is_vip_target"], false);
+    assert_eq!(ok_json["auto_auth_allowed"], true);
+    assert!(
+        ok_json["endpoints"]["lan_ws"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // Unauthorized doctor using legacy flat payload is denied fail-closed (403)
+    let (s_doc, _) = json_call(
+        &app,
+        "POST",
+        "/api/remote/session-token",
+        Some(&doctor.access_token),
+        Some(serde_json::json!({
+            "target_device_code": "400000001",
+            "mode": "file_transfer",
+        })),
+    )
+    .await;
+    assert_eq!(s_doc, StatusCode::FORBIDDEN);
+
+    // VIP device denies non-allowlisted tech on legacy compat endpoint as well (403)
+    let (s_vip, _) = json_call(
+        &app,
+        "PUT",
+        "/api/v1/admin/devices/400000001/vip",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "is_vip": true })),
+    )
+    .await;
+    assert_eq!(s_vip, StatusCode::OK);
+
+    let (s_vip_deny, _) = json_call(
+        &app,
+        "POST",
+        "/api/remote/session-token",
+        Some(&tech.access_token),
+        Some(serde_json::json!({
+            "target_device_code": "400000001",
+            "mode": "desktop",
+        })),
+    )
+    .await;
+    assert_eq!(s_vip_deny, StatusCode::FORBIDDEN);
+}

@@ -1273,11 +1273,11 @@ pub async fn sync_and_apply_hospital_wallpaper_async(
         .unwrap_or_default();
 
     let mut synced_base: Option<String> = None;
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_millis(2500))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok();
+    let http = Some(crate::tls::build_http_client(
+        Some(&opts.data_dir),
+        Duration::from_millis(2500),
+        false,
+    ));
 
     if let Some(ref client) = http {
         for base in &opts.api_bases {

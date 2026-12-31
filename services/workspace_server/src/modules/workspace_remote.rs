@@ -5,7 +5,7 @@
 use crate::error::AppError;
 use crate::modules::access::resolve_user_access;
 use crate::modules::audit::{record_audit_event_ex, record_security_event};
-use crate::security::RequireAuth;
+use crate::security::{AccessTokenClaims, RequireAuth};
 use crate::state::AppState;
 use crate::store::DataStore;
 use crate::store::memory::{ManagedDeviceRecord, RemoteSessionRecord};
@@ -125,7 +125,7 @@ fn decode_signature(b64: &str) -> Result<Signature, AppError> {
 fn validate_mode(raw: &str) -> Result<String, AppError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "desktop" => Ok("desktop".to_string()),
-        "file" => Ok("file".to_string()),
+        "file" | "file_transfer" => Ok("file".to_string()),
         "view_only" => Ok("view_only".to_string()),
         _ => Err(AppError::BadRequest(
             "mode must be one of desktop, file, view_only".to_string(),
@@ -761,17 +761,45 @@ pub async fn get_user_active_device(
         .ok_or_else(|| AppError::NotFound("no active device bound for user".to_string()))
 }
 
-/// Issues a 60-second Ed25519 Relay Session JWT for an authorized technician.
-/// Supports targeting by either `device_code` or logged-in `user_id` ("Điều khiển máy nhân viên này").
-/// No forced manual confirmation popup (`auto_auth_allowed: true`); security is enforced fail-closed
-/// via RBAC + VIP allowlist + E2EE + immutable hash-chained audit log.
-pub async fn issue_remote_session_token(
-    State(state): State<AppState>,
-    RequireAuth(claims): RequireAuth,
-    Json(req): Json<RemoteSessionRequest>,
-) -> Result<Json<RemoteSessionIssuedResponse>, AppError> {
+fn default_desktop_mode() -> String {
+    "desktop".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CompatRemoteSessionRequest {
+    Canonical(RemoteSessionRequest),
+    Legacy {
+        target_device_code: String,
+        #[serde(default = "default_desktop_mode")]
+        mode: String,
+        #[serde(default)]
+        support_ticket_id: Option<i64>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct RemoteSessionCompatEndpoints {
+    pub lan_ws: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RemoteSessionCompatResponse {
+    #[serde(flatten)]
+    pub canonical: RemoteSessionIssuedResponse,
+    pub session_token: String,
+    pub is_vip: bool,
+    pub auto_auth_allowed: bool,
+    pub endpoints: RemoteSessionCompatEndpoints,
+}
+
+async fn issue_remote_session_token_inner(
+    state: &AppState,
+    claims: &AccessTokenClaims,
+    req: RemoteSessionRequest,
+) -> Result<RemoteSessionIssuedResponse, AppError> {
     let mode = validate_mode(&req.mode)?;
-    let access = resolve_user_access(&state, claims.sub).await?;
+    let access = resolve_user_access(state, claims.sub).await?;
     let effective_perms = access.permissions_vec();
     let now_dt = Utc::now();
 
@@ -895,7 +923,7 @@ pub async fn issue_remote_session_token(
         }
     }
 
-    let device_password = decrypt_device_password(&state, &target_device_code).await?;
+    let device_password = decrypt_device_password(state, &target_device_code).await?;
 
     let _ = record_audit_event_ex(
         &state.store,
@@ -918,7 +946,7 @@ pub async fn issue_remote_session_token(
     )
     .await;
 
-    Ok(Json(RemoteSessionIssuedResponse {
+    Ok(RemoteSessionIssuedResponse {
         session_id,
         target_device_code,
         active_target_user_id,
@@ -927,6 +955,53 @@ pub async fn issue_remote_session_token(
         expires_in_seconds: RELAY_SESSION_TOKEN_TTL_SECS,
         is_vip_target: device.is_vip,
         device_password,
+    })
+}
+
+/// Issues a 60-second Ed25519 Relay Session JWT for an authorized technician.
+/// Supports targeting by either `device_code` or logged-in `user_id` ("Điều khiển máy nhân viên này").
+/// No forced manual confirmation popup (`auto_auth_allowed: true`); security is enforced fail-closed
+/// via RBAC + VIP allowlist + E2EE + immutable hash-chained audit log.
+pub async fn issue_remote_session_token(
+    State(state): State<AppState>,
+    RequireAuth(claims): RequireAuth,
+    Json(req): Json<RemoteSessionRequest>,
+) -> Result<Json<RemoteSessionIssuedResponse>, AppError> {
+    let issued = issue_remote_session_token_inner(&state, &claims, req).await?;
+    Ok(Json(issued))
+}
+
+/// Backward-compatible `/api/remote/session-token` handler for cached older WebAdmin bundles.
+/// Enforces identical fail-closed RBAC, VIP allowlist, disabled check, Ed25519 signing, and audit logging.
+pub async fn issue_remote_session_token_compat(
+    State(state): State<AppState>,
+    RequireAuth(claims): RequireAuth,
+    Json(req): Json<CompatRemoteSessionRequest>,
+) -> Result<Json<RemoteSessionCompatResponse>, AppError> {
+    let canonical_req = match req {
+        CompatRemoteSessionRequest::Canonical(r) => r,
+        CompatRemoteSessionRequest::Legacy {
+            target_device_code,
+            mode,
+            support_ticket_id,
+        } => RemoteSessionRequest {
+            target: RemoteSessionTarget::DeviceCode {
+                device_code: target_device_code,
+            },
+            mode,
+            support_ticket_id,
+        },
+    };
+    let issued = issue_remote_session_token_inner(&state, &claims, canonical_req).await?;
+    let session_token = issued.relay_token.clone();
+    let is_vip = issued.is_vip_target;
+    let lan_ws = issued.relay_ws_url.clone();
+    Ok(Json(RemoteSessionCompatResponse {
+        canonical: issued,
+        session_token,
+        is_vip,
+        auto_auth_allowed: true,
+        endpoints: RemoteSessionCompatEndpoints { lan_ws },
     }))
 }
 

@@ -943,3 +943,26 @@ Khi gặp bất kỳ lỗi mới nào trong quá trình phát triển:
 - **Quy tắc phòng ngừa (Prevention Rule)**:
   - Mọi trình cài đặt ghi khóa `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\<App>` **BẮT BUỘC** phải ghi `DisplayIcon` dạng **đường dẫn không bọc ngoặc kép** (ưu tiên `assets\icon.ico` hoặc `<exe>,0`) cùng `EstimatedSize`, `NoModify`, `NoRepair`, và gọi `SHChangeNotify(SHCNE_ASSOCCHANGED)` sau khi đăng ký/gỡ cài đặt.
   - Trong `build.rs` trên Windows, luôn strip tiền tố `\\?\` từ `canonicalize()` và nhúng đầy đủ `VERSIONINFO` UTF-8 bên cạnh icon resource `#1`.
+
+---
+
+### 🔴 LỖI 38: WebAdmin báo "Không có quyền điều khiển / Không thể khởi tạo phiên kết nối từ máy chủ" dù tài khoản có đầy đủ quyền
+
+- **Ngày ghi nhận**: 2026-12-31
+- **Phạm vi ảnh hưởng**: `apps/web_admin` (`device_repository.dart`, `connect_option_dialog.dart`, `quick_connect_dialog.dart`, `floating_session_manager.dart`), `services/workspace_server` (`workspace_remote.rs`, `lib.rs`).
+- **Triệu chứng (Symptom)**:
+  - Trên WebAdmin, tài khoản Admin/KTV bấm kết nối điều khiển thiết bị bị hiện 2 toast lỗi đỏ chồng nhau:
+    - Tiêu đề: `Không có quyền điều khiển`
+    - Nội dung: `Không thể khởi tạo phiên kết nối từ máy chủ`
+- **Nguyên nhân gốc rễ (Root Cause)**:
+  1. `DeviceRepository.requestSessionToken` trong WebAdmin vẫn gọi endpoint cũ `POST /api/remote/session-token` với body phẳng kiểu Go server cũ (`{"target_device_code": ..., "mode": "desktop"|"file_transfer"}`).
+  2. `workspace_server::modules::workspace_remote::issue_remote_session_token` yêu cầu schema `RemoteSessionRequest` (`{"target": {"kind": "device_code", "device_code": ...}, "mode": "desktop"|"file"|"view_only"}`), khiến Axum từ chối bằng HTTP 422 (`missing field 'target'`).
+  3. `DeviceRepository.requestSessionToken` đọc sai field phản hồi (`session_token`, `is_vip`, `expires_at`, `endpoints`) thay vì `RemoteSessionIssuedResponse` (`relay_token`, `is_vip_target`, `expires_in_seconds`, `relay_ws_url`, `device_password`), và không unwrap được JSON lỗi lồng `{"error": {"code": ..., "message": ...}}` của `AppError`.
+  4. `ConnectOptionDialog` và `QuickConnectDialog` luôn hiển thị tiêu đề `'Không có quyền điều khiển'` cho mọi lỗi (kể cả 422/404/500), nuốt ngoại lệ fail-open ở `catch (_) {}`, và gọi `requestSessionToken` 2 lần (một lần ở dialog, một lần nữa ở `FloatingSessionManager.openSession`).
+- **Giải pháp triệt để (Resolution)**:
+  - `apps/web_admin/lib/features/devices/data/repositories/device_repository.dart`: Gọi `POST /api/v1/remote/session-token` với `{"target": {"kind": "device_code", "device_code": cleanId}, "mode": normalizedMode}` (`file_transfer` → `file`); đọc `relay_token` (fallback `session_token`), `is_vip_target`, `expires_in_seconds`, `relay_ws_url`, `device_password`; unwrap `body['error']['message']` và trả fallback đúng theo status code (`403`, `401`, `404`, mặc định).
+  - `apps/web_admin/lib/features/remote/data/services/floating_session_manager.dart`, `connect_option_dialog.dart`, `quick_connect_dialog.dart`: Truyền `preIssuedToken` để tránh cấp trùng 2 phiên; thay `catch (_) {}` bằng xử lý fail-closed; phân biệt tiêu đề lỗi theo `status_code` (`403` / `401` / lỗi khởi tạo).
+  - `services/workspace_server/src/modules/workspace_remote.rs` & `src/lib.rs`: Chuẩn hóa `file_transfer` → `file` trong `validate_mode`; tách `issue_remote_session_token_inner` dùng chung và thêm `issue_remote_session_token_compat` cho route cũ `/api/remote/session-token` (chấp nhận cả payload canonical lẫn legacy flat, trả kèm alias `session_token`/`is_vip`/`auto_auth_allowed`/`endpoints`, vẫn giữ nguyên kiểm tra fail-closed RBAC + VIP + Ed25519 + audit log).
+- **Quy tắc phòng ngừa (Prevention Rule)**:
+  - Khi migrate API từ Go server sang Rust `workspace_server`, **BẮT BUỘC** đồng bộ song song contract request/response (`target.kind/device_code`, `relay_token`, `AppError` envelope `error.message`) trên tất cả client (WebAdmin + Flutter Client) kèm unit/integration test âm tính (403, 404, thiếu token).
+  - Không bao giờ gắn cứng tiêu đề `'Không có quyền điều khiển'` cho lỗi không phải HTTP 403 và không bao giờ nuốt exception kiểm tra quyền bằng `catch (_) {}` (fail-open).

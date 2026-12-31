@@ -30,6 +30,10 @@ pub fn build_router(state: AppState) -> Router {
         // Client release manifest & offline LAN auto-update downloads
         .route("/api/v1/releases/latest", get(releases::get_latest_release))
         .route(
+            "/api/agent/update/latest",
+            get(releases::get_agent_update_latest),
+        )
+        .route(
             "/api/v1/releases/download/{filename}",
             get(releases::download_release_file),
         )
@@ -230,7 +234,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/remote/session-token",
-            post(workspace_remote::issue_remote_session_token),
+            post(workspace_remote::issue_remote_session_token_compat),
         )
         .route(
             "/api/remote/device-credential",

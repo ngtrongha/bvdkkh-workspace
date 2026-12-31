@@ -28,6 +28,13 @@ final class _FakeDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
   bool? lastStartupEnabled;
   bool? lastStartupMinimized;
   int showWindowCalls = 0;
+  bool? lastShowWindowUrgent;
+  final List<bool> flashCalls = <bool>[];
+  final List<bool> fullscreenCalls = <bool>[];
+  final List<({String title, String message, bool playSound})> balloonCalls =
+      <({String title, String message, bool playSound})>[];
+  int nativeRingtoneStarted = 0;
+  int nativeRingtoneStopped = 0;
   int hideToTrayCalls = 0;
   int quitCalls = 0;
   String? lastTooltip;
@@ -52,8 +59,39 @@ final class _FakeDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
   Future<bool> getLaunchAtStartup() async => lastStartupEnabled ?? true;
 
   @override
-  Future<void> showWindow() async {
+  Future<void> showWindow({bool urgent = false}) async {
     showWindowCalls++;
+    lastShowWindowUrgent = urgent;
+  }
+
+  @override
+  Future<void> flashWindow(bool start) async {
+    flashCalls.add(start);
+  }
+
+  @override
+  Future<void> setFullscreen(bool enabled) async {
+    fullscreenCalls.add(enabled);
+  }
+
+  @override
+  Future<void> showTrayBalloon({
+    required String title,
+    required String message,
+    bool playSound = false,
+  }) async {
+    balloonCalls.add((title: title, message: message, playSound: playSound));
+  }
+
+  @override
+  Future<bool> startNativeRingtone() async {
+    nativeRingtoneStarted++;
+    return true;
+  }
+
+  @override
+  Future<void> stopNativeRingtone() async {
+    nativeRingtoneStopped++;
   }
 
   @override

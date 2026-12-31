@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{RwLock, mpsc};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
@@ -74,6 +76,14 @@ struct HeartbeatResponse {
     status: String,
     #[serde(default)]
     wol_jobs: Option<Vec<WolJob>>,
+    #[serde(default)]
+    data: Option<HeartbeatData>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HeartbeatData {
+    #[serde(default)]
+    wol_jobs: Option<Vec<WolJob>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,7 +138,21 @@ pub async fn download_verified_payload(
     expected_sha256: &str,
     dest_path: &Path,
 ) -> Result<(), AgentError> {
-    let resp = client.get(url).send().await?.error_for_status()?;
+    download_verified_payload_with_token(client, url, expected_sha256, dest_path, None).await
+}
+
+pub async fn download_verified_payload_with_token(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha256: &str,
+    dest_path: &Path,
+    device_token: Option<&str>,
+) -> Result<(), AgentError> {
+    let mut req = client.get(url);
+    if let Some(tok) = device_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await?.error_for_status()?;
     let bytes = resp.bytes().await?;
     verify_sha256(&bytes, expected_sha256)?;
     if let Some(parent) = dest_path.parent() {
@@ -210,18 +234,36 @@ pub async fn send_heartbeat(
     version: &str,
     hostname: &str,
 ) -> Result<Vec<WolJob>, AgentError> {
+    send_heartbeat_with_token(client, api_base, device_code, uuid, version, hostname, None).await
+}
+
+pub async fn send_heartbeat_with_token(
+    client: &reqwest::Client,
+    api_base: &str,
+    device_code: &str,
+    uuid: &str,
+    version: &str,
+    hostname: &str,
+    device_token: Option<&str>,
+) -> Result<Vec<WolJob>, AgentError> {
     let base = api_base.trim_end_matches('/');
     let url = format!("{base}/api/agent/deployment/heartbeat");
     let body = build_heartbeat_request(device_code, uuid, version, hostname);
 
     let mut req = client.post(&url).json(&body);
+    if let Some(tok) = device_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
     let token = optional_agent_token();
     if let Some(ref t) = token {
         req = req.header("X-Agent-Token", t);
     }
 
     let resp: HeartbeatResponse = req.send().await?.error_for_status()?.json().await?;
-    let jobs = resp.wol_jobs.unwrap_or_default();
+    let jobs = resp
+        .wol_jobs
+        .or_else(|| resp.data.and_then(|d| d.wol_jobs))
+        .unwrap_or_default();
 
     for job in &jobs {
         let (sent, err_msg) = execute_wol_job(job);
@@ -233,6 +275,9 @@ pub async fn send_heartbeat(
                 sent,
                 error: err_msg,
             });
+        if let Some(tok) = device_token.map(str::trim).filter(|s| !s.is_empty()) {
+            res_req = res_req.bearer_auth(tok);
+        }
         if let Some(ref t) = token {
             res_req = res_req.header("X-Agent-Token", t);
         }
@@ -410,16 +455,34 @@ async fn execute_backend_deploy_job(
     api_base: &str,
     job: &BackendDeployJob,
     device_code: &str,
-) -> (bool, i32, String) {
-    let resolved_url = match resolve_same_origin_deploy_url(api_base, &job.download_url) {
+    data_dir: &Path,
+    device_token: Option<&str>,
+) -> (bool, i32, String, String) {
+    let raw_dl = if !job.download_url.trim().is_empty() {
+        job.download_url.as_str()
+    } else {
+        return (false, -1, "missing download_url".into(), String::new());
+    };
+    let resolved_url = match resolve_same_origin_deploy_url(api_base, raw_dl) {
         Ok(u) => u,
-        Err(err) => return (false, -1, format!("download_url rejected: {err}")),
+        Err(err) => {
+            return (
+                false,
+                -1,
+                format!("download_url rejected: {err}"),
+                String::new(),
+            );
+        }
     };
     if job.sha256.trim().len() != 64 {
-        return (false, -1, "missing or invalid 64-hex sha256".into());
+        return (
+            false,
+            -1,
+            "missing or invalid 64-hex sha256".into(),
+            String::new(),
+        );
     }
 
-    let data_dir = default_deploy_data_dir();
     let deploy_root = data_dir.join("deploy");
     let _ = std::fs::create_dir_all(&deploy_root);
     let _ = crate::win_acl::harden_directory_acl(&deploy_root, false);
@@ -430,28 +493,48 @@ async fn execute_backend_deploy_job(
         .unwrap_or("payload.exe");
     let dest = job_dir.join(file_name);
 
-    if let Err(err) = download_verified_payload(http, &resolved_url, &job.sha256, &dest).await {
-        return (false, -1, format!("download/verify failed: {err}"));
+    if let Err(err) =
+        download_verified_payload_with_token(http, &resolved_url, &job.sha256, &dest, device_token)
+            .await
+    {
+        return (
+            false,
+            -1,
+            format!("download/verify failed: {err}"),
+            String::new(),
+        );
     }
     let _ = crate::win_acl::harden_directory_acl(&job_dir, false);
 
     let raw_cmd = job.install_command.trim();
     if raw_cmd.is_empty() {
-        return (true, 0, format!("downloaded {}", dest.display()));
+        let msg = format!("downloaded {}", dest.display());
+        return (true, 0, msg.clone(), msg);
     }
 
-    let expanded = expand_hospital_vars(raw_cmd, device_code, &data_dir)
-        .replace("%FILE%", &dest.to_string_lossy());
+    let expanded = expand_hospital_vars(raw_cmd, device_code, data_dir)
+        .replace("%FILE%", &dest.to_string_lossy())
+        .replace("{FILE}", &dest.to_string_lossy());
     let args = match split_command_args_safe(&expanded) {
         Ok(a) if !a.is_empty() => a,
-        Ok(_) => return (true, 0, format!("downloaded {}", dest.display())),
-        Err(err) => return (false, -1, err.to_string()),
+        Ok(_) => {
+            let msg = format!("downloaded {}", dest.display());
+            return (true, 0, msg.clone(), msg);
+        }
+        Err(err) => return (false, -1, err.to_string(), err.to_string()),
     };
 
     let (program, exec_args): (PathBuf, Vec<String>) =
         if args[0].eq_ignore_ascii_case("msiexec") || args[0].eq_ignore_ascii_case("msiexec.exe") {
             (
                 crate::win_acl::system32_exe("msiexec.exe"),
+                args[1..].to_vec(),
+            )
+        } else if args[0].eq_ignore_ascii_case("powershell")
+            || args[0].eq_ignore_ascii_case("powershell.exe")
+        {
+            (
+                crate::win_acl::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"),
                 args[1..].to_vec(),
             )
         } else if dest
@@ -465,17 +548,94 @@ async fn execute_backend_deploy_job(
         } else {
             (dest.clone(), args[1..].to_vec())
         };
-    run_verified_binary(program, exec_args).await
+    let (ok, code, log_out) = run_verified_binary(program, exec_args).await;
+    let summary = if ok {
+        if log_out.is_empty() {
+            "completed".into()
+        } else {
+            log_out.chars().take(512).collect()
+        }
+    } else {
+        log_out.chars().take(512).collect()
+    };
+    (ok, code, summary, log_out)
 }
 
 fn default_deploy_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        PathBuf::from(r"C:\ProgramData\BVDKKH-Remote")
+        PathBuf::from(r"C:\ProgramData\BVDKKH-Workspace")
     }
     #[cfg(not(windows))]
     {
-        std::env::temp_dir().join("bvdkkh-remote")
+        std::env::temp_dir().join("bvdkkh-workspace")
+    }
+}
+
+fn execute_power_action(action: &str) -> Result<(), AgentError> {
+    match action.trim() {
+        "restart" => {
+            #[cfg(windows)]
+            {
+                let exe = crate::win_acl::system32_exe("shutdown.exe");
+                std::process::Command::new(exe)
+                    .args([
+                        "/r",
+                        "/t",
+                        "5",
+                        "/f",
+                        "/c",
+                        "Restart requested by BVDKKH Workspace",
+                    ])
+                    .spawn()?;
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            {
+                tracing::info!("Power action 'restart' ignored on non-Windows host");
+                Ok(())
+            }
+        }
+        "shutdown" => {
+            #[cfg(windows)]
+            {
+                let exe = crate::win_acl::system32_exe("shutdown.exe");
+                std::process::Command::new(exe)
+                    .args([
+                        "/s",
+                        "/t",
+                        "5",
+                        "/f",
+                        "/c",
+                        "Shutdown requested by BVDKKH Workspace",
+                    ])
+                    .spawn()?;
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            {
+                tracing::info!("Power action 'shutdown' ignored on non-Windows host");
+                Ok(())
+            }
+        }
+        "lock" => {
+            #[cfg(windows)]
+            {
+                let exe = crate::win_acl::system32_exe("rundll32.exe");
+                std::process::Command::new(exe)
+                    .args(["user32.dll,LockWorkStation"])
+                    .spawn()?;
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            {
+                tracing::info!("Power action 'lock' ignored on non-Windows host");
+                Ok(())
+            }
+        }
+        other => Err(AgentError::InvalidInput(format!(
+            "unsupported power_action: {other}"
+        ))),
     }
 }
 
@@ -500,22 +660,99 @@ async fn run_verified_binary(program: PathBuf, args: Vec<String>) -> (bool, i32,
     }
 }
 
-/// Connects to `ws(s)://<host>/api/agent/deployment/ws`, handles ping/pong,
-/// pushed WOL jobs and SHA-256 verified deployment jobs, and reconnects with
-/// exponential backoff (2s..30s) until shutdown.
+async fn poll_pending_jobs(
+    http: &reqwest::Client,
+    api_base: &str,
+    device_code: &str,
+    uuid: &str,
+    device_token: Option<&str>,
+) -> Vec<BackendDeployJob> {
+    let url = format!(
+        "{}/api/agent/deployment/jobs?device_id={}&uuid={}",
+        api_base.trim_end_matches('/'),
+        percent_encode(device_code),
+        percent_encode(uuid),
+    );
+    let mut req = http.get(url);
+    if let Some(tok) = device_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(val) = resp.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    let arr = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| val.as_array());
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            if let Ok(job) = serde_json::from_value::<BackendDeployJob>(item.clone())
+                && !job.download_url.is_empty()
+            {
+                return Some(job);
+            }
+            None
+        })
+        .collect()
+}
+
+/// Optional channels & runtime context for `run_deployment_ws_loop`.
+pub struct DeploymentWsOptions {
+    pub api_base: String,
+    pub device_code: String,
+    pub uuid: String,
+    pub version: String,
+    pub hostname: String,
+    pub data_dir: PathBuf,
+    pub device_token: Arc<RwLock<String>>,
+    pub inventory_trigger_tx: Option<mpsc::UnboundedSender<()>>,
+    pub wallpaper_trigger_tx: Option<mpsc::UnboundedSender<()>>,
+}
+
+/// Backward-compatible wrapper around `run_deployment_ws_loop_with_options`.
 pub async fn run_deployment_ws_loop(
     api_base: String,
     device_code: String,
     uuid: String,
     version: String,
     hostname: String,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    run_deployment_ws_loop_with_options(
+        DeploymentWsOptions {
+            api_base,
+            device_code,
+            uuid,
+            version,
+            hostname,
+            data_dir: default_deploy_data_dir(),
+            device_token: Arc::new(RwLock::new(String::new())),
+            inventory_trigger_tx: None,
+            wallpaper_trigger_tx: None,
+        },
+        shutdown_rx,
+    )
+    .await;
+}
+
+/// Connects to `ws(s)://<host>/api/agent/deployment/ws` with `Authorization: Bearer <device_token>`,
+/// polls queued jobs on connect, handles ping/pong, WOL jobs, SHA-256 verified deployment jobs
+/// (sending `job_log` + `job_status`), `power_action`, `inventory_refresh`, and `wallpaper_refresh`.
+pub async fn run_deployment_ws_loop_with_options(
+    opts: DeploymentWsOptions,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) {
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let http = crate::tls::build_http_client(Some(&opts.data_dir), Duration::from_secs(60), false);
     let mut backoff = Duration::from_secs(2);
     const MAX_BACKOFF: Duration = Duration::from_secs(30);
     let mut executed_job_ids: HashSet<i64> = HashSet::new();
@@ -525,14 +762,19 @@ pub async fn run_deployment_ws_loop(
             break;
         }
 
-        let ws_url =
-            match build_deployment_ws_url(&api_base, &device_code, &uuid, &version, &hostname) {
-                Ok(u) => u,
-                Err(err) => {
-                    tracing::error!(%err, "Cannot build deployment WS URL; stopping loop");
-                    break;
-                }
-            };
+        let ws_url = match build_deployment_ws_url(
+            &opts.api_base,
+            &opts.device_code,
+            &opts.uuid,
+            &opts.version,
+            &opts.hostname,
+        ) {
+            Ok(u) => u,
+            Err(err) => {
+                tracing::error!(%err, "Cannot build deployment WS URL; stopping loop");
+                break;
+            }
+        };
 
         let mut ws_req = match ws_url.as_str().into_client_request() {
             Ok(r) => r,
@@ -541,6 +783,12 @@ pub async fn run_deployment_ws_loop(
                 break;
             }
         };
+        let cur_tok = opts.device_token.read().await.clone();
+        if !cur_tok.trim().is_empty()
+            && let Ok(val) = HeaderValue::from_str(&format!("Bearer {}", cur_tok.trim()))
+        {
+            ws_req.headers_mut().insert("Authorization", val);
+        }
         if let Some(token) = optional_agent_token()
             && let Ok(val) = HeaderValue::from_str(&token)
         {
@@ -555,6 +803,47 @@ pub async fn run_deployment_ws_loop(
                 let (mut sink, mut stream) = ws.split();
                 let mut ping_interval = tokio::time::interval(Duration::from_secs(30));
                 ping_interval.tick().await;
+
+                // Drain any deployment jobs queued while this device was offline.
+                let pending = poll_pending_jobs(
+                    &http,
+                    &opts.api_base,
+                    &opts.device_code,
+                    &opts.uuid,
+                    (!cur_tok.trim().is_empty()).then_some(cur_tok.as_str()),
+                )
+                .await;
+                for job in pending {
+                    if !executed_job_ids.insert(job.job_id) {
+                        continue;
+                    }
+                    let (ok, exit_code, message, full_log) = execute_backend_deploy_job(
+                        &http,
+                        &opts.api_base,
+                        &job,
+                        &opts.device_code,
+                        &opts.data_dir,
+                        (!cur_tok.trim().is_empty()).then_some(cur_tok.as_str()),
+                    )
+                    .await;
+                    if !full_log.is_empty() {
+                        let log_msg = serde_json::json!({
+                            "type": "job_log",
+                            "job_id": job.job_id,
+                            "log_type": if ok { "stdout" } else { "stderr" },
+                            "content": full_log,
+                        });
+                        let _ = sink.send(Message::Text(log_msg.to_string().into())).await;
+                    }
+                    let reply = serde_json::json!({
+                        "type": "job_status",
+                        "job_id": job.job_id,
+                        "status": if ok { "success" } else { "failed" },
+                        "exit_code": exit_code,
+                        "message": message,
+                    });
+                    let _ = sink.send(Message::Text(reply.to_string().into())).await;
+                }
 
                 loop {
                     tokio::select! {
@@ -614,7 +903,24 @@ pub async fn run_deployment_ws_loop(
                                                         tracing::warn!(job_id = job.job_id, "Ignoring replayed deployment_job");
                                                         continue;
                                                     }
-                                                    let (ok, exit_code, message) = execute_backend_deploy_job(&http, &api_base, &job, &device_code).await;
+                                                    let tok = opts.device_token.read().await.clone();
+                                                    let (ok, exit_code, message, full_log) = execute_backend_deploy_job(
+                                                        &http,
+                                                        &opts.api_base,
+                                                        &job,
+                                                        &opts.device_code,
+                                                        &opts.data_dir,
+                                                        (!tok.trim().is_empty()).then_some(tok.as_str()),
+                                                    ).await;
+                                                    if !full_log.is_empty() {
+                                                        let log_msg = serde_json::json!({
+                                                            "type": "job_log",
+                                                            "job_id": job.job_id,
+                                                            "log_type": if ok { "stdout" } else { "stderr" },
+                                                            "content": full_log,
+                                                        });
+                                                        let _ = sink.send(Message::Text(log_msg.to_string().into())).await;
+                                                    }
                                                     let reply = serde_json::json!({
                                                         "type": "job_status",
                                                         "job_id": job.job_id,
@@ -623,6 +929,23 @@ pub async fn run_deployment_ws_loop(
                                                         "message": message,
                                                     });
                                                     let _ = sink.send(Message::Text(reply.to_string().into())).await;
+                                                }
+                                            }
+                                            "power_action" => {
+                                                let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                                                match execute_power_action(action) {
+                                                    Ok(()) => tracing::warn!(action = %action, "Executed remote power_action"),
+                                                    Err(err) => tracing::warn!(action = %action, %err, "Failed remote power_action"),
+                                                }
+                                            }
+                                            "inventory_refresh" => {
+                                                if let Some(ref tx) = opts.inventory_trigger_tx {
+                                                    let _ = tx.send(());
+                                                }
+                                            }
+                                            "wallpaper_refresh" => {
+                                                if let Some(ref tx) = opts.wallpaper_trigger_tx {
+                                                    let _ = tx.send(());
                                                 }
                                             }
                                             "pong" => {}

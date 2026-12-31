@@ -73,6 +73,12 @@ class _QuickConnectDialogState extends State<QuickConnectDialog> {
     return false;
   }
 
+  String _sessionErrorTitle(Object? statusCode) {
+    if (statusCode == 403) return 'Không có quyền điều khiển';
+    if (statusCode == 401) return 'Phiên đăng nhập hết hạn';
+    return 'Không thể khởi tạo phiên';
+  }
+
   Future<void> _submitConnection([String? directId, String? directHostname]) async {
     if (!_canControl()) {
       AppToast.error(context,
@@ -90,19 +96,21 @@ class _QuickConnectDialogState extends State<QuickConnectDialog> {
       return;
     }
 
+    Map<String, dynamic>? preIssuedToken;
     if (getIt.isRegistered<DeviceRepository>()) {
       final res = await getIt<DeviceRepository>().requestSessionToken(cleanId);
       if (res['denied'] == true) {
         if (mounted) {
           AppToast.error(
             context,
-            title: 'Không có quyền điều khiển',
+            title: _sessionErrorTitle(res['status_code']),
             description: res['message']?.toString() ??
-                'Bạn chỉ có quyền điều khiển các thiết bị được phân quyền hiển thị',
+                'Không thể khởi tạo phiên kết nối từ máy chủ',
           );
         }
         return;
       }
+      preIssuedToken = res;
     }
 
     if (!mounted) return;
@@ -117,6 +125,7 @@ class _QuickConnectDialogState extends State<QuickConnectDialog> {
       peerId: cleanId,
       hostname: directHostname,
       password: password,
+      preIssuedToken: preIssuedToken,
     );
   }
 
@@ -143,9 +152,9 @@ class _QuickConnectDialogState extends State<QuickConnectDialog> {
         if (mounted) {
           AppToast.error(
             context,
-            title: 'Không có quyền điều khiển',
+            title: _sessionErrorTitle(res['status_code']),
             description: res['message']?.toString() ??
-                'Bạn chỉ có quyền điều khiển các thiết bị được phân quyền hiển thị',
+                'Không thể khởi tạo phiên kết nối từ máy chủ',
           );
         }
         return;

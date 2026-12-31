@@ -2,8 +2,8 @@ use crate::error::AppError;
 use crate::infra::ClamScanOutcome;
 use crate::modules::access::{
     can_see_user, compute_visible_department_ids, get_user_department_id, load_all_departments,
-    notify_users_about_avatar, notify_visible_users_about_presence, require_permission,
-    resolve_user_access, shares_conversation,
+    notify_directory_updated, notify_users_about_avatar, notify_visible_users_about_presence,
+    require_permission, resolve_user_access, shares_conversation,
 };
 use crate::modules::audit::{record_audit_event, record_audit_event_ex, record_security_event};
 use crate::security::{
@@ -136,6 +136,7 @@ pub async fn update_my_profile(
     .await;
 
     let access = resolve_user_access(&state, claims.sub).await?;
+    notify_directory_updated(&state, Some(&[access.department_id]), "user_profile_updated").await;
     let all_depts = load_all_departments(&state).await.unwrap_or_default();
     let presence = state.hub.presence_of(claims.sub).await;
     Ok(Json(MeProfileDto {

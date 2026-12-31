@@ -2,8 +2,9 @@ use crate::error::AppError;
 use crate::modules::access::{
     assert_can_assign_position, assert_can_edit_position, assert_can_manage_target_user,
     build_connected_user_meta, count_active_super_admins, derive_legacy_role_from_position,
-    load_all_departments, load_all_departments_cached, load_position_by_id,
-    parse_opt_uuid_list_json, parse_permissions_json, parse_uuid_list_json, permissions_to_json,
+    get_user_department_id, load_all_departments, load_all_departments_cached,
+    load_position_by_id, notify_directory_updated, parse_opt_uuid_list_json,
+    parse_permissions_json, parse_uuid_list_json, permissions_to_json,
     refresh_connected_users_meta, require_any_permission, require_permission, resolve_user_access,
     uuid_list_to_json, would_create_department_cycle,
 };
@@ -288,6 +289,8 @@ async fn provision_user_inner(
     )
     .await;
 
+    notify_directory_updated(&state, Some(&[req.department_id]), "user_provisioned").await;
+
     Ok(resp)
 }
 
@@ -512,6 +515,12 @@ pub async fn update_user(
         let meta = build_connected_user_meta(&access, &all_depts);
         state.hub.update_user_meta(user_id, meta).await;
     }
+
+    let mut affected_depts = vec![req.department_id];
+    if target.department_id != req.department_id {
+        affected_depts.push(target.department_id);
+    }
+    notify_directory_updated(&state, Some(&affected_depts), "user_updated").await;
 
     Ok(Json(summary))
 }
@@ -816,6 +825,10 @@ pub async fn update_user_status(
     )
     .await;
 
+    let dept_id = get_user_department_id(&state, user_id).await;
+    let dept_slice = dept_id.as_ref().map(std::slice::from_ref);
+    notify_directory_updated(&state, dept_slice, "user_status_changed").await;
+
     Ok(Json(UpdateStatusResponse {
         user_id,
         status: req.status,
@@ -1005,6 +1018,7 @@ pub async fn create_department(
     .await;
 
     refresh_connected_users_meta(&state).await;
+    notify_directory_updated(&state, None, "org_structure_changed").await;
     Ok(Json(dto))
 }
 
@@ -1120,6 +1134,7 @@ pub async fn update_department(
     .await;
 
     refresh_connected_users_meta(&state).await;
+    notify_directory_updated(&state, None, "org_structure_changed").await;
     Ok(Json(dto))
 }
 
@@ -1184,6 +1199,7 @@ pub async fn delete_department(
     .await;
 
     refresh_connected_users_meta(&state).await;
+    notify_directory_updated(&state, None, "org_structure_changed").await;
     Ok(Json(DeleteResponse {
         deleted: true,
         id: dept_id,
@@ -1460,6 +1476,7 @@ pub async fn update_position(
     .await;
 
     refresh_connected_users_meta(&state).await;
+    notify_directory_updated(&state, None, "org_structure_changed").await;
     Ok(Json(dto))
 }
 
@@ -1524,6 +1541,7 @@ pub async fn delete_position(
     .await;
 
     refresh_connected_users_meta(&state).await;
+    notify_directory_updated(&state, None, "org_structure_changed").await;
     Ok(Json(DeleteResponse {
         deleted: true,
         id: pos_id,

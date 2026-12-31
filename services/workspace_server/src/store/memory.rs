@@ -3713,6 +3713,16 @@ impl MemoryStore {
         Ok(rec.clone())
     }
 
+    pub async fn set_device_online(&self, device_code: &str, is_online: bool) -> bool {
+        let mut db = self.inner.write().await;
+        if let Some(rec) = db.managed_devices.get_mut(device_code) {
+            rec.is_online = is_online;
+            rec.updated_at = Utc::now();
+            return true;
+        }
+        false
+    }
+
     pub async fn set_device_disabled(
         &self,
         device_code: &str,
@@ -3806,25 +3816,25 @@ impl MemoryStore {
                 created_at: now,
                 updated_at: now,
             });
-        if let Some(v) = hostname {
+        if let Some(v) = hostname.filter(|s| !s.trim().is_empty()) {
             entry.hostname = v.to_string();
         }
-        if let Some(v) = os {
+        if let Some(v) = os.filter(|s| !s.trim().is_empty()) {
             entry.os = v.to_string();
         }
-        if let Some(v) = cpu {
+        if let Some(v) = cpu.filter(|s| !s.trim().is_empty()) {
             entry.cpu = v.to_string();
         }
-        if let Some(v) = memory {
+        if let Some(v) = memory.filter(|s| !s.trim().is_empty()) {
             entry.memory = v.to_string();
         }
-        if let Some(v) = username {
+        if let Some(v) = username.filter(|s| !s.trim().is_empty()) {
             entry.username = v.to_string();
         }
-        if let Some(v) = agent_version {
+        if let Some(v) = agent_version.filter(|s| !s.trim().is_empty()) {
             entry.agent_version = v.to_string();
         }
-        if let Some(v) = ip_address {
+        if let Some(v) = ip_address.filter(|s| !s.trim().is_empty()) {
             entry.ip_address = v.to_string();
         }
         if let Some(v) = hardware_info {

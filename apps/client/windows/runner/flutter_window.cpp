@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <flutter/standard_method_codec.h>
+#include <mmsystem.h>
 
 #include <optional>
 #include <string>
@@ -181,9 +182,36 @@ void FlutterWindow::SetupSystemChannel() {
         } else if (method == "getLaunchAtStartup") {
           result->Success(flutter::EncodableValue(GetLaunchAtStartup()));
         } else if (method == "showWindow") {
-          RestoreAndShowWindow();
+          bool urgent = GetMapBool(args_map, "urgent", false);
+          RestoreAndShowWindow(urgent);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "flashWindow") {
+          bool start = GetMapBool(args_map, "start", false);
+          FlashWindow(start);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "setFullscreen") {
+          bool enabled = GetMapBool(args_map, "enabled", false);
+          SetFullscreen(enabled);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "showTrayBalloon") {
+          std::wstring title = Utf8ToWide(GetMapString(args_map, "title"));
+          std::wstring message = Utf8ToWide(GetMapString(args_map, "message"));
+          bool play_sound = GetMapBool(args_map, "playSound", false);
+          if (title.empty()) {
+            title = L"BVDKKH Workspace";
+          }
+          ShowTrayBalloon(title.c_str(), message.c_str(), play_sound);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "startRingtone") {
+          bool ok = StartNativeRingtone();
+          result->Success(flutter::EncodableValue(ok));
+        } else if (method == "stopRingtone") {
+          StopNativeRingtone();
           result->Success(flutter::EncodableValue(true));
         } else if (method == "hideToTray") {
+          if (is_fullscreen_) {
+            SetFullscreen(false);
+          }
           AddTrayIcon();
           HWND hwnd = GetHandle();
           if (hwnd != nullptr) {
@@ -270,13 +298,17 @@ void FlutterWindow::UpdateTrayTooltip(const std::string& utf8_text) {
 }
 
 void FlutterWindow::ShowTrayBalloon(const wchar_t* title,
-                                    const wchar_t* message) {
+                                    const wchar_t* message,
+                                    bool play_sound) {
+  if (!tray_icon_added_) {
+    AddTrayIcon();
+  }
   if (!tray_icon_added_) {
     return;
   }
   NOTIFYICONDATAW balloon = nid_;
   balloon.uFlags = NIF_INFO;
-  balloon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+  balloon.dwInfoFlags = play_sound ? NIIF_INFO : (NIIF_INFO | NIIF_NOSOUND);
   CopyTruncatedWide(balloon.szInfoTitle, ARRAYSIZE(balloon.szInfoTitle), title);
   CopyTruncatedWide(balloon.szInfo, ARRAYSIZE(balloon.szInfo), message);
   ::Shell_NotifyIconW(NIM_MODIFY, &balloon);
@@ -306,7 +338,7 @@ void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
   ::DestroyMenu(menu);
 }
 
-void FlutterWindow::RestoreAndShowWindow() {
+void FlutterWindow::RestoreAndShowWindow(bool urgent) {
   HWND hwnd = GetHandle();
   if (hwnd == nullptr) {
     return;
@@ -314,9 +346,101 @@ void FlutterWindow::RestoreAndShowWindow() {
   if (::IsIconic(hwnd)) {
     ::ShowWindow(hwnd, SW_RESTORE);
   } else {
-    ::ShowWindow(hwnd, SW_SHOW);
+    ::ShowWindow(hwnd, SW_SHOWNORMAL);
   }
-  ::SetForegroundWindow(hwnd);
+  if (urgent) {
+    ::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    ::SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    ::BringWindowToTop(hwnd);
+    ::SetForegroundWindow(hwnd);
+    FlashWindow(true);
+  } else {
+    ::SetForegroundWindow(hwnd);
+  }
+}
+
+void FlutterWindow::FlashWindow(bool start) {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  FLASHWINFO fwi{};
+  fwi.cbSize = sizeof(FLASHWINFO);
+  fwi.hwnd = hwnd;
+  if (start) {
+    fwi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+    fwi.uCount = 0;
+  } else {
+    fwi.dwFlags = FLASHW_STOP;
+    fwi.uCount = 0;
+  }
+  fwi.dwTimeout = 0;
+  ::FlashWindowEx(&fwi);
+}
+
+void FlutterWindow::SetFullscreen(bool enabled) {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr || is_fullscreen_ == enabled) {
+    return;
+  }
+  if (enabled) {
+    saved_window_placement_.length = sizeof(WINDOWPLACEMENT);
+    ::GetWindowPlacement(hwnd, &saved_window_placement_);
+    saved_window_style_ =
+        static_cast<DWORD>(::GetWindowLongPtrW(hwnd, GWL_STYLE));
+
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
+    HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (::GetMonitorInfoW(monitor, &mi)) {
+      ::SetWindowLongPtrW(
+          hwnd, GWL_STYLE,
+          static_cast<LONG_PTR>(saved_window_style_ & ~WS_OVERLAPPEDWINDOW));
+      ::SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      is_fullscreen_ = true;
+    }
+  } else {
+    ::SetWindowLongPtrW(hwnd, GWL_STYLE,
+                        static_cast<LONG_PTR>(saved_window_style_));
+    ::SetWindowPlacement(hwnd, &saved_window_placement_);
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                       SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    is_fullscreen_ = false;
+  }
+}
+
+bool FlutterWindow::StartNativeRingtone() {
+  wchar_t exe_path[MAX_PATH]{};
+  DWORD len = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) {
+    return false;
+  }
+  std::wstring exe_dir(exe_path, len);
+  size_t sep = exe_dir.find_last_of(L"\\/");
+  if (sep == std::wstring::npos) {
+    return false;
+  }
+  exe_dir.resize(sep);
+  std::wstring wav_path =
+      exe_dir + L"\\data\\flutter_assets\\assets\\sounds\\call_ringtone.wav";
+  DWORD attrs = ::GetFileAttributesW(wav_path.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+    return false;
+  }
+  BOOL ok = ::PlaySoundW(
+      wav_path.c_str(), nullptr,
+      SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT);
+  return ok != FALSE;
+}
+
+void FlutterWindow::StopNativeRingtone() {
+  ::PlaySoundW(nullptr, nullptr, 0);
 }
 
 bool FlutterWindow::SetLaunchAtStartup(bool enabled, bool minimized) {
@@ -365,6 +489,8 @@ bool FlutterWindow::GetLaunchAtStartup() const {
 }
 
 void FlutterWindow::OnDestroy() {
+  is_fullscreen_ = false;
+  StopNativeRingtone();
   HWND hwnd = GetHandle();
   if (hwnd != nullptr) {
     ::UnregisterHotKey(hwnd, kHotkeySupportF8Id);
@@ -413,6 +539,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_CLOSE:
       if (run_in_background_ && !allow_real_close_) {
+        if (is_fullscreen_) {
+          SetFullscreen(false);
+        }
         AddTrayIcon();
         ::ShowWindow(hwnd, SW_HIDE);
         if (!minimized_balloon_shown_) {

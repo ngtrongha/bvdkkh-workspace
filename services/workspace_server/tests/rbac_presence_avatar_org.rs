@@ -731,3 +731,272 @@ async fn presence_avatar_org_crud_rbac_and_visibility_flow() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn directory_updated_respects_visibility_scope_on_activation() {
+    let (app, addr, server_task) = spawn_test_server().await;
+    let admin = login_admin(&app).await;
+
+    let (st_a, dept_a_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/admin/departments",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "code": "DIRA",
+            "name": "Khoa Nội A",
+            "unit_type": "khoa",
+            "sort_order": 50
+        })),
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::OK);
+    let dept_a: DepartmentDto = serde_json::from_value(dept_a_json).unwrap();
+
+    let (st_b, dept_b_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/admin/departments",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "code": "DIRB",
+            "name": "Khoa Ngoại B",
+            "unit_type": "khoa",
+            "sort_order": 51
+        })),
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::OK);
+    let dept_b: DepartmentDto = serde_json::from_value(dept_b_json).unwrap();
+
+    let doc_a = provision_and_activate(
+        &app,
+        &admin.access_token,
+        "BSA001",
+        "BS. Khoa A",
+        dept_a.id,
+        UserRole::Doctor,
+        None,
+        Some(VisibilityScope::SameDepartment),
+        None,
+    )
+    .await;
+
+    let (mut admin_ws, _) =
+        connect_async(format!("ws://{addr}/api/v1/ws?token={}", admin.access_token))
+            .await
+            .unwrap();
+    let (mut doc_a_ws, _) =
+        connect_async(format!("ws://{addr}/api/v1/ws?token={}", doc_a.access_token))
+            .await
+            .unwrap();
+
+    let _ = tokio::time::timeout(Duration::from_millis(250), admin_ws.next()).await;
+    let _ = tokio::time::timeout(Duration::from_millis(250), doc_a_ws.next()).await;
+
+    let doc_b = provision_and_activate(
+        &app,
+        &admin.access_token,
+        "BSB001",
+        "BS. Khoa B",
+        dept_b.id,
+        UserRole::Doctor,
+        None,
+        Some(VisibilityScope::SameDepartment),
+        None,
+    )
+    .await;
+
+    let mut admin_saw_activated = false;
+    for _ in 0..8 {
+        match tokio::time::timeout(Duration::from_secs(1), admin_ws.next()).await {
+            Ok(Some(Ok(WsMessage::Text(txt)))) => {
+                if let Ok(ServerWsEvent::DirectoryUpdated { reason }) =
+                    serde_json::from_str::<ServerWsEvent>(&txt)
+                    && reason == "user_activated"
+                {
+                    admin_saw_activated = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        admin_saw_activated,
+        "admin WS must receive DirectoryUpdated(user_activated)"
+    );
+
+    let mut doc_a_saw_dir_event = false;
+    while let Ok(Some(Ok(WsMessage::Text(txt)))) =
+        tokio::time::timeout(Duration::from_millis(250), doc_a_ws.next()).await
+    {
+        if matches!(
+            serde_json::from_str::<ServerWsEvent>(&txt),
+            Ok(ServerWsEvent::DirectoryUpdated { .. })
+        ) {
+            doc_a_saw_dir_event = true;
+            break;
+        }
+    }
+    assert!(
+        !doc_a_saw_dir_event,
+        "SameDepartment viewer in Dept A must not receive DirectoryUpdated for Dept B"
+    );
+
+    let (staff_st, staff_json) = json_call(
+        &app,
+        "GET",
+        "/api/v1/org/staff",
+        Some(&doc_a.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(staff_st, StatusCode::OK);
+    let visible_staff: Vec<StaffProfileDto> = serde_json::from_value(staff_json).unwrap();
+    assert!(
+        visible_staff.iter().all(|s| s.id != doc_b.user_id),
+        "Doc A must not see Doc B in org staff endpoint"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn call_token_rejects_invalid_conversation_id_and_signals_real_direct_call() {
+    let (app, addr, server_task) = spawn_test_server().await;
+    let admin = login_admin(&app).await;
+
+    let (st_d, dept_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/admin/departments",
+        Some(&admin.access_token),
+        Some(serde_json::json!({
+            "code": "CALLD",
+            "name": "Khoa Cấp cứu Call",
+            "unit_type": "khoa",
+            "sort_order": 60
+        })),
+    )
+    .await;
+    assert_eq!(st_d, StatusCode::OK);
+    let dept: DepartmentDto = serde_json::from_value(dept_json).unwrap();
+
+    let caller = provision_and_activate(
+        &app,
+        &admin.access_token,
+        "CALL01",
+        "BS. Gọi",
+        dept.id,
+        UserRole::Doctor,
+        None,
+        None,
+        None,
+    )
+    .await;
+    let callee = provision_and_activate(
+        &app,
+        &admin.access_token,
+        "CALL02",
+        "BS. Nghe",
+        dept.id,
+        UserRole::Doctor,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    let (bad_st, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/calls/token",
+        Some(&caller.access_token),
+        Some(serde_json::json!({
+            "conversation_id": format!("direct-{}", callee.user_id),
+            "media_type": "audio"
+        })),
+    )
+    .await;
+    assert_eq!(bad_st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (conv_st, conv_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/conversations",
+        Some(&caller.access_token),
+        Some(
+            serde_json::to_value(CreateConversationRequest {
+                conv_type: ConversationType::Direct,
+                title: Some(callee.full_name.clone()),
+                member_ids: vec![callee.user_id],
+                department_id: Some(dept.id),
+                is_e2ee: false,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(conv_st, StatusCode::OK);
+    let conv: ConversationSummaryDto = serde_json::from_value(conv_json).unwrap();
+
+    let (tok_st, tok_json) = json_call(
+        &app,
+        "POST",
+        "/api/v1/calls/token",
+        Some(&caller.access_token),
+        Some(serde_json::json!({
+            "conversation_id": conv.id,
+            "media_type": "audio"
+        })),
+    )
+    .await;
+    assert_eq!(tok_st, StatusCode::OK);
+    let call_id: Uuid = serde_json::from_value(tok_json["call_id"].clone()).unwrap();
+
+    let (mut caller_ws, _) =
+        connect_async(format!("ws://{addr}/api/v1/ws?token={}", caller.access_token))
+            .await
+            .unwrap();
+    let (mut callee_ws, _) =
+        connect_async(format!("ws://{addr}/api/v1/ws?token={}", callee.access_token))
+            .await
+            .unwrap();
+
+    let signal = ClientWsEvent::CallSignal {
+        conversation_id: conv.id,
+        call_id,
+        media_type: "audio".to_string(),
+        signal: shared_protocol::messaging::CallSignalKind::OfferRing,
+    };
+    caller_ws
+        .send(WsMessage::Text(
+            serde_json::to_string(&signal).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut got_offer_ring = false;
+    for _ in 0..8 {
+        if let Ok(Some(Ok(WsMessage::Text(txt)))) =
+            tokio::time::timeout(Duration::from_secs(1), callee_ws.next()).await
+            && let Ok(ServerWsEvent::CallSignalEvent {
+                conversation_id,
+                call_id: sig_call_id,
+                from_user_id,
+                signal: shared_protocol::messaging::CallSignalKind::OfferRing,
+                ..
+            }) = serde_json::from_str::<ServerWsEvent>(&txt)
+            && conversation_id == conv.id
+            && sig_call_id == call_id
+            && from_user_id == caller.user_id
+        {
+            got_offer_ring = true;
+            break;
+        }
+    }
+    assert!(got_offer_ring, "callee must receive CallSignalEvent OfferRing");
+
+    server_task.abort();
+}

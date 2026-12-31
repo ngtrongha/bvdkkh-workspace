@@ -162,23 +162,88 @@ pub fn parse_server_update_manifest_json(raw: &serde_json::Value) -> Option<Serv
     serde_json::from_value(raw.clone()).ok()
 }
 
+/// Converts a `/api/v1/releases/latest` manifest JSON (with `artifacts.windows_exe` /
+/// `windows_zip`) into a `ServerUpdateManifest` when `/api/agent/update/latest` is absent.
+fn parse_v1_releases_manifest(raw: &serde_json::Value) -> Option<ServerUpdateManifest> {
+    let version = raw.get("version")?.as_str()?.trim().to_string();
+    let tag_name = raw
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&version)
+        .to_string();
+    let artifacts = raw.get("artifacts")?.as_object()?;
+    let chosen = artifacts
+        .get("windows_exe")
+        .or_else(|| artifacts.get("windows_msi"))
+        .or_else(|| artifacts.get("windows_zip"))?;
+    let file_name = chosen.get("filename")?.as_str()?.trim().to_string();
+    let sha256 = chosen.get("sha256")?.as_str()?.trim().to_string();
+    let download_url = chosen.get("url")?.as_str()?.trim().to_string();
+    let file_size = chosen.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+    let notes = raw
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let published_at = raw
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some(ServerUpdateManifest {
+        version,
+        tag_name,
+        file_name,
+        file_size,
+        sha256,
+        download_url,
+        notes,
+        published_at,
+    })
+}
+
 pub async fn fetch_server_update_manifest(
     client: &reqwest::Client,
     api_base: &str,
 ) -> Result<Option<ServerUpdateManifest>, AgentError> {
-    let url = format!(
-        "{}/api/agent/update/latest",
-        api_base.trim().trim_end_matches('/')
-    );
-    let mut req = client.get(&url);
+    fetch_server_update_manifest_with_token(client, api_base, None).await
+}
+
+pub async fn fetch_server_update_manifest_with_token(
+    client: &reqwest::Client,
+    api_base: &str,
+    device_token: Option<&str>,
+) -> Result<Option<ServerUpdateManifest>, AgentError> {
+    let base = api_base.trim().trim_end_matches('/');
+    let primary_url = format!("{base}/api/agent/update/latest");
+    let mut req = client.get(&primary_url);
+    if let Some(tok) = device_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
     if let Ok(token) = std::env::var("DEPLOYMENT_AGENT_TOKEN") {
         let trimmed = token.trim();
         if !trimmed.is_empty() {
             req = req.header("X-Agent-Token", trimmed);
         }
     }
-    let resp = req.send().await?.error_for_status()?;
-    let json_val: serde_json::Value = resp.json().await?;
+    let resp = req.send().await?;
+    let json_val: serde_json::Value = if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let fallback_url = format!("{base}/api/v1/releases/latest");
+        let mut fb_req = client.get(&fallback_url);
+        if let Some(tok) = device_token.map(str::trim).filter(|s| !s.is_empty()) {
+            fb_req = fb_req.bearer_auth(tok);
+        }
+        let fb_resp = fb_req.send().await?.error_for_status()?;
+        let fb_json: serde_json::Value = fb_resp.json().await?;
+        let Some(manifest) = parse_v1_releases_manifest(&fb_json) else {
+            return Ok(None);
+        };
+        validate_update_manifest(api_base, &manifest)?;
+        return Ok(Some(manifest));
+    } else {
+        resp.error_for_status()?.json().await?
+    };
+
     let Some(manifest) = parse_server_update_manifest_json(&json_val) else {
         return Ok(None);
     };

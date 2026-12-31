@@ -318,6 +318,13 @@ class ConversationInfoPanel extends HookConsumerWidget {
         if (auth.user != null) auth.user!.id,
         ...membersState.value.map((m) => m.userId),
       };
+      if (auth.isLiveServerMode) {
+        unawaited(
+          ref
+              .read(authControllerProvider.notifier)
+              .refreshDirectoryFromServer(),
+        );
+      }
       final picked = await showAddMembersDialog(
         context: context,
         staff: staffList,

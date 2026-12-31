@@ -138,3 +138,104 @@ pub async fn download_release_file(
         .body(body)
         .map_err(|err| AppError::Internal(format!("failed to build response: {err}")))
 }
+
+/// Adapts `config.releases_dir/latest.json` to the `ServerUpdateManifest` shape
+/// consumed by `workspace-host`'s LAN self-updater (`GET /api/agent/update/latest`).
+pub async fn get_agent_update_latest(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let manifest_path = state.config.releases_dir.join("latest.json");
+    let raw = match tokio::fs::read_to_string(&manifest_path).await {
+        Ok(s) => s,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(Json(serde_json::json!({
+                "code": 200,
+                "data": null,
+                "message": "no update published",
+            })));
+        }
+        Err(err) => {
+            return Err(AppError::Internal(format!(
+                "failed to read release manifest: {err}"
+            )));
+        }
+    };
+
+    let manifest: Value = serde_json::from_str(&raw)
+        .map_err(|err| AppError::Internal(format!("invalid latest.json manifest: {err}")))?;
+
+    let version = manifest
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let tag_name = manifest
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or(&version)
+        .to_string();
+    let notes = manifest
+        .get("notes")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let published_at = manifest
+        .get("published_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let chosen = manifest
+        .get("artifacts")
+        .and_then(Value::as_object)
+        .and_then(|arts| {
+            arts.get("windows_exe")
+                .or_else(|| arts.get("windows_msi"))
+                .or_else(|| arts.get("windows_zip"))
+        })
+        .and_then(Value::as_object);
+
+    let Some(entry) = chosen else {
+        return Ok(Json(serde_json::json!({
+            "code": 200,
+            "data": null,
+            "message": "no matching windows artifact",
+        })));
+    };
+    let filename = entry
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let sha256 = entry
+        .get("sha256")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let file_size = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
+    if version.is_empty() || sha256.len() != 64 || !is_valid_release_filename(&filename) {
+        return Ok(Json(serde_json::json!({
+            "code": 200,
+            "data": null,
+            "message": "incomplete update manifest",
+        })));
+    }
+    let download_url = format!("/api/v1/releases/download/{filename}");
+    Ok(Json(serde_json::json!({
+        "code": 200,
+        "data": {
+            "version": version,
+            "tag_name": tag_name,
+            "file_name": filename,
+            "file_size": file_size,
+            "sha256": sha256,
+            "download_url": download_url,
+            "notes": notes,
+            "published_at": published_at,
+        },
+        "message": "ok",
+    })))
+}

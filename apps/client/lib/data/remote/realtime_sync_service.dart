@@ -26,6 +26,7 @@ class RealtimeSyncService {
   Future<String?> Function()? onWsUnauthorizedRefresh;
   void Function(Map<String, dynamic> callSignal)? onCallSignal;
   Future<void> Function()? onRefreshConversationsRequested;
+  Future<void> Function(String reason)? onDirectoryRefreshRequested;
   void Function(String userId, PresenceStatus presence)? onPresenceChanged;
   void Function(String userId, int avatarVersion)? onAvatarUpdated;
   void Function(ChatMessage message, String preview)? onNewMessageReceived;
@@ -237,8 +238,13 @@ class RealtimeSyncService {
           final userId = payload['user_id'] as String;
           final rawPresence = payload['presence'] as String? ?? 'offline';
           final status = parsePresenceWire(rawPresence);
-          await _db.updateUserPresence(userId, status.name);
+          final updatedRows = await _db.updateUserPresence(userId, status.name);
           onPresenceChanged?.call(userId, status);
+          if (updatedRows == 0) {
+            unawaited(
+              onDirectoryRefreshRequested?.call('unknown_presence_user'),
+            );
+          }
         case 'presence_snapshot':
           final rawList = payload['statuses'] as List<dynamic>? ?? const [];
           final map = <String, String>{};
@@ -254,10 +260,18 @@ class RealtimeSyncService {
               }
             }
           }
-          await _db.applyPresenceSnapshot(map);
+          final hasUnknown = await _db.applyPresenceSnapshot(map);
           for (final item in parsedList) {
             onPresenceChanged?.call(item.$1, item.$2);
           }
+          if (hasUnknown) {
+            unawaited(
+              onDirectoryRefreshRequested?.call('unknown_snapshot_user'),
+            );
+          }
+        case 'directory_updated':
+          final reason = payload['reason'] as String? ?? 'directory_updated';
+          unawaited(onDirectoryRefreshRequested?.call(reason));
         case 'avatar_updated':
           final userId = payload['user_id'] as String;
           final avatarVersion = (payload['avatar_version'] as num?)?.toInt() ?? 0;

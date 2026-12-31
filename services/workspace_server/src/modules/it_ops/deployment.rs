@@ -56,6 +56,305 @@ fn validate_sha256(raw: &str) -> Result<String, AppError> {
 pub struct AgentWsQuery {
     pub device_id: String,
     pub token: Option<String>,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub agent_version: String,
+    #[serde(default)]
+    pub ip_address: String,
+}
+
+fn extract_header_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-real-ip")
+        .or_else(|| headers.get("x-forwarded-for"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn extract_macs_from_network_info(net: &serde_json::Value) -> Vec<String> {
+    let mut macs = Vec::new();
+    let Some(arr) = net.as_array() else {
+        return macs;
+    };
+    for iface in arr {
+        let raw = iface
+            .get("mac")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let low = raw.to_ascii_lowercase();
+        if !raw.is_empty()
+            && raw != "—"
+            && low != "00:00:00:00:00:00"
+            && low != "ff:ff:ff:ff:ff:ff"
+            && !macs.iter().any(|m: &String| m.eq_ignore_ascii_case(raw))
+        {
+            macs.push(raw.to_string());
+        }
+    }
+    macs
+}
+
+fn extract_first_ipv4_from_network_info(net: &serde_json::Value) -> Option<String> {
+    let arr = net.as_array()?;
+    for iface in arr {
+        if let Some(ips) = iface.get("ips").and_then(|v| v.as_array()) {
+            for ip in ips {
+                let s = ip.as_str().map(str::trim).unwrap_or("");
+                if !s.is_empty()
+                    && !s.contains(':')
+                    && !s.starts_with("127.")
+                    && !s.starts_with("169.254.")
+                {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn mark_device_woken(store: &DataStore, device_code: &str) {
+    let now = Utc::now();
+    let cutoff = now - chrono::Duration::minutes(10);
+    match store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            for w in ops.wol_logs.values_mut() {
+                if w.device_code == device_code
+                    && w.boot_status == "pending"
+                    && w.created_at >= cutoff
+                {
+                    w.boot_status = "success".to_string();
+                    w.boot_duration_sec = (now - w.created_at).num_seconds().max(0) as i32;
+                    w.woken_at = Some(now);
+                    w.updated_at = now;
+                    if w.detail.is_empty() {
+                        w.detail = "Thiết bị đích đã khởi động và kết nối lại".to_string();
+                    }
+                }
+            }
+        }
+        DataStore::Postgres(pool) => {
+            let _ = sqlx::query(
+                r#"UPDATE wol_logs
+                   SET boot_status = 'success',
+                       boot_duration_sec = GREATEST(0, EXTRACT(EPOCH FROM (NOW() - created_at))::int),
+                       woken_at = NOW(),
+                       updated_at = NOW(),
+                       detail = CASE WHEN detail = '' THEN 'Thiết bị đích đã khởi động và kết nối lại' ELSE detail || ' | Thiết bị đã kết nối lại' END
+                   WHERE device_code = $1 AND boot_status = 'pending' AND created_at >= $2"#,
+            )
+            .bind(device_code)
+            .bind(cutoff)
+            .execute(pool)
+            .await;
+        }
+    }
+}
+
+async fn apply_job_status_update(
+    store: &DataStore,
+    job_id: i64,
+    device_code: &str,
+    status: &str,
+    exit_code: i32,
+    message: &str,
+    need_reboot: bool,
+) -> Result<(), AppError> {
+    let now = Utc::now();
+    let is_terminal = matches!(status, "success" | "failed" | "cancelled" | "need_reboot");
+    let target_status = match status {
+        "success" | "need_reboot" => "success",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        _ => "running",
+    };
+    match store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            let res = ops
+                .deployment_results
+                .get_mut(&(job_id, device_code.to_string()))
+                .ok_or_else(|| AppError::NotFound("deployment target not found".to_string()))?;
+            res.status = status.to_string();
+            res.exit_code = exit_code;
+            res.message = message.to_string();
+            res.need_reboot = need_reboot;
+            if res.started_at.is_none() {
+                res.started_at = Some(now);
+            }
+            if is_terminal {
+                res.finished_at = Some(now);
+            }
+            for t in ops.deployment_targets.iter_mut() {
+                if t.job_id == job_id && t.device_code == device_code {
+                    t.status = target_status.to_string();
+                }
+            }
+            let all_done = ops
+                .deployment_results
+                .values()
+                .filter(|r| r.job_id == job_id)
+                .all(|r| {
+                    matches!(
+                        r.status.as_str(),
+                        "success" | "failed" | "cancelled" | "need_reboot"
+                    )
+                });
+            if all_done
+                && let Some(job) = ops.deployment_jobs.get_mut(&job_id)
+                && job.status != "cancelled"
+            {
+                job.status = "completed".to_string();
+                job.updated_at = now;
+            }
+        }
+        DataStore::Postgres(pool) => {
+            let res = sqlx::query(
+                r#"UPDATE deployment_results
+                   SET status = $1, exit_code = $2, message = $3, need_reboot = $4,
+                       started_at = COALESCE(started_at, NOW()),
+                       finished_at = CASE WHEN $5 THEN NOW() ELSE finished_at END
+                   WHERE job_id = $6 AND device_code = $7"#,
+            )
+            .bind(status)
+            .bind(exit_code)
+            .bind(message)
+            .bind(need_reboot)
+            .bind(is_terminal)
+            .bind(job_id)
+            .bind(device_code)
+            .execute(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            if res.rows_affected() == 0 {
+                return Err(AppError::NotFound(
+                    "deployment target not found".to_string(),
+                ));
+            }
+            let _ = sqlx::query(
+                "UPDATE deployment_targets SET status = $1 WHERE job_id = $2 AND device_code = $3",
+            )
+            .bind(target_status)
+            .bind(job_id)
+            .bind(device_code)
+            .execute(pool)
+            .await;
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM deployment_results WHERE job_id = $1 AND status NOT IN ('success','failed','cancelled','need_reboot')",
+            )
+            .bind(job_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(1);
+            if remaining == 0 {
+                let _ = sqlx::query(
+                    "UPDATE deployment_jobs SET status = 'completed', updated_at = NOW() WHERE id = $1 AND status <> 'cancelled'",
+                )
+                .bind(job_id)
+                .execute(pool)
+                .await;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn append_job_log(
+    store: &DataStore,
+    job_id: i64,
+    device_code: &str,
+    log_type: &str,
+    content: &str,
+) -> Result<(), AppError> {
+    let safe_type = match log_type {
+        "stdout" | "stderr" | "system" => log_type,
+        _ => "system",
+    };
+    let now = Utc::now();
+    match store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            let id = ops.alloc_id();
+            ops.deployment_logs.push(DeploymentLogRecord {
+                id,
+                job_id,
+                device_code: device_code.to_string(),
+                log_type: safe_type.to_string(),
+                content: content.to_string(),
+                created_at: now,
+            });
+        }
+        DataStore::Postgres(pool) => {
+            sqlx::query(
+                "INSERT INTO deployment_logs (job_id, device_code, log_type, content, created_at) VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(job_id)
+            .bind(device_code)
+            .bind(safe_type)
+            .bind(content)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+async fn apply_wol_result(
+    store: &DataStore,
+    id: i64,
+    status: &str,
+    sent_count: Option<i32>,
+    detail: &str,
+) -> Result<(), AppError> {
+    let now = Utc::now();
+    match store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            if let Some(w) = ops.wol_logs.get_mut(&id) {
+                w.job_status = status.to_string();
+                w.status = status.to_string();
+                if let Some(cnt) = sent_count {
+                    w.sent_count = cnt;
+                }
+                if status == "failed" {
+                    w.boot_status = "failed".to_string();
+                }
+                w.detail = detail.to_string();
+                w.updated_at = now;
+            }
+        }
+        DataStore::Postgres(pool) => {
+            sqlx::query(
+                r#"UPDATE wol_logs
+                   SET job_status = $1,
+                       status = $1,
+                       sent_count = COALESCE($2, sent_count),
+                       boot_status = CASE WHEN $1 = 'failed' THEN 'failed' ELSE boot_status END,
+                       detail = $3,
+                       updated_at = NOW()
+                   WHERE id = $4"#,
+            )
+            .bind(status)
+            .bind(sent_count)
+            .bind(detail)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn agent_ws(
@@ -66,36 +365,81 @@ pub async fn agent_ws(
 ) -> Result<impl IntoResponse, AppError> {
     let device_code = validate_safe_device_code(&query.device_id)?;
     require_machine_for_device(&state, &headers, query.token.as_deref(), &device_code)?;
-    Ok(ws.on_upgrade(move |socket| handle_agent_ws(socket, state, device_code)))
+    let ip_address = if !query.ip_address.trim().is_empty() {
+        query.ip_address.trim().to_string()
+    } else {
+        extract_header_ip(&headers)
+    };
+    let hostname = query.hostname.trim().to_string();
+    let os = query.os.trim().to_string();
+    let agent_version = query.agent_version.trim().to_string();
+    Ok(ws.on_upgrade(move |socket| {
+        handle_agent_ws(
+            socket,
+            state,
+            device_code,
+            ip_address,
+            agent_version,
+            hostname,
+            os,
+        )
+    }))
 }
 
-async fn handle_agent_ws(socket: WebSocket, state: AppState, device_code: String) {
+async fn handle_agent_ws(
+    socket: WebSocket,
+    state: AppState,
+    device_code: String,
+    ip_address: String,
+    agent_version: String,
+    hostname: String,
+    os: String,
+) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    state.agent_hub.register_agent(device_code.clone(), tx);
+    state.agent_hub.register_agent_with_meta(
+        device_code.clone(),
+        tx.clone(),
+        ip_address.clone(),
+        agent_version.clone(),
+        hostname.clone(),
+    );
 
     if let DataStore::Memory(mem) = &state.store {
         mem.update_device_telemetry(
             &device_code,
+            (!hostname.is_empty()).then_some(hostname.as_str()),
+            (!os.is_empty()).then_some(os.as_str()),
             None,
             None,
             None,
-            None,
-            None,
-            None,
-            None,
+            (!agent_version.is_empty()).then_some(agent_version.as_str()),
+            (!ip_address.is_empty()).then_some(ip_address.as_str()),
             None,
             None,
         )
         .await;
     } else if let DataStore::Postgres(pool) = &state.store {
         let _ = sqlx::query(
-            "UPDATE devices SET is_online = TRUE, last_seen_at = NOW(), updated_at = NOW() WHERE device_code = $1",
+            r#"UPDATE devices
+               SET is_online = TRUE,
+                   hostname = COALESCE(NULLIF($2, ''), hostname),
+                   os = COALESCE(NULLIF($3, ''), os),
+                   agent_version = COALESCE(NULLIF($4, ''), agent_version),
+                   ip_address = COALESCE(NULLIF($5, ''), ip_address),
+                   last_seen_at = NOW(),
+                   updated_at = NOW()
+               WHERE device_code = $1"#,
         )
         .bind(&device_code)
+        .bind(hostname.as_str())
+        .bind(os.as_str())
+        .bind(agent_version.as_str())
+        .bind(ip_address.as_str())
         .execute(pool)
         .await;
     }
+    mark_device_woken(&state.store, &device_code).await;
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -106,12 +450,121 @@ async fn handle_agent_ws(socket: WebSocket, state: AppState, device_code: String
     });
 
     while let Some(Ok(msg)) = stream.next().await {
-        if matches!(msg, Message::Close(_)) {
-            break;
+        match msg {
+            Message::Close(_) => break,
+            Message::Text(text) => {
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                        continue;
+                    };
+                    let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    match msg_type {
+                        "ping" | "heartbeat" => {
+                            let _ = tx.send(r#"{"type":"pong"}"#.to_string());
+                            if let DataStore::Postgres(pool) = &state.store {
+                                let _ = sqlx::query(
+                                    "UPDATE devices SET is_online = TRUE, last_seen_at = NOW(), updated_at = NOW() WHERE device_code = $1",
+                                )
+                                .bind(&device_code)
+                                .execute(pool)
+                                .await;
+                            }
+                        }
+                        "wol_result" => {
+                            if let Some(id) = val.get("id").and_then(|v| v.as_i64()) {
+                                let sent =
+                                    val.get("sent").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                                let err_str = val
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim();
+                                let (st, detail) = if !err_str.is_empty() || sent == 0 {
+                                    (
+                                        "failed",
+                                        if err_str.is_empty() {
+                                            "relay sent 0 packets"
+                                        } else {
+                                            err_str
+                                        },
+                                    )
+                                } else {
+                                    ("sent", "Magic Packet broadcasted via relay agent")
+                                };
+                                let _ = apply_wol_result(&state.store, id, st, Some(sent), detail)
+                                    .await;
+                            }
+                        }
+                        "job_status" => {
+                            if let Some(job_id) = val.get("job_id").and_then(|v| v.as_i64()) {
+                                let status = val
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("failed");
+                                let exit_code =
+                                    val.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(-1)
+                                        as i32;
+                                let message =
+                                    val.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                                let need_reboot = val
+                                    .get("need_reboot")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                let _ = apply_job_status_update(
+                                    &state.store,
+                                    job_id,
+                                    &device_code,
+                                    status,
+                                    exit_code,
+                                    message,
+                                    need_reboot,
+                                )
+                                .await;
+                            }
+                        }
+                        "job_log" => {
+                            if let Some(job_id) = val.get("job_id").and_then(|v| v.as_i64()) {
+                                let log_type = val
+                                    .get("log_type")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("system");
+                                let content =
+                                    val.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                                let _ = append_job_log(
+                                    &state.store,
+                                    job_id,
+                                    &device_code,
+                                    log_type,
+                                    content,
+                                )
+                                .await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     state.agent_hub.unregister_agent(&device_code);
+    if !state.agent_hub.is_connected(&device_code) {
+        if let DataStore::Memory(mem) = &state.store {
+            let _ = mem.set_device_online(&device_code, false).await;
+        } else if let DataStore::Postgres(pool) = &state.store {
+            let _ = sqlx::query(
+                "UPDATE devices SET is_online = FALSE, updated_at = NOW() WHERE device_code = $1",
+            )
+            .bind(&device_code)
+            .execute(pool)
+            .await;
+        }
+    }
     writer.abort();
 }
 
@@ -136,6 +589,13 @@ pub async fn agent_heartbeat(
     let code = validate_safe_device_code(&req.device_id)?;
     require_machine_for_device(&state, &headers, None, &code)?;
     let now = Utc::now();
+    let req_ip = if !req.ip_address.trim().is_empty() {
+        req.ip_address.trim().to_string()
+    } else {
+        extract_header_ip(&headers)
+    };
+    let subnet = super::hub::extract_subnet_key(&req_ip).unwrap_or_default();
+    let mut wol_jobs: Vec<serde_json::Value> = Vec::new();
     match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
@@ -147,9 +607,31 @@ pub async fn agent_heartbeat(
                     last_seen_at: now,
                     os: req.os.clone(),
                     hostname: req.hostname.clone(),
-                    ip_address: req.ip_address.clone(),
+                    ip_address: req_ip.clone(),
                 },
             );
+            if !subnet.is_empty() {
+                let cutoff = now - chrono::Duration::seconds(90);
+                for w in ops.wol_logs.values_mut() {
+                    if w.status == "queued" && w.subnet == subnet && w.created_at > cutoff {
+                        w.status = "dispatched".to_string();
+                        w.job_status = "dispatched".to_string();
+                        w.relay_device_code = code.clone();
+                        w.relay_hostname = req.hostname.clone();
+                        w.relay_ip = req_ip.clone();
+                        w.relay_status = "found_heartbeat".to_string();
+                        w.updated_at = now;
+                        let macs: Vec<String> = w
+                            .macs
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .collect();
+                        wol_jobs.push(serde_json::json!({ "id": w.id, "macs": macs }));
+                    }
+                }
+            }
             drop(ops);
             mem.update_device_telemetry(
                 &code,
@@ -159,7 +641,7 @@ pub async fn agent_heartbeat(
                 None,
                 None,
                 (!req.agent_version.is_empty()).then_some(req.agent_version.as_str()),
-                (!req.ip_address.is_empty()).then_some(req.ip_address.as_str()),
+                (!req_ip.is_empty()).then_some(req_ip.as_str()),
                 None,
                 None,
             )
@@ -181,13 +663,74 @@ pub async fn agent_heartbeat(
             .bind(now)
             .bind(&req.os)
             .bind(&req.hostname)
-            .bind(&req.ip_address)
+            .bind(&req_ip)
             .execute(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
+            let _ = sqlx::query(
+                r#"UPDATE devices
+                   SET is_online = TRUE,
+                       hostname = COALESCE(NULLIF($2, ''), hostname),
+                       os = COALESCE(NULLIF($3, ''), os),
+                       agent_version = COALESCE(NULLIF($4, ''), agent_version),
+                       ip_address = COALESCE(NULLIF($5, ''), ip_address),
+                       last_seen_at = NOW(),
+                       updated_at = NOW()
+                   WHERE device_code = $1"#,
+            )
+            .bind(&code)
+            .bind(&req.hostname)
+            .bind(&req.os)
+            .bind(&req.agent_version)
+            .bind(&req_ip)
+            .execute(pool)
+            .await;
+            if !subnet.is_empty() {
+                let cutoff = now - chrono::Duration::seconds(90);
+                let rows = sqlx::query(
+                    r#"SELECT id, macs FROM wol_logs
+                       WHERE status = 'queued' AND subnet = $1 AND created_at > $2
+                       LIMIT 10"#,
+                )
+                .bind(&subnet)
+                .bind(cutoff)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                for r in rows {
+                    let wid: i64 = r.get("id");
+                    let macs_str: String = r.get("macs");
+                    let upd = sqlx::query(
+                        r#"UPDATE wol_logs
+                           SET status = 'dispatched', job_status = 'dispatched',
+                               relay_device_code = $1, relay_hostname = $2, relay_ip = $3,
+                               relay_status = 'found_heartbeat', updated_at = NOW()
+                           WHERE id = $4 AND status = 'queued'"#,
+                    )
+                    .bind(&code)
+                    .bind(&req.hostname)
+                    .bind(&req_ip)
+                    .bind(wid)
+                    .execute(pool)
+                    .await;
+                    if upd.is_ok_and(|u| u.rows_affected() == 1) {
+                        let macs: Vec<String> = macs_str
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .collect();
+                        wol_jobs.push(serde_json::json!({ "id": wid, "macs": macs }));
+                    }
+                }
+            }
         }
     }
-    Ok(admin_ok(serde_json::json!({ "device_id": code }), "ok"))
+    mark_device_woken(&state.store, &code).await;
+    Ok(admin_ok(
+        serde_json::json!({ "device_id": code, "status": "ok", "wol_jobs": wol_jobs }),
+        "ok",
+    ))
 }
 
 pub async fn agent_get_jobs(
@@ -209,7 +752,19 @@ pub async fn agent_get_jobs(
                         return None;
                     }
                     let pkg = ops.deployment_packages.get(&job.package_id)?;
-                    Some(serde_json::json!({ "job": job, "package": pkg, "status": r.status }))
+                    Some(serde_json::json!({
+                        "job_id": job.id,
+                        "name": job.name,
+                        "package_id": pkg.id,
+                        "reboot_policy": job.reboot_policy,
+                        "file_name": pkg.file_name,
+                        "sha256": pkg.sha256,
+                        "download_url": format!("/api/agent/deployment/packages/{}/download", pkg.id),
+                        "install_command": pkg.install_command,
+                        "job": job,
+                        "package": pkg,
+                        "status": r.status,
+                    }))
                 })
                 .collect()
         }
@@ -227,13 +782,15 @@ pub async fn agent_get_jobs(
             .map_err(|e| AppError::Internal(e.to_string()))?;
             rows.into_iter()
                 .map(|r| {
+                    let pkg_id = r.get::<i64, _>("package_id");
                     serde_json::json!({
                         "job_id": r.get::<i64, _>("job_id"),
                         "name": r.get::<String, _>("name"),
-                        "package_id": r.get::<i64, _>("package_id"),
+                        "package_id": pkg_id,
                         "reboot_policy": r.get::<String, _>("reboot_policy"),
                         "file_name": r.get::<String, _>("file_name"),
                         "sha256": r.get::<String, _>("sha256"),
+                        "download_url": format!("/api/agent/deployment/packages/{pkg_id}/download"),
                         "install_command": r.get::<String, _>("install_command"),
                     })
                 })
@@ -263,78 +820,16 @@ pub async fn agent_post_status(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let code = validate_safe_device_code(&req.device_id)?;
     require_machine_for_device(&state, &headers, None, &code)?;
-    let now = Utc::now();
-    let is_terminal = matches!(req.status.as_str(), "success" | "failed" | "cancelled");
-    match &state.store {
-        DataStore::Memory(mem) => {
-            let mut ops = mem.it_ops.write().await;
-            let res = ops
-                .deployment_results
-                .get_mut(&(job_id, code.clone()))
-                .ok_or_else(|| AppError::NotFound("deployment target not found".to_string()))?;
-            res.status = req.status.clone();
-            res.exit_code = req.exit_code;
-            res.message = req.message.clone();
-            res.need_reboot = req.need_reboot;
-            if res.started_at.is_none() {
-                res.started_at = Some(now);
-            }
-            if is_terminal {
-                res.finished_at = Some(now);
-            }
-            let all_done = ops
-                .deployment_results
-                .values()
-                .filter(|r| r.job_id == job_id)
-                .all(|r| matches!(r.status.as_str(), "success" | "failed" | "cancelled"));
-            if all_done
-                && let Some(job) = ops.deployment_jobs.get_mut(&job_id)
-                && job.status != "cancelled"
-            {
-                job.status = "completed".to_string();
-                job.updated_at = now;
-            }
-        }
-        DataStore::Postgres(pool) => {
-            let res = sqlx::query(
-                r#"UPDATE deployment_results
-                   SET status = $1, exit_code = $2, message = $3, need_reboot = $4,
-                       started_at = COALESCE(started_at, NOW()),
-                       finished_at = CASE WHEN $5 THEN NOW() ELSE finished_at END
-                   WHERE job_id = $6 AND device_code = $7"#,
-            )
-            .bind(&req.status)
-            .bind(req.exit_code)
-            .bind(&req.message)
-            .bind(req.need_reboot)
-            .bind(is_terminal)
-            .bind(job_id)
-            .bind(&code)
-            .execute(pool)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-            if res.rows_affected() == 0 {
-                return Err(AppError::NotFound(
-                    "deployment target not found".to_string(),
-                ));
-            }
-            let remaining: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM deployment_results WHERE job_id = $1 AND status NOT IN ('success','failed','cancelled')",
-            )
-            .bind(job_id)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(1);
-            if remaining == 0 {
-                let _ = sqlx::query(
-                    "UPDATE deployment_jobs SET status = 'completed', updated_at = NOW() WHERE id = $1 AND status <> 'cancelled'",
-                )
-                .bind(job_id)
-                .execute(pool)
-                .await;
-            }
-        }
-    }
+    apply_job_status_update(
+        &state.store,
+        job_id,
+        &code,
+        &req.status,
+        req.exit_code,
+        &req.message,
+        req.need_reboot,
+    )
+    .await?;
     Ok(admin_ok(
         serde_json::json!({ "job_id": job_id, "device_code": code, "status": req.status }),
         "ok",
@@ -365,43 +860,20 @@ pub async fn agent_post_log(
         "stdout" | "stderr" | "system" => req.log_type.as_str(),
         _ => return Err(AppError::BadRequest("invalid log_type".to_string())),
     };
-    let now = Utc::now();
-    match &state.store {
-        DataStore::Memory(mem) => {
-            let mut ops = mem.it_ops.write().await;
-            let id = ops.alloc_id();
-            ops.deployment_logs.push(DeploymentLogRecord {
-                id,
-                job_id,
-                device_code: code,
-                log_type: log_type.to_string(),
-                content: req.content,
-                created_at: now,
-            });
-        }
-        DataStore::Postgres(pool) => {
-            sqlx::query(
-                "INSERT INTO deployment_logs (job_id, device_code, log_type, content, created_at) VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(job_id)
-            .bind(&code)
-            .bind(log_type)
-            .bind(&req.content)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        }
-    }
+    append_job_log(&state.store, job_id, &code, log_type, &req.content).await?;
     Ok(admin_ok(serde_json::json!({ "ok": true }), "ok"))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct WolResultBody {
     pub id: i64,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub detail: String,
+    pub sent: Option<i32>,
+    #[serde(default)]
+    pub error: String,
 }
 
 pub async fn agent_wol_result(
@@ -410,28 +882,31 @@ pub async fn agent_wol_result(
     Json(req): Json<WolResultBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_machine_token(&state, &headers, None)?;
-    match &state.store {
-        DataStore::Memory(mem) => {
-            let mut ops = mem.it_ops.write().await;
-            if let Some(w) = ops.wol_logs.get_mut(&req.id) {
-                w.job_status = req.status.clone();
-                w.status = req.status.clone();
-                w.detail = req.detail.clone();
-                w.updated_at = Utc::now();
-            }
-        }
-        DataStore::Postgres(pool) => {
-            sqlx::query(
-                "UPDATE wol_logs SET job_status = $1, status = $1, detail = $2, updated_at = NOW() WHERE id = $3",
-            )
-            .bind(&req.status)
-            .bind(&req.detail)
-            .bind(req.id)
-            .execute(pool)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        }
-    }
+    let (resolved_status, resolved_detail) = if !req.status.trim().is_empty() {
+        (req.status.trim().to_string(), req.detail.clone())
+    } else if !req.error.trim().is_empty() || req.sent.unwrap_or(0) == 0 {
+        (
+            "failed".to_string(),
+            if req.error.trim().is_empty() {
+                "relay sent 0 packets".to_string()
+            } else {
+                req.error.trim().to_string()
+            },
+        )
+    } else {
+        (
+            "sent".to_string(),
+            format!("Relay sent {} magic packet(s)", req.sent.unwrap_or(0)),
+        )
+    };
+    apply_wol_result(
+        &state.store,
+        req.id,
+        &resolved_status,
+        req.sent,
+        &resolved_detail,
+    )
+    .await?;
     Ok(admin_ok(serde_json::json!({ "id": req.id }), "ok"))
 }
 
@@ -1165,6 +1640,7 @@ pub async fn create_job(
         "package_id": pkg.id,
         "file_name": pkg.file_name,
         "sha256": pkg.sha256,
+        "download_url": format!("/api/agent/deployment/packages/{}/download", pkg.id),
         "install_command": pkg.install_command,
     });
     let mut pushed = 0usize;
@@ -1558,7 +2034,82 @@ pub async fn retry_job(
     RequireAuth(claims): RequireAuth,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    set_job_status(&state, claims.sub, id, "running").await
+    require_perm(&state, claims.sub, Permission::JobsManage).await?;
+    let (pkg_id, target_codes) = match &state.store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            let job = ops
+                .deployment_jobs
+                .get_mut(&id)
+                .ok_or_else(|| AppError::NotFound("job not found".to_string()))?;
+            job.status = "running".to_string();
+            job.updated_at = Utc::now();
+            let pid = job.package_id;
+            let mut codes = Vec::new();
+            for r in ops
+                .deployment_results
+                .values_mut()
+                .filter(|r| r.job_id == id)
+            {
+                if matches!(r.status.as_str(), "failed" | "cancelled") {
+                    r.status = "pending".to_string();
+                    r.retry_count += 1;
+                    codes.push(r.device_code.clone());
+                }
+            }
+            for t in ops.deployment_targets.iter_mut().filter(|t| t.job_id == id) {
+                if codes.contains(&t.device_code) {
+                    t.status = "pending".to_string();
+                }
+            }
+            (pid, codes)
+        }
+        DataStore::Postgres(pool) => {
+            let pkg_id: i64 = sqlx::query_scalar(
+                "UPDATE deployment_jobs SET status = 'running', updated_at = NOW() WHERE id = $1 RETURNING package_id",
+            )
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .ok_or_else(|| AppError::NotFound("job not found".to_string()))?;
+            let codes: Vec<String> = sqlx::query_scalar(
+                "UPDATE deployment_results SET status = 'pending', retry_count = retry_count + 1 WHERE job_id = $1 AND status IN ('failed','cancelled') RETURNING device_code",
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            for code in &codes {
+                let _ = sqlx::query(
+                    "UPDATE deployment_targets SET status = 'pending' WHERE job_id = $1 AND device_code = $2",
+                )
+                .bind(id)
+                .bind(code)
+                .execute(pool)
+                .await;
+            }
+            (pkg_id, codes)
+        }
+    };
+    if let Ok(pkg) = load_package(&state.store, pkg_id).await {
+        let push_msg = serde_json::json!({
+            "type": "deployment_job",
+            "job_id": id,
+            "package_id": pkg.id,
+            "file_name": pkg.file_name,
+            "sha256": pkg.sha256,
+            "download_url": format!("/api/agent/deployment/packages/{}/download", pkg.id),
+            "install_command": pkg.install_command,
+        });
+        for code in &target_codes {
+            state.agent_hub.push_json(code, &push_msg);
+        }
+    }
+    Ok(admin_ok(
+        serde_json::json!({ "id": id, "status": "running", "retried": target_codes.len() }),
+        "ok",
+    ))
 }
 
 async fn set_job_status(
@@ -1611,12 +2162,24 @@ pub async fn retry_job_device(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::JobsManage).await?;
     let code = validate_safe_device_code(&req.device_id)?;
-    match &state.store {
+    let pkg_id: Option<i64> = match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
             if let Some(res) = ops.deployment_results.get_mut(&(id, code.clone())) {
                 res.status = "pending".to_string();
                 res.retry_count += 1;
+            }
+            for t in ops.deployment_targets.iter_mut() {
+                if t.job_id == id && t.device_code == code {
+                    t.status = "pending".to_string();
+                }
+            }
+            if let Some(job) = ops.deployment_jobs.get_mut(&id) {
+                job.status = "running".to_string();
+                job.updated_at = Utc::now();
+                Some(job.package_id)
+            } else {
+                None
             }
         }
         DataStore::Postgres(pool) => {
@@ -1628,7 +2191,38 @@ pub async fn retry_job_device(
             .execute(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
+            let _ = sqlx::query(
+                "UPDATE deployment_targets SET status = 'pending' WHERE job_id = $1 AND device_code = $2",
+            )
+            .bind(id)
+            .bind(&code)
+            .execute(pool)
+            .await;
+            sqlx::query_scalar::<_, i64>(
+                "UPDATE deployment_jobs SET status = 'running', updated_at = NOW() WHERE id = $1 RETURNING package_id",
+            )
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
         }
+    };
+    if let Some(pid) = pkg_id
+        && let Ok(pkg) = load_package(&state.store, pid).await
+    {
+        state.agent_hub.push_json(
+            &code,
+            &serde_json::json!({
+                "type": "deployment_job",
+                "job_id": id,
+                "package_id": pkg.id,
+                "file_name": pkg.file_name,
+                "sha256": pkg.sha256,
+                "download_url": format!("/api/agent/deployment/packages/{}/download", pkg.id),
+                "install_command": pkg.install_command,
+            }),
+        );
     }
     Ok(admin_ok(
         serde_json::json!({ "job_id": id, "device_code": code }),
@@ -1666,6 +2260,8 @@ pub struct WolRequestBody {
     #[serde(default)]
     pub macs: Vec<String>,
     #[serde(default)]
+    pub custom_mac: Option<String>,
+    #[serde(default)]
     pub subnet: String,
 }
 
@@ -1677,16 +2273,36 @@ pub async fn trigger_wol(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let code = validate_safe_device_code(&id)?;
     let req = body.map(|b| b.0).unwrap_or_default();
-    let rec = dispatch_wol(
-        &state,
-        claims.sub,
-        claims.dev,
-        &code,
-        &req.macs,
-        &req.subnet,
-    )
-    .await?;
-    Ok(admin_ok(rec, "wol dispatched"))
+    let mut macs = req.macs;
+    if let Some(cm) = req.custom_mac.map(|s| s.trim().to_string())
+        && !cm.is_empty()
+        && !macs.iter().any(|m| m.eq_ignore_ascii_case(&cm))
+    {
+        macs.push(cm);
+    }
+    let rec = dispatch_wol(&state, claims.sub, claims.dev, &code, &macs, &req.subnet).await?;
+    let macs_arr: Vec<String> = rec
+        .macs
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Ok(admin_ok(
+        serde_json::json!({
+            "id": rec.id,
+            "device_code": rec.device_code,
+            "hostname": rec.hostname,
+            "macs": macs_arr,
+            "subnet": rec.subnet,
+            "status": rec.status,
+            "relay_device_code": rec.relay_device_code,
+            "relay_device_id": rec.relay_device_code,
+            "relay_status": rec.relay_status,
+            "sent_count": rec.sent_count,
+        }),
+        "wol dispatched",
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1701,11 +2317,32 @@ pub async fn trigger_bulk_wol(
     Json(req): Json<BulkWolRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let mut results = Vec::new();
+    let mut mac_count = 0usize;
+    let mut sent_count = 0usize;
     for raw in &req.device_codes {
         let code = validate_safe_device_code(raw)?;
-        results.push(dispatch_wol(&state, claims.sub, claims.dev, &code, &[], "").await?);
+        let rec = dispatch_wol(&state, claims.sub, claims.dev, &code, &[], "").await?;
+        let mc = rec
+            .macs
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .count();
+        mac_count += mc;
+        if rec.status == "dispatched" {
+            sent_count += mc.max(1);
+        }
+        results.push(rec);
     }
-    Ok(admin_ok(results, "bulk wol dispatched"))
+    Ok(admin_ok(
+        serde_json::json!({
+            "device_count": results.len(),
+            "mac_count": mac_count,
+            "sent_count": sent_count,
+            "results": results,
+        }),
+        "bulk wol dispatched",
+    ))
 }
 
 async fn dispatch_wol(
@@ -1717,19 +2354,78 @@ async fn dispatch_wol(
     subnet: &str,
 ) -> Result<WolLogRecord, AppError> {
     let access = require_perm(state, actor_id, Permission::DevicesControl).await?;
-    let relay = state.agent_hub.pick_online_relay(Some(device_code));
-    let relay_status = if relay.is_some() {
+    let (target_hostname, target_ip, net_info) = match &state.store {
+        DataStore::Memory(mem) => mem
+            .get_managed_device(device_code)
+            .await
+            .map(|d| (d.hostname, d.ip_address, d.network_info))
+            .unwrap_or_else(|| (String::new(), String::new(), serde_json::json!([]))),
+        DataStore::Postgres(pool) => sqlx::query(
+            "SELECT hostname, ip_address, network_info FROM devices WHERE device_code = $1",
+        )
+        .bind(device_code)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| {
+            (
+                r.get("hostname"),
+                r.get("ip_address"),
+                r.get("network_info"),
+            )
+        })
+        .unwrap_or_else(|| (String::new(), String::new(), serde_json::json!([]))),
+    };
+
+    let mut resolved_macs: Vec<String> = macs
+        .iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    if resolved_macs.is_empty() {
+        resolved_macs = extract_macs_from_network_info(&net_info);
+    }
+
+    let resolved_subnet = if !subnet.trim().is_empty() {
+        subnet.trim().to_string()
+    } else {
+        super::hub::extract_subnet_key(&target_ip)
+            .or_else(|| {
+                extract_first_ipv4_from_network_info(&net_info)
+                    .and_then(|ip| super::hub::extract_subnet_key(&ip))
+            })
+            .unwrap_or_default()
+    };
+
+    let relays = state.agent_hub.pick_subnet_relays(
+        (!resolved_subnet.is_empty()).then_some(resolved_subnet.as_str()),
+        Some(device_code),
+        2,
+    );
+    let primary_relay = relays.first();
+    let relay_status = if primary_relay.is_some() {
         "found_ws"
     } else {
         "no_relay_found"
     };
-    let status = if relay.is_some() {
+    let status = if primary_relay.is_some() {
         "dispatched"
     } else {
         "queued"
     };
+    let relay_code = primary_relay
+        .map(|r| r.device_code.clone())
+        .unwrap_or_default();
+    let relay_hostname = primary_relay
+        .map(|r| r.hostname.clone())
+        .unwrap_or_default();
+    let relay_ip = primary_relay
+        .map(|r| r.ip_address.clone())
+        .unwrap_or_default();
+
     let now = Utc::now();
-    let macs_str = macs.join(",");
+    let macs_str = resolved_macs.join(",");
     let rec = match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
@@ -1741,13 +2437,13 @@ async fn dispatch_wol(
                 operator_user_id: Some(actor_id),
                 operator_name: access.full_name.clone(),
                 device_code: device_code.to_string(),
-                hostname: String::new(),
+                hostname: target_hostname.clone(),
                 macs: macs_str.clone(),
-                subnet: subnet.to_string(),
+                subnet: resolved_subnet.clone(),
                 job_status: status.to_string(),
-                relay_device_code: relay.clone().unwrap_or_default(),
-                relay_hostname: String::new(),
-                relay_ip: String::new(),
+                relay_device_code: relay_code.clone(),
+                relay_hostname: relay_hostname.clone(),
+                relay_ip: relay_ip.clone(),
                 relay_status: relay_status.to_string(),
                 method: "relay_ws".to_string(),
                 sent_count: 0,
@@ -1764,17 +2460,20 @@ async fn dispatch_wol(
         }
         DataStore::Postgres(pool) => {
             let id: i64 = sqlx::query_scalar(
-                r#"INSERT INTO wol_logs (sender_id, operator_user_id, operator_name, device_code, macs, subnet, job_status, relay_device_code, relay_status, method, status, boot_status, created_at, updated_at)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'relay_ws',$7,'pending',$10,$10) RETURNING id"#,
+                r#"INSERT INTO wol_logs (sender_id, operator_user_id, operator_name, device_code, hostname, macs, subnet, job_status, relay_device_code, relay_hostname, relay_ip, relay_status, method, status, boot_status, created_at, updated_at)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'relay_ws',$8,'pending',$13,$13) RETURNING id"#,
             )
             .bind(actor_id.to_string())
             .bind(actor_id)
             .bind(&access.full_name)
             .bind(device_code)
+            .bind(&target_hostname)
             .bind(&macs_str)
-            .bind(subnet)
+            .bind(&resolved_subnet)
             .bind(status)
-            .bind(relay.as_deref().unwrap_or(""))
+            .bind(&relay_code)
+            .bind(&relay_hostname)
+            .bind(&relay_ip)
             .bind(relay_status)
             .bind(now)
             .fetch_one(pool)
@@ -1787,13 +2486,13 @@ async fn dispatch_wol(
                 operator_user_id: Some(actor_id),
                 operator_name: access.full_name.clone(),
                 device_code: device_code.to_string(),
-                hostname: String::new(),
+                hostname: target_hostname,
                 macs: macs_str,
-                subnet: subnet.to_string(),
+                subnet: resolved_subnet,
                 job_status: status.to_string(),
-                relay_device_code: relay.clone().unwrap_or_default(),
-                relay_hostname: String::new(),
-                relay_ip: String::new(),
+                relay_device_code: relay_code,
+                relay_hostname,
+                relay_ip,
                 relay_status: relay_status.to_string(),
                 method: "relay_ws".to_string(),
                 sent_count: 0,
@@ -1807,14 +2506,14 @@ async fn dispatch_wol(
             }
         }
     };
-    if let Some(ref relay_code) = relay {
+    for relay in &relays {
         state.agent_hub.push_json(
-            relay_code,
+            &relay.device_code,
             &serde_json::json!({
                 "type": "wol_job",
                 "id": rec.id,
                 "target_device_code": device_code,
-                "macs": macs,
+                "macs": resolved_macs,
             }),
         );
     }
@@ -1828,7 +2527,7 @@ async fn dispatch_wol(
         AuditOutcome::Success,
         "device",
         None,
-        serde_json::json!({ "wol_id": rec.id, "device_code": device_code, "relay_status": relay_status }),
+        serde_json::json!({ "wol_id": rec.id, "device_code": device_code, "relay_status": relay_status, "mac_count": resolved_macs.len() }),
     )
     .await;
     Ok(rec)
@@ -1918,8 +2617,9 @@ pub async fn wol_coverage(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::DevicesView).await?;
     let online_relays = state.agent_hub.online_device_codes().len();
+    let subnets = state.agent_hub.subnet_coverage();
     Ok(admin_ok(
-        serde_json::json!({ "online_relays": online_relays }),
+        serde_json::json!({ "online_relays": online_relays, "subnets": subnets }),
         "ok",
     ))
 }

@@ -16,7 +16,21 @@ abstract interface class DesktopSystemPlatformAdapter {
 
   Future<bool> getLaunchAtStartup();
 
-  Future<void> showWindow();
+  Future<void> showWindow({bool urgent = false});
+
+  Future<void> flashWindow(bool start);
+
+  Future<void> setFullscreen(bool enabled);
+
+  Future<void> showTrayBalloon({
+    required String title,
+    required String message,
+    bool playSound = false,
+  });
+
+  Future<bool> startNativeRingtone();
+
+  Future<void> stopNativeRingtone();
 
   Future<void> hideToTray();
 
@@ -98,9 +112,66 @@ final class MethodChannelDesktopSystemAdapter
   }
 
   @override
-  Future<void> showWindow() async {
+  Future<void> showWindow({bool urgent = false}) async {
     try {
-      await _channel.invokeMethod<void>('showWindow');
+      await _channel.invokeMethod<void>(
+        'showWindow',
+        <String, Object>{'urgent': urgent},
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> flashWindow(bool start) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'flashWindow',
+        <String, Object>{'start': start},
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setFullscreen(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setFullscreen',
+        <String, Object>{'enabled': enabled},
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> showTrayBalloon({
+    required String title,
+    required String message,
+    bool playSound = false,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'showTrayBalloon',
+        <String, Object>{
+          'title': title,
+          'message': message,
+          'playSound': playSound,
+        },
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<bool> startNativeRingtone() async {
+    try {
+      return await _channel.invokeMethod<bool>('startRingtone') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> stopNativeRingtone() async {
+    try {
+      await _channel.invokeMethod<void>('stopRingtone');
     } catch (_) {}
   }
 
@@ -172,7 +243,26 @@ final class NoopDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
   Future<bool> getLaunchAtStartup() async => false;
 
   @override
-  Future<void> showWindow() async {}
+  Future<void> showWindow({bool urgent = false}) async {}
+
+  @override
+  Future<void> flashWindow(bool start) async {}
+
+  @override
+  Future<void> setFullscreen(bool enabled) async {}
+
+  @override
+  Future<void> showTrayBalloon({
+    required String title,
+    required String message,
+    bool playSound = false,
+  }) async {}
+
+  @override
+  Future<bool> startNativeRingtone() async => false;
+
+  @override
+  Future<void> stopNativeRingtone() async {}
 
   @override
   Future<void> hideToTray() async {}
@@ -242,7 +332,26 @@ class DesktopSystemService {
 
   Future<bool> getLaunchAtStartup() => _adapter.getLaunchAtStartup();
 
-  Future<void> showWindow() => _adapter.showWindow();
+  Future<void> showWindow({bool urgent = false}) =>
+      _adapter.showWindow(urgent: urgent);
+
+  Future<void> flashWindow(bool start) => _adapter.flashWindow(start);
+
+  Future<void> setFullscreen(bool enabled) => _adapter.setFullscreen(enabled);
+
+  Future<void> showTrayBalloon({
+    required String title,
+    required String message,
+    bool playSound = false,
+  }) => _adapter.showTrayBalloon(
+    title: title,
+    message: message,
+    playSound: playSound,
+  );
+
+  Future<bool> startNativeRingtone() => _adapter.startNativeRingtone();
+
+  Future<void> stopNativeRingtone() => _adapter.stopNativeRingtone();
 
   Future<void> hideToTray() => _adapter.hideToTray();
 

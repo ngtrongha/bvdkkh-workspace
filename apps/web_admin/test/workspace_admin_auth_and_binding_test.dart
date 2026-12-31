@@ -212,4 +212,114 @@ void main() {
       throwsA(isA<DioException>()),
     );
   });
+
+  test(
+      'DeviceRepository.requestSessionToken uses /api/v1 canonical schema and maps response fields',
+      () async {
+    final captured = <Map<String, dynamic>>[];
+    final client = DioClient(
+      baseUrl: internalApiOrigin,
+      interceptor: AuthInterceptor(initialToken: 'tok-tech'),
+    );
+    client.dio.httpClientAdapter = _MemoryAdapter((options) async {
+      captured.add({
+        'path': options.path,
+        'data': Map<String, dynamic>.from(options.data as Map),
+      });
+      return ResponseBody.fromString(
+        jsonEncode({
+          'session_id': 'sess-abc',
+          'target_device_code': '123456789',
+          'relay_token': 'ed25519-relay-jwt',
+          'relay_ws_url': 'wss://172.16.3.28/ws/bvdkkh',
+          'expires_in_seconds': 60,
+          'is_vip_target': true,
+          'device_password': 'pw-1',
+        }),
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json']
+        },
+      );
+    });
+
+    final repo = DeviceRepository(client);
+    final resDesktop = await repo.requestSessionToken('123 456 789');
+    final resFile =
+        await repo.requestSessionToken('123456789', mode: 'file_transfer');
+
+    expect(captured.length, 2);
+    expect(captured[0]['path'], '/api/v1/remote/session-token');
+    expect(captured[0]['data'], {
+      'target': {'kind': 'device_code', 'device_code': '123456789'},
+      'mode': 'desktop',
+    });
+    expect(captured[1]['data'], {
+      'target': {'kind': 'device_code', 'device_code': '123456789'},
+      'mode': 'file',
+    });
+
+    expect(resDesktop['denied'], isFalse);
+    expect(resDesktop['session_id'], 'sess-abc');
+    expect(resDesktop['session_token'], 'ed25519-relay-jwt');
+    expect(resDesktop['relay_token'], 'ed25519-relay-jwt');
+    expect(resDesktop['relay_ws_url'], 'wss://172.16.3.28/ws/bvdkkh');
+    expect(resDesktop['is_vip'], isTrue);
+    expect(resDesktop['auto_auth_allowed'], isTrue);
+    expect(resDesktop['device_password'], 'pw-1');
+    expect(resDesktop['endpoints'], {'lan_ws': 'wss://172.16.3.28/ws/bvdkkh'});
+    expect(resDesktop['expires_at'], isA<int>());
+    expect(resFile['denied'], isFalse);
+  });
+
+  test(
+      'DeviceRepository.requestSessionToken fails closed and unwraps nested AppError JSON',
+      () async {
+    int nextStatus = 403;
+    String nextBody = jsonEncode({
+      'error': {
+        'code': 'forbidden',
+        'message': 'not authorized to control target device',
+      },
+    });
+    final client = DioClient(
+      baseUrl: internalApiOrigin,
+      interceptor: AuthInterceptor(initialToken: 'tok-tech'),
+    );
+    client.dio.httpClientAdapter = _MemoryAdapter((options) async {
+      return ResponseBody.fromString(
+        nextBody,
+        nextStatus,
+        headers: {
+          Headers.contentTypeHeader: ['application/json']
+        },
+      );
+    });
+
+    final repo = DeviceRepository(client);
+    final forbidden = await repo.requestSessionToken('123456789');
+    expect(forbidden['denied'], isTrue);
+    expect(forbidden['status_code'], 403);
+    expect(forbidden['message'], 'not authorized to control target device');
+    expect(forbidden['session_token'], isNull);
+
+    nextStatus = 404;
+    nextBody = jsonEncode({});
+    final notFound = await repo.requestSessionToken('999999999');
+    expect(notFound['denied'], isTrue);
+    expect(notFound['status_code'], 404);
+    expect(notFound['message'], 'Không tìm thấy thiết bị trên máy chủ');
+    expect(notFound['session_token'], isNull);
+
+    nextStatus = 200;
+    nextBody = jsonEncode({
+      'session_id': 'sess-empty',
+      'target_device_code': '123456789',
+    });
+    final missingToken = await repo.requestSessionToken('123456789');
+    expect(missingToken['denied'], isTrue);
+    expect(missingToken['status_code'], 500);
+    expect(missingToken['message'], 'Phản hồi thiếu relay_token');
+    expect(missingToken['session_token'], isNull);
+  });
 }

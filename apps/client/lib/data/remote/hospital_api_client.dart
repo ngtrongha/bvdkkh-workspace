@@ -108,12 +108,14 @@ class ServerHealthReport {
 
 class CallTokenPayload {
   const CallTokenPayload({
+    this.callId,
     required this.livekitUrl,
     required this.roomName,
     required this.token,
     this.iceServers = const <Map<String, dynamic>>[],
   });
 
+  final String? callId;
   final String livekitUrl;
   final String roomName;
   final String token;

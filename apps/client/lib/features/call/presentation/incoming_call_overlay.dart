@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
+import '../../../core/services/desktop_system_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/models/call_models.dart';
 import '../providers/call_providers.dart';
@@ -19,6 +21,7 @@ class IncomingCallOverlay extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final callState = ref.watch(callControllerProvider);
     final expanded = useState(false);
+    final fullscreen = useState(false);
 
     useEffect(() {
       if (callState is CallConnected &&
@@ -27,6 +30,7 @@ class IncomingCallOverlay extends HookConsumerWidget {
         expanded.value = true;
       } else if (callState is CallIdle) {
         expanded.value = false;
+        fullscreen.value = false;
       }
       return null;
     }, [
@@ -34,6 +38,16 @@ class IncomingCallOverlay extends HookConsumerWidget {
       callState is CallIdle,
       callState is CallConnected ? callState.sharingScreen : false,
     ]);
+
+    useEffect(() {
+      final isFs = fullscreen.value;
+      unawaited(ref.read(desktopSystemServiceProvider).setFullscreen(isFs));
+      return () {
+        if (isFs) {
+          unawaited(ref.read(desktopSystemServiceProvider).setFullscreen(false));
+        }
+      };
+    }, [fullscreen.value]);
 
     return switch (callState) {
       CallIdle() => const SizedBox.shrink(),
@@ -134,7 +148,16 @@ class IncomingCallOverlay extends HookConsumerWidget {
       CallConnected() => _ConnectedCallWindow(
         state: callState,
         expanded: expanded.value,
+        fullscreen: fullscreen.value,
         onToggleExpanded: () => expanded.value = !expanded.value,
+        onToggleFullscreen: () {
+          final next = !fullscreen.value;
+          fullscreen.value = next;
+          if (next) {
+            expanded.value = true;
+          }
+        },
+        onExitFullscreen: () => fullscreen.value = false,
       ),
     };
   }
@@ -144,12 +167,18 @@ class _ConnectedCallWindow extends HookConsumerWidget {
   const _ConnectedCallWindow({
     required this.state,
     required this.expanded,
+    required this.fullscreen,
     required this.onToggleExpanded,
+    required this.onToggleFullscreen,
+    required this.onExitFullscreen,
   });
 
   final CallConnected state;
   final bool expanded;
+  final bool fullscreen;
   final VoidCallback onToggleExpanded;
+  final VoidCallback onToggleFullscreen;
+  final VoidCallback onExitFullscreen;
 
   String _formatElapsed(Duration d) {
     final mm = d.inMinutes.remainder(60).toString().padLeft(2, '0');
@@ -216,9 +245,286 @@ class _ConnectedCallWindow extends HookConsumerWidget {
         localScreenTrack != null;
     final lk.VideoTrack? pipTrack =
         localCameraTrack ?? (hasRemoteVideo ? localScreenTrack : null);
-    final showVideoStage = expanded || hasRemoteVideo || localScreenTrack != null;
+    final showVideoStage =
+        fullscreen || expanded || hasRemoteVideo || localScreenTrack != null;
 
     final elapsed = nowTick.value.difference(state.connectedAt);
+
+    Future<void> handleScreenShareTap() async {
+      final notifier = ref.read(callControllerProvider.notifier);
+      if (state.sharingScreen) {
+        await notifier.setScreenShare(enabled: false);
+        return;
+      }
+      String? sourceId;
+      if (!kIsWeb &&
+          (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+        final picked = await showScreenSharePickerDialog(context);
+        if (picked == null) return;
+        sourceId = picked.id;
+      }
+      await notifier.setScreenShare(enabled: true, sourceId: sourceId);
+    }
+
+    Widget buildVideoStage({
+      required double pipWidth,
+      required double pipHeight,
+      double? fixedHeight,
+    }) {
+      return GestureDetector(
+        onDoubleTap: onToggleFullscreen,
+        child: Container(
+          height: fixedHeight,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A162B),
+            borderRadius: BorderRadius.circular(fullscreen ? 0 : 12),
+            border: fullscreen
+                ? null
+                : Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (mainTrack != null)
+                lk.VideoTrackRenderer(
+                  mainTrack,
+                  fit: mainIsScreenShare
+                      ? lk.VideoViewFit.contain
+                      : lk.VideoViewFit.cover,
+                )
+              else
+                const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.videocam_outlined,
+                        size: 32,
+                        color: AppTheme.onRailMuted,
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'Chưa có luồng video từ đầu bên kia',
+                        style: TextStyle(
+                          color: AppTheme.onRailMuted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (isShowingOwnScreen)
+                Positioned(
+                  left: 12,
+                  top: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.railNavy.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.2),
+                      ),
+                    ),
+                    child: const Text(
+                      'Đang chia sẻ màn hình của bạn',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              if (pipTrack != null)
+                Positioned(
+                  right: 12,
+                  bottom: 12,
+                  width: pipWidth,
+                  height: pipHeight,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: lk.VideoTrackRenderer(pipTrack),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (fullscreen) {
+      return Positioned.fill(
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): onExitFullscreen,
+          },
+          child: Focus(
+            autofocus: true,
+            child: ColoredBox(
+              color: const Color(0xFF060E1D),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 12,
+                      ),
+                      color: AppTheme.railNavy,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.verified_user_outlined,
+                            color: AppTheme.leafGreen,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  state.peerName,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  'LiveKit LAN • ${state.participantCount} người • ${_formatElapsed(elapsed)}${state.statusMessage != null && state.statusMessage!.isNotEmpty ? " • ${state.statusMessage!}" : ""}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.tabular(
+                                    TextStyle(
+                                      color: state.statusMessage != null &&
+                                              (state.statusMessage!
+                                                      .startsWith('Không') ||
+                                                  state.statusMessage!
+                                                      .startsWith('Lỗi'))
+                                          ? const Color(0xFFFCA5A5)
+                                          : AppTheme.onRailMuted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('call_fullscreen_btn'),
+                            tooltip: 'Thoát toàn màn hình (Esc)',
+                            onPressed: onToggleFullscreen,
+                            color: Colors.white,
+                            icon: const Icon(Icons.fullscreen_exit_outlined),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: buildVideoStage(pipWidth: 220, pipHeight: 140),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 14,
+                      ),
+                      color: AppTheme.railNavy,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          IconButton.filledTonal(
+                            tooltip: state.muted ? 'Bật micro' : 'Tắt micro',
+                            onPressed: () => ref
+                                .read(callControllerProvider.notifier)
+                                .toggleMute(),
+                            icon: Icon(
+                              state.muted
+                                  ? Icons.mic_off_outlined
+                                  : Icons.mic_outlined,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          IconButton.filledTonal(
+                            tooltip:
+                                state.cameraOff ? 'Bật camera' : 'Tắt camera',
+                            onPressed: () => ref
+                                .read(callControllerProvider.notifier)
+                                .toggleCamera(),
+                            icon: Icon(
+                              state.cameraOff
+                                  ? Icons.videocam_off_outlined
+                                  : Icons.videocam_outlined,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          IconButton.filledTonal(
+                            tooltip: state.sharingScreen
+                                ? 'Dừng chia sẻ màn hình'
+                                : 'Chia sẻ màn hình',
+                            style: state.sharingScreen
+                                ? IconButton.styleFrom(
+                                    backgroundColor: AppTheme.primaryBlue,
+                                    foregroundColor: Colors.white,
+                                  )
+                                : null,
+                            onPressed: handleScreenShareTap,
+                            icon: const Icon(
+                              Icons.screen_share_outlined,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          IconButton.filledTonal(
+                            tooltip: 'Thoát toàn màn hình (Esc)',
+                            onPressed: onExitFullscreen,
+                            icon: const Icon(
+                              Icons.fullscreen_exit_outlined,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 20),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.crimsonUrgent,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () => ref
+                                .read(callControllerProvider.notifier)
+                                .endCall(),
+                            icon: const Icon(Icons.call_end_outlined, size: 18),
+                            label: const Text('Kết thúc'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Positioned(
       right: 24,
@@ -280,6 +586,20 @@ class _ConnectedCallWindow extends HookConsumerWidget {
                           : Icons.open_in_full_outlined,
                     ),
                   ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: const Key('call_fullscreen_btn'),
+                    tooltip: 'Toàn màn hình',
+                    onPressed: onToggleFullscreen,
+                    color: AppTheme.onRailMuted,
+                    iconSize: 18,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    icon: const Icon(Icons.fullscreen_outlined),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -309,93 +629,10 @@ class _ConnectedCallWindow extends HookConsumerWidget {
               ],
               if (showVideoStage) ...[
                 const SizedBox(height: 12),
-                Container(
-                  height: 300,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0A162B),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.12),
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (mainTrack != null)
-                        lk.VideoTrackRenderer(
-                          mainTrack,
-                          fit: mainIsScreenShare
-                              ? lk.VideoViewFit.contain
-                              : lk.VideoViewFit.cover,
-                        )
-                      else
-                        const Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.videocam_outlined,
-                                size: 32,
-                                color: AppTheme.onRailMuted,
-                              ),
-                              SizedBox(height: 8),
-                              Text(
-                                'Chưa có luồng video từ đầu bên kia',
-                                style: TextStyle(
-                                  color: AppTheme.onRailMuted,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (isShowingOwnScreen)
-                        Positioned(
-                          left: 12,
-                          top: 12,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.railNavy.withValues(alpha: 0.85),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.2),
-                              ),
-                            ),
-                            child: const Text(
-                              'Đang chia sẻ màn hình của bạn',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (pipTrack != null)
-                        Positioned(
-                          right: 12,
-                          bottom: 12,
-                          width: 144,
-                          height: 100,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.25),
-                              ),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: lk.VideoTrackRenderer(pipTrack),
-                          ),
-                        ),
-                    ],
-                  ),
+                buildVideoStage(
+                  pipWidth: 144,
+                  pipHeight: 100,
+                  fixedHeight: 300,
                 ),
               ],
               const SizedBox(height: 16),
@@ -435,30 +672,7 @@ class _ConnectedCallWindow extends HookConsumerWidget {
                             foregroundColor: Colors.white,
                           )
                         : null,
-                    onPressed: () async {
-                      final notifier = ref.read(
-                        callControllerProvider.notifier,
-                      );
-                      if (state.sharingScreen) {
-                        await notifier.setScreenShare(enabled: false);
-                        return;
-                      }
-                      String? sourceId;
-                      if (!kIsWeb &&
-                          (Platform.isWindows ||
-                              Platform.isLinux ||
-                              Platform.isMacOS)) {
-                        final picked = await showScreenSharePickerDialog(
-                          context,
-                        );
-                        if (picked == null) return;
-                        sourceId = picked.id;
-                      }
-                      await notifier.setScreenShare(
-                        enabled: true,
-                        sourceId: sourceId,
-                      );
-                    },
+                    onPressed: handleScreenShareTap,
                     icon: const Icon(Icons.screen_share_outlined, size: 18),
                   ),
                   FilledButton.icon(

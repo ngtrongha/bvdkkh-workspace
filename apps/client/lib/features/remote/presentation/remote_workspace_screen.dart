@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -2240,7 +2241,7 @@ class _PeerContextMenu extends ConsumerWidget {
   }
 }
 
-class _ActiveRemoteViewerPane extends ConsumerWidget {
+class _ActiveRemoteViewerPane extends HookConsumerWidget {
   const _ActiveRemoteViewerPane({
     required this.session,
     required this.showFileTransfer,
@@ -2265,10 +2266,98 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
   final VoidCallback onToggleFitMode;
   final VoidCallback onOpenQuality;
 
+  Future<void> _saveScreenshot(
+    BuildContext context,
+    RemoteSessionController ctrl,
+  ) async {
+    final bytes = session.rgba;
+    if (bytes == null || session.width <= 0 || session.height <= 0) {
+      ctrl.setSessionNotification(
+        session.targetDeviceCode,
+        'Chưa có khung hình để chụp ảnh.',
+      );
+      return;
+    }
+    try {
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromPixels(
+        bytes,
+        session.width,
+        session.height,
+        ui.PixelFormat.rgba8888,
+        completer.complete,
+      );
+      final img = await completer.future;
+      final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
+      img.dispose();
+      if (byteData == null) {
+        throw StateError('PNG encoding failed');
+      }
+      final png = byteData.buffer.asUint8List();
+      final home =
+          Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+      final baseDir = (home != null && home.isNotEmpty)
+          ? Directory('$home${Platform.pathSeparator}Pictures${Platform.pathSeparator}BVDKKH-Workspace')
+          : Directory('${Directory.systemTemp.path}${Platform.pathSeparator}BVDKKH-Workspace');
+      await baseDir.create(recursive: true);
+      final stamp = DateTime.now()
+          .toIso8601String()
+          .replaceAll(':', '-')
+          .replaceAll('.', '-');
+      final filePath =
+          '${baseDir.path}${Platform.pathSeparator}remote_${session.targetDeviceCode}_$stamp.png';
+      await File(filePath).writeAsBytes(png);
+      ctrl.setSessionNotification(
+        session.targetDeviceCode,
+        'Đã lưu ảnh chụp màn hình: $filePath',
+      );
+    } catch (e) {
+      ctrl.setSessionNotification(
+        session.targetDeviceCode,
+        'Không thể lưu ảnh chụp màn hình: $e',
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hairline = RemoteStitchColors.hairlineOf(context);
     final ctrl = ref.read(remoteSessionProvider.notifier);
+    final whiteboardMode = useState(false);
+    final brushColor = useState<Color>(RemoteStitchColors.clinicalTeal);
+    final showChat = useState(false);
+    final seenChatCount = useState(session.chatMessages.length);
+    final chatCtrl = useTextEditingController();
+
+    useEffect(() {
+      if (showChat.value) {
+        seenChatCount.value = session.chatMessages.length;
+      }
+      return null;
+    }, [showChat.value, session.chatMessages.length]);
+
+    useEffect(() {
+      final note = session.notificationMessage;
+      if (note != null && note.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(note),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          ctrl.clearSessionNotification(session.targetDeviceCode);
+        });
+      }
+      return null;
+    }, [session.notificationMessage]);
+
+    final unreadChat = showChat.value
+        ? 0
+        : math.max(0, session.chatMessages.length - seenChatCount.value);
 
     return Column(
       children: [
@@ -2370,6 +2459,30 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
                 ),
               ),
               IconButton(
+                key: const Key('viewer-clipboard-sync-button'),
+                tooltip: 'Đồng bộ Clipboard tới máy đích',
+                icon: const Icon(Icons.content_paste_go_outlined, size: 18),
+                onPressed: () =>
+                    ctrl.syncClipboardNow(session.targetDeviceCode),
+              ),
+              IconButton(
+                key: const Key('viewer-keyboard-grab-toggle'),
+                tooltip: session.grabSystemKeys
+                    ? 'Đang khóa phím hệ thống (Win, Alt+Tab) cho máy từ xa'
+                    : 'Bật khóa phím hệ thống (Win, Alt+Tab) cho máy từ xa',
+                icon: Icon(
+                  session.grabSystemKeys
+                      ? Icons.keyboard_outlined
+                      : Icons.keyboard_hide_outlined,
+                  size: 18,
+                  color: session.grabSystemKeys
+                      ? RemoteStitchColors.clinicalTeal
+                      : null,
+                ),
+                onPressed: () =>
+                    ctrl.toggleGrabSystemKeys(session.targetDeviceCode),
+              ),
+              IconButton(
                 tooltip: session.audioMuted ? 'Bật âm thanh' : 'Tắt âm thanh',
                 icon: Icon(
                   session.audioMuted
@@ -2380,27 +2493,120 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
                 onPressed: () => ctrl.toggleMute(session.targetDeviceCode),
               ),
               IconButton(
+                key: const Key('viewer-whiteboard-toggle'),
+                tooltip: 'Bảng vẽ ghi chú',
+                icon: Icon(
+                  Icons.draw_outlined,
+                  size: 18,
+                  color: whiteboardMode.value
+                      ? RemoteStitchColors.clinicalTeal
+                      : null,
+                ),
+                onPressed: () => whiteboardMode.value = !whiteboardMode.value,
+              ),
+              IconButton(
+                key: const Key('viewer-screenshot-button'),
+                tooltip: 'Chụp ảnh màn hình',
+                icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                onPressed: () => _saveScreenshot(context, ctrl),
+              ),
+              IconButton(
+                key: const Key('viewer-chat-toggle'),
+                tooltip: 'Trò chuyện phiên',
+                icon: Badge(
+                  isLabelVisible: unreadChat > 0,
+                  label: Text('$unreadChat'),
+                  child: Icon(
+                    Icons.chat_outlined,
+                    size: 18,
+                    color: showChat.value
+                        ? RemoteStitchColors.clinicalTeal
+                        : null,
+                  ),
+                ),
+                onPressed: () => showChat.value = !showChat.value,
+              ),
+              IconButton(
                 tooltip: 'Truyền tệp tin',
                 icon: const Icon(Icons.folder_copy_outlined, size: 18),
                 onPressed: ctrl.toggleFileTransfer,
               ),
               PopupMenuButton<String>(
+                key: const Key('viewer-system-actions-menu'),
                 tooltip: 'Thao tác hệ thống',
-                icon: const Icon(Icons.keyboard_outlined, size: 18),
-                onSelected: (action) =>
-                    ctrl.sendSystemAction(session.targetDeviceCode, action),
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
+                icon: const Icon(Icons.more_horiz_outlined, size: 18),
+                onSelected: (action) async {
+                  if (action == 'block_input') {
+                    ctrl.toggleOption(
+                      session.targetDeviceCode,
+                      name: 'block_input',
+                      value: !session.blockInput,
+                    );
+                  } else if (action == 'shutdown_device') {
+                    final confirm = await showDialog<bool>(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        title: const Text('Xác nhận tắt nguồn'),
+                        content: Text(
+                          'Bạn có chắc chắn muốn tắt nguồn máy trạm ${session.displayName.isNotEmpty ? session.displayName : session.targetDeviceCode}?',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(dCtx).pop(false),
+                            child: const Text('Hủy'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: RemoteStitchColors.emergencyRed,
+                            ),
+                            onPressed: () => Navigator.of(dCtx).pop(true),
+                            child: const Text('Tắt nguồn'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true) {
+                      ctrl.sendSystemAction(
+                        session.targetDeviceCode,
+                        'shutdown_device',
+                      );
+                    }
+                  } else {
+                    ctrl.sendSystemAction(session.targetDeviceCode, action);
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
                     value: 'ctrl_alt_del',
                     child: Text('Gửi Ctrl+Alt+Del'),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 'lock_screen',
                     child: Text('Khóa màn hình máy đích'),
                   ),
+                  const PopupMenuItem(
+                    value: 'switch_windows_session',
+                    child: Text('Chuyển phiên Windows'),
+                  ),
                   PopupMenuItem(
+                    value: 'block_input',
+                    child: Text(
+                      session.blockInput
+                          ? 'Bỏ chặn chuột phím máy đích'
+                          : 'Chặn chuột phím máy đích',
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: 'elevate_direct',
+                    child: Text('Yêu cầu nâng quyền UAC'),
+                  ),
+                  const PopupMenuItem(
                     value: 'restart_device',
                     child: Text('Khởi động lại máy đích'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'shutdown_device',
+                    child: Text('Tắt nguồn máy đích'),
                   ),
                 ],
               ),
@@ -2417,6 +2623,79 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
             ],
           ),
         ),
+        if (whiteboardMode.value)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: RemoteStitchColors.surfaceOf(context),
+              border: Border(bottom: BorderSide(color: hairline)),
+            ),
+            child: Row(
+              children: [
+                const Text('Chế độ vẽ ghi chú', style: TextStyle(fontSize: 12)),
+                const SizedBox(width: 12),
+                for (final c in const [
+                  RemoteStitchColors.clinicalTeal,
+                  RemoteStitchColors.emergencyRed,
+                  Color(0xFFF59E0B),
+                  Colors.white,
+                ])
+                  GestureDetector(
+                    onTap: () => brushColor.value = c,
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      margin: const EdgeInsets.only(right: 8),
+                      decoration: BoxDecoration(
+                        color: c,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: brushColor.value == c
+                              ? Colors.black
+                              : Colors.black26,
+                          width: brushColor.value == c ? 2 : 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () =>
+                      ctrl.clearWhiteboard(session.targetDeviceCode),
+                  child: const Text('Xóa nét vẽ'),
+                ),
+              ],
+            ),
+          ),
+        if (session.uacActive)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.admin_panel_settings_outlined,
+                  size: 16,
+                  color: Color(0xFFD97706),
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Máy trạm đang hiển thị hộp thoại xác nhận quyền quản trị (UAC)',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+                FilledButton(
+                  onPressed: () => ctrl.sendSystemAction(
+                    session.targetDeviceCode,
+                    'elevate_direct',
+                  ),
+                  child: const Text('Nâng quyền'),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: Row(
             children: [
@@ -2425,8 +2704,154 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
                   session: session,
                   viewOnly: viewOnly,
                   viewMode: viewMode,
+                  whiteboardEnabled: whiteboardMode.value,
+                  activeBrushColor: brushColor.value,
                 ),
               ),
+              if (showChat.value)
+                Container(
+                  width: 280,
+                  decoration: BoxDecoration(
+                    color: RemoteStitchColors.surfaceOf(context),
+                    border: Border(left: BorderSide(color: hairline)),
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          border: Border(bottom: BorderSide(color: hairline)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.chat_outlined, size: 15),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                'Trò chuyện phiên',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.close, size: 16),
+                              onPressed: () => showChat.value = false,
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: session.chatMessages.isEmpty
+                            ? const Center(
+                                child: Text(
+                                  'Chưa có tin nhắn phiên.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.grey,
+                                  ),
+                                ),
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.all(10),
+                                itemCount: session.chatMessages.length,
+                                itemBuilder: (_, i) {
+                                  final m = session.chatMessages[i];
+                                  return Align(
+                                    alignment: m.isSelf
+                                        ? Alignment.centerRight
+                                        : Alignment.centerLeft,
+                                    child: Container(
+                                      margin: const EdgeInsets.only(bottom: 8),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: m.isSelf
+                                            ? RemoteStitchColors.clinicalTeal
+                                                  .withValues(alpha: 0.16)
+                                            : RemoteStitchColors.cardHeaderOf(
+                                                context,
+                                              ),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            m.sender,
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            m.text,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          border: Border(top: BorderSide(color: hairline)),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key('viewer-chat-input'),
+                                controller: chatCtrl,
+                                style: const TextStyle(fontSize: 12),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  hintText: 'Nhập tin nhắn...',
+                                  border: OutlineInputBorder(),
+                                  contentPadding: EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 8,
+                                  ),
+                                ),
+                                onSubmitted: (text) {
+                                  ctrl.sendSessionChat(
+                                    session.targetDeviceCode,
+                                    text,
+                                  );
+                                  chatCtrl.clear();
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            IconButton(
+                              key: const Key('viewer-chat-send'),
+                              icon: const Icon(Icons.send_outlined, size: 18),
+                              onPressed: () {
+                                ctrl.sendSessionChat(
+                                  session.targetDeviceCode,
+                                  chatCtrl.text,
+                                );
+                                chatCtrl.clear();
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (showFileTransfer)
                 RemoteFileTransferPane(
                   targetDeviceCode: session.targetDeviceCode,
@@ -2439,22 +2864,71 @@ class _ActiveRemoteViewerPane extends ConsumerWidget {
   }
 }
 
+class _WhiteboardPainter extends CustomPainter {
+  const _WhiteboardPainter({required this.strokes, required this.activePoints, required this.activeColor});
+
+  final List<RemoteWhiteboardStroke> strokes;
+  final List<Offset> activePoints;
+  final Color activeColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final s in strokes) {
+      if (s.points.length < 2) continue;
+      final paint = Paint()
+        ..color = Color(s.colorArgb)
+        ..strokeWidth = s.width
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      final path = Path()
+        ..moveTo(s.points.first[0] * size.width, s.points.first[1] * size.height);
+      for (final p in s.points.skip(1)) {
+        path.lineTo(p[0] * size.width, p[1] * size.height);
+      }
+      canvas.drawPath(path, paint);
+    }
+    if (activePoints.length >= 2) {
+      final paint = Paint()
+        ..color = activeColor
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      final path = Path()..moveTo(activePoints.first.dx, activePoints.first.dy);
+      for (final p in activePoints.skip(1)) {
+        path.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WhiteboardPainter oldDelegate) =>
+      oldDelegate.strokes != strokes ||
+      oldDelegate.activePoints != activePoints ||
+      oldDelegate.activeColor != activeColor;
+}
+
 class _RemoteCanvasView extends HookConsumerWidget {
   const _RemoteCanvasView({
     required this.session,
     required this.viewOnly,
     required this.viewMode,
+    this.whiteboardEnabled = false,
+    this.activeBrushColor = RemoteStitchColors.clinicalTeal,
   });
 
   final RemoteSessionTabState session;
   final bool viewOnly;
   final String viewMode;
+  final bool whiteboardEnabled;
+  final Color activeBrushColor;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final decoded = useState<ui.Image?>(null);
     final focusNode = useFocusNode();
     final lastButtons = useRef<int>(0);
+    final activeStroke = useState<List<Offset>>(const []);
     final trackpadSpeed = ref.watch(
       remoteClientPrefsProvider.select((p) => p.trackpadSpeed),
     );
@@ -2740,12 +3214,63 @@ class _RemoteCanvasView extends HookConsumerWidget {
             ),
           );
         },
-        child: RawImage(
-          image: decoded.value,
-          fit: fit,
-          filterQuality: FilterQuality.medium,
-          width: viewportSize.width,
-          height: viewportSize.height,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            RawImage(
+              image: decoded.value,
+              fit: fit,
+              filterQuality: FilterQuality.medium,
+              width: viewportSize.width,
+              height: viewportSize.height,
+            ),
+            if (session.whiteboardStrokes.isNotEmpty ||
+                activeStroke.value.isNotEmpty)
+              IgnorePointer(
+                child: CustomPaint(
+                  painter: _WhiteboardPainter(
+                    strokes: session.whiteboardStrokes,
+                    activePoints: activeStroke.value,
+                    activeColor: activeBrushColor,
+                  ),
+                ),
+              ),
+            if (whiteboardEnabled)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (d) => activeStroke.value = [d.localPosition],
+                onPanUpdate: (d) => activeStroke.value = [
+                  ...activeStroke.value,
+                  d.localPosition,
+                ],
+                onPanEnd: (_) {
+                  final pts = activeStroke.value;
+                  activeStroke.value = const [];
+                  if (pts.length >= 2 &&
+                      viewportSize.width > 0 &&
+                      viewportSize.height > 0) {
+                    final norm = pts
+                        .map(
+                          (o) => <double>[
+                            (o.dx / viewportSize.width).clamp(0.0, 1.0),
+                            (o.dy / viewportSize.height).clamp(0.0, 1.0),
+                          ],
+                        )
+                        .toList();
+                    ctrl.addWhiteboardStroke(
+                      session.targetDeviceCode,
+                      RemoteWhiteboardStroke(
+                        strokeId: DateTime.now().microsecondsSinceEpoch
+                            .toString(),
+                        colorArgb: activeBrushColor.toARGB32(),
+                        width: 3.0,
+                        points: norm,
+                      ),
+                    );
+                  }
+                },
+              ),
+          ],
         ),
       );
     }

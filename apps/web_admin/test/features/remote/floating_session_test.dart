@@ -16,6 +16,7 @@ import 'package:bvdkkh_workspace_admin/features/remote/presentation/bloc/remote_
 
 class _FakeDeviceRepository extends DeviceRepository {
   bool denyToken = false;
+  int requestTokenCalls = 0;
 
   _FakeDeviceRepository(super.client);
 
@@ -27,6 +28,7 @@ class _FakeDeviceRepository extends DeviceRepository {
     String deviceCode, {
     String mode = 'desktop',
   }) async {
+    requestTokenCalls++;
     if (denyToken) {
       return {
         'denied': true,
@@ -279,6 +281,48 @@ void main() {
       fakeRepo.denyToken = true;
       final manager = getIt<FloatingSessionManager>();
       await manager.openSession(peerId: '999000111', hostname: 'PC-DENY');
+      expect(manager.activeSessionCount, 0);
+    });
+
+    test('reuses preIssuedToken without calling requestSessionToken again',
+        () async {
+      final manager = getIt<FloatingSessionManager>();
+      fakeRepo.requestTokenCalls = 0;
+
+      final session = await manager.openSession(
+        peerId: '555666777',
+        hostname: 'PC-PREISSUED',
+        preIssuedToken: {
+          'denied': false,
+          'session_id': 'pre-sess-1',
+          'session_token': 'pre-jwt-1',
+          'auto_auth_allowed': true,
+          'endpoints': {'lan_ws': 'wss://172.16.3.28/ws/bvdkkh'},
+        },
+      );
+
+      expect(fakeRepo.requestTokenCalls, 0);
+      expect(manager.activeSessionCount, 1);
+      expect(session.peerId, '555666777');
+    });
+
+    test('closes session when preIssuedToken is denied without extra API call',
+        () async {
+      final manager = getIt<FloatingSessionManager>();
+      fakeRepo.requestTokenCalls = 0;
+
+      await manager.openSession(
+        peerId: '555666778',
+        hostname: 'PC-PRE-DENY',
+        preIssuedToken: {
+          'denied': true,
+          'status_code': 403,
+          'message': 'Forbidden',
+          'session_token': null,
+        },
+      );
+
+      expect(fakeRepo.requestTokenCalls, 0);
       expect(manager.activeSessionCount, 0);
     });
   });

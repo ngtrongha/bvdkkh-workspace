@@ -1010,6 +1010,13 @@ pub async fn activate(
     )
     .await;
 
+    crate::modules::access::notify_directory_updated(
+        &state,
+        Some(&[auth.department_id]),
+        "user_activated",
+    )
+    .await;
+
     Ok(Json(auth))
 }
 

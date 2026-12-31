@@ -1,17 +1,25 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/settings/providers/settings_providers.dart';
+import 'client_log_service.dart';
+import 'desktop_system_service.dart';
 
 /// Plays bundled hospital WAV sound effects and incoming call ringtones.
-/// Safe no-op in headless widget tests or devices without audio output.
+/// Uses Win32 `PlaySoundW` via [DesktopSystemService] on Windows desktop so
+/// ringtones sound reliably even while the window is hidden in the system tray.
 class SoundAlertService {
-  SoundAlertService();
+  SoundAlertService({DesktopSystemService? desktopSystem})
+    : _desktopSystem = desktopSystem;
 
+  final DesktopSystemService? _desktopSystem;
   AudioPlayer? _fxPlayer;
   AudioPlayer? _ringPlayer;
+  bool _nativeRingtoneActive = false;
   Timer? _urgentRepeatTimer;
   int _urgentRepeatCount = 0;
 
@@ -30,14 +38,6 @@ class SoundAlertService {
   AudioPlayer? _ensureFxPlayer() {
     try {
       return _fxPlayer ??= AudioPlayer();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  AudioPlayer? _ensureRingPlayer() {
-    try {
-      return _ringPlayer ??= AudioPlayer();
     } catch (_) {
       return null;
     }
@@ -75,21 +75,62 @@ class SoundAlertService {
 
   Future<void> startCallRingtone(AppSettings settings) async {
     if (!settings.callRingtoneEnabled) return;
+    await stopCallRingtone();
+
+    final useNativeWindows =
+        _desktopSystem != null &&
+        !kIsWeb &&
+        Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST');
+    if (useNativeWindows) {
+      try {
+        final started = await _desktopSystem.startNativeRingtone();
+        if (started) {
+          _nativeRingtoneActive = true;
+          return;
+        }
+      } catch (err) {
+        ClientLogService.instance.warn(
+          'sound',
+          'Native ringtone start failed, falling back to audioplayers',
+          error: err,
+        );
+      }
+    }
+
     try {
-      final player = _ensureRingPlayer();
-      if (player == null) return;
+      final player = AudioPlayer();
+      _ringPlayer = player;
       await player.setReleaseMode(ReleaseMode.loop);
       await player.setVolume(0.85);
       await player.play(AssetSource('sounds/call_ringtone.wav'));
-    } catch (_) {
-      // Ignore audio errors in headless/test environments
+    } catch (err) {
+      ClientLogService.instance.warn(
+        'sound',
+        'startCallRingtone failed',
+        error: err,
+      );
     }
   }
 
   Future<void> stopCallRingtone() async {
+    if (_nativeRingtoneActive || _desktopSystem != null) {
+      _nativeRingtoneActive = false;
+      try {
+        await _desktopSystem?.stopNativeRingtone();
+      } catch (_) {}
+    }
+    final player = _ringPlayer;
+    _ringPlayer = null;
+    if (player == null) return;
     try {
-      await _ringPlayer?.stop();
-      await _ringPlayer?.release();
+      await player.stop().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    try {
+      await player.release().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    try {
+      await player.dispose().timeout(const Duration(milliseconds: 500));
     } catch (_) {}
   }
 
@@ -97,20 +138,18 @@ class SoundAlertService {
   /// Windows Core Audio never holds stale playback handles after a call.
   Future<void> resetPlayers() async {
     stopUrgentRepeat();
+    await stopCallRingtone();
     final fx = _fxPlayer;
-    final ring = _ringPlayer;
     _fxPlayer = null;
-    _ringPlayer = null;
-    for (final player in [ring, fx]) {
-      if (player == null) continue;
+    if (fx != null) {
       try {
-        await player.stop();
+        await fx.stop();
       } catch (_) {}
       try {
-        await player.release();
+        await fx.release();
       } catch (_) {}
       try {
-        await player.dispose();
+        await fx.dispose();
       } catch (_) {}
     }
   }
@@ -123,24 +162,28 @@ class SoundAlertService {
       await player.setReleaseMode(ReleaseMode.stop);
       await player.setVolume(volume);
       await player.play(AssetSource(assetPath));
-    } catch (_) {
-      // Ignore audio errors in headless/test environments
+    } catch (err) {
+      ClientLogService.instance.warn(
+        'sound',
+        'Failed playing asset $assetPath',
+        error: err,
+      );
     }
   }
 
   Future<void> dispose() async {
     stopUrgentRepeat();
+    await stopCallRingtone();
     try {
       await _fxPlayer?.dispose();
-    } catch (_) {}
-    try {
-      await _ringPlayer?.dispose();
     } catch (_) {}
   }
 }
 
 final soundAlertServiceProvider = Provider<SoundAlertService>((ref) {
-  final service = SoundAlertService();
+  final service = SoundAlertService(
+    desktopSystem: ref.watch(desktopSystemServiceProvider),
+  );
   ref.onDispose(service.dispose);
   return service;
 });

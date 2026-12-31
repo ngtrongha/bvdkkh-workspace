@@ -85,6 +85,8 @@ final initialAuthSessionProvider = Provider<AuthSession?>((ref) => null);
 class AuthController extends Notifier<AuthSession> {
   String? _hydratedRestoredAccessToken;
   Completer<String?>? _refreshInFlight;
+  Future<void>? _directorySyncInFlight;
+  DateTime? _lastDirectorySyncAt;
   Timer? _tokenRefreshTimer;
 
   @override
@@ -192,11 +194,57 @@ class AuthController extends Notifier<AuthSession> {
     }
   }
 
+  /// Lightly refreshes departments & staff directory from the live server.
+  /// Single-flight and throttled to avoid redundant bursts.
+  Future<void> refreshDirectoryFromServer({bool force = false}) async {
+    if (!ref.mounted || !state.isLiveServerMode) return;
+    final token = state.accessToken;
+    if (token == null || token.isEmpty) return;
+
+    final inFlight = _directorySyncInFlight;
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final lastAt = _lastDirectorySyncAt;
+    if (!force &&
+        lastAt != null &&
+        DateTime.now().difference(lastAt) < const Duration(seconds: 2)) {
+      return;
+    }
+
+    final future = () async {
+      final prefs = ref.read(appPreferencesProvider);
+      final api = ref.read(hospitalApiClientProvider);
+      try {
+        await ref
+            .read(chatRepositoryProvider)
+            .syncDirectoryFromServer(
+              api: api,
+              baseUrl: prefs.lanServerUrl,
+              accessToken: token,
+            );
+      } catch (_) {
+        // Keep cached directory on transient network errors.
+      } finally {
+        _lastDirectorySyncAt = DateTime.now();
+      }
+    }();
+
+    _directorySyncInFlight = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_directorySyncInFlight, future)) {
+        _directorySyncInFlight = null;
+      }
+    }
+  }
+
   void _wireRealtimeCallbacks(
     RealtimeSyncService sync,
     HospitalApiClient api,
     String baseUrl,
-    String accessToken,
   ) {
     sync.onForceLogout = (reason) {
       if (ref.mounted) {
@@ -210,14 +258,19 @@ class AuthController extends Notifier<AuthSession> {
     api.onTokenExpiredRefresh = refreshAccessTokenSingleFlight;
     sync.onRefreshConversationsRequested = () async {
       if (!ref.mounted) return;
+      final freshToken = state.accessToken;
+      if (freshToken == null || freshToken.isEmpty) return;
       await ref
           .read(chatRepositoryProvider)
           .syncAllFromServer(
             api: api,
             baseUrl: baseUrl,
-            accessToken: accessToken,
+            accessToken: freshToken,
             currentUserId: state.user?.id,
           );
+    };
+    sync.onDirectoryRefreshRequested = (reason) {
+      return refreshDirectoryFromServer(force: reason != 'tab_focus');
     };
     sync.onPresenceChanged = (userId, presence) {
       if (!ref.mounted) return;
@@ -324,7 +377,7 @@ class AuthController extends Notifier<AuthSession> {
     );
 
     final sync = ref.read(realtimeSyncServiceProvider);
-    _wireRealtimeCallbacks(sync, api, baseUrl, accessToken);
+    _wireRealtimeCallbacks(sync, api, baseUrl);
 
     await ref
         .read(chatRepositoryProvider)

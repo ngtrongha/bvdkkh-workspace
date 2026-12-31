@@ -26,7 +26,9 @@ use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha1::Sha1;
-use shared_protocol::auth::{AuditCategory, AuditOutcome, AuditSeverity, Permission};
+use shared_protocol::auth::{
+    AuditCategory, AuditOutcome, AuditSeverity, Permission, can_control_device,
+};
 use sqlx::Row;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -98,6 +100,7 @@ fn parse_status_filter(raw: Option<&str>) -> Result<Option<DeviceStatusFilter>, 
 }
 
 struct DeviceListRow {
+    id: i64,
     device_code: String,
     machine_guid: String,
     hostname: String,
@@ -112,6 +115,8 @@ struct DeviceListRow {
     is_online: bool,
     is_vip: bool,
     disabled: bool,
+    is_accessible: bool,
+    authorized_user_ids: Vec<i64>,
     hardware_info: serde_json::Value,
     network_info: serde_json::Value,
     last_seen_at: Option<chrono::DateTime<Utc>>,
@@ -134,6 +139,7 @@ impl DeviceListRow {
 
     fn into_json(self) -> serde_json::Value {
         serde_json::json!({
+            "id": self.id,
             "device_code": self.device_code,
             "machine_guid": self.machine_guid,
             "hostname": self.hostname,
@@ -150,6 +156,8 @@ impl DeviceListRow {
             "is_online": self.is_online,
             "is_vip": self.is_vip,
             "disabled": self.disabled,
+            "is_accessible": self.is_accessible,
+            "authorized_user_ids": self.authorized_user_ids,
             "hardware_info": self.hardware_info,
             "network_info": self.network_info,
             "last_seen_at": self.last_seen_at,
@@ -159,6 +167,20 @@ impl DeviceListRow {
             "group_name": self.group_name,
         })
     }
+}
+
+fn synthetic_device_row_id(device_code: &str) -> i64 {
+    if let Ok(n) = device_code.trim().parse::<i64>()
+        && n > 0
+    {
+        return n;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in device_code.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    ((h & 0x7FFF_FFFF_FFFF_FFFF) as i64).max(1)
 }
 
 fn resolve_device_groups(
@@ -186,7 +208,11 @@ pub async fn list_devices(
     RequireAuth(claims): RequireAuth,
     Query(query): Query<ListDevicesQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_perm(&state, claims.sub, Permission::DevicesView).await?;
+    let access = require_perm(&state, claims.sub, Permission::DevicesView).await?;
+    let caller_perms = access.permissions_vec();
+    let user_dir = super::user_ref::load_user_directory(&state.store)
+        .await
+        .unwrap_or_default();
 
     let online_filter = parse_opt_bool_filter(query.online.as_deref(), "online")?;
     let is_online_filter = parse_opt_bool_filter(query.is_online.as_deref(), "is_online")?;
@@ -261,41 +287,52 @@ pub async fn list_devices(
                     .or_default()
                     .push(gg.clone());
             }
-            all.into_iter()
-                .map(|d| {
-                    let is_online = d.is_online || state.agent_hub.is_connected(&d.device_code);
-                    let (group_guids, group_guid, group_name) =
-                        resolve_device_groups(&d.device_code, &members_by_device, &group_names);
-                    DeviceListRow {
-                        device_code: d.device_code,
-                        machine_guid: d.machine_guid,
-                        hostname: d.hostname,
-                        os: d.os,
-                        cpu: d.cpu,
-                        memory: d.memory,
-                        username: d.username,
-                        agent_version: d.agent_version,
-                        protocol_version: d.protocol_version,
-                        ip_address: d.ip_address,
-                        note: d.note,
-                        is_online,
-                        is_vip: d.is_vip,
-                        disabled: d.disabled,
-                        hardware_info: d.hardware_info,
-                        network_info: d.network_info,
-                        last_seen_at: Some(d.last_seen_at),
-                        created_at: d.created_at,
-                        updated_at: d.updated_at,
-                        group_guids,
-                        group_guid,
-                        group_name,
-                    }
-                })
-                .collect()
+            drop(ops);
+            let mut rows = Vec::with_capacity(all.len());
+            for d in all {
+                let is_online = d.is_online || state.agent_hub.is_connected(&d.device_code);
+                let (group_guids, group_guid, group_name) =
+                    resolve_device_groups(&d.device_code, &members_by_device, &group_names);
+                let allow_uuids = mem.list_device_vip_allowlist(&d.device_code).await;
+                let in_allowlist = allow_uuids.contains(&claims.sub);
+                let is_accessible = can_control_device(&caller_perms, d.is_vip, in_allowlist);
+                let authorized_user_ids: Vec<i64> = allow_uuids
+                    .iter()
+                    .filter_map(|uid| user_dir.get(uid).map(|e| e.web_id).filter(|&id| id > 0))
+                    .collect();
+                rows.push(DeviceListRow {
+                    id: synthetic_device_row_id(&d.device_code),
+                    device_code: d.device_code,
+                    machine_guid: d.machine_guid,
+                    hostname: d.hostname,
+                    os: d.os,
+                    cpu: d.cpu,
+                    memory: d.memory,
+                    username: d.username,
+                    agent_version: d.agent_version,
+                    protocol_version: d.protocol_version,
+                    ip_address: d.ip_address,
+                    note: d.note,
+                    is_online,
+                    is_vip: d.is_vip,
+                    disabled: d.disabled,
+                    is_accessible,
+                    authorized_user_ids,
+                    hardware_info: d.hardware_info,
+                    network_info: d.network_info,
+                    last_seen_at: Some(d.last_seen_at),
+                    created_at: d.created_at,
+                    updated_at: d.updated_at,
+                    group_guids,
+                    group_guid,
+                    group_name,
+                });
+            }
+            rows
         }
         DataStore::Postgres(pool) => {
             let rows = sqlx::query(
-                r#"SELECT device_code, machine_guid, hostname, os, cpu, memory, username,
+                r#"SELECT id, device_code, machine_guid, hostname, os, cpu, memory, username,
                           agent_version, protocol_version, ip_address, note, is_online, is_vip,
                           disabled, hardware_info, network_info, last_seen_at, created_at, updated_at
                    FROM devices
@@ -319,14 +356,32 @@ pub async fn list_devices(
             for (gg, dc) in group_members {
                 members_by_device.entry(dc).or_default().push(gg);
             }
+            let vip_rows: Vec<(String, Uuid)> =
+                sqlx::query_as("SELECT device_code, user_id FROM device_admin_access")
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default();
+            let mut vip_by_device: HashMap<String, Vec<Uuid>> = HashMap::new();
+            for (dc, uid) in vip_rows {
+                vip_by_device.entry(dc).or_default().push(uid);
+            }
             rows.into_iter()
                 .map(|r| {
                     let code: String = r.get("device_code");
                     let is_online: bool =
                         r.get::<bool, _>("is_online") || state.agent_hub.is_connected(&code);
+                    let is_vip: bool = r.get("is_vip");
                     let (group_guids, group_guid, group_name) =
                         resolve_device_groups(&code, &members_by_device, &group_names);
+                    let allow_uuids = vip_by_device.remove(&code).unwrap_or_default();
+                    let in_allowlist = allow_uuids.contains(&claims.sub);
+                    let is_accessible = can_control_device(&caller_perms, is_vip, in_allowlist);
+                    let authorized_user_ids: Vec<i64> = allow_uuids
+                        .iter()
+                        .filter_map(|uid| user_dir.get(uid).map(|e| e.web_id).filter(|&id| id > 0))
+                        .collect();
                     DeviceListRow {
+                        id: r.get("id"),
                         device_code: code,
                         machine_guid: r.get("machine_guid"),
                         hostname: r.get("hostname"),
@@ -339,8 +394,10 @@ pub async fn list_devices(
                         ip_address: r.get("ip_address"),
                         note: r.get("note"),
                         is_online,
-                        is_vip: r.get("is_vip"),
+                        is_vip,
                         disabled: r.get("disabled"),
+                        is_accessible,
+                        authorized_user_ids,
                         hardware_info: r.get("hardware_info"),
                         network_info: r.get("network_info"),
                         last_seen_at: r.get("last_seen_at"),
@@ -569,6 +626,62 @@ async fn do_update_note(
 pub struct BulkDeviceCodesRequest {
     #[serde(default, alias = "device_ids", alias = "ids")]
     pub device_codes: Vec<String>,
+    pub id: Option<serde_json::Value>,
+    pub device_code: Option<String>,
+}
+
+async fn resolve_target_device_codes(
+    state: &AppState,
+    req: &BulkDeviceCodesRequest,
+) -> Result<Vec<String>, AppError> {
+    let mut out = Vec::new();
+    for raw in &req.device_codes {
+        out.push(validate_safe_device_code(raw)?);
+    }
+    if let Some(ref dc) = req.device_code
+        && !dc.trim().is_empty()
+    {
+        out.push(validate_safe_device_code(dc)?);
+    }
+    if let Some(ref id_val) = req.id {
+        match id_val {
+            serde_json::Value::Number(n) => {
+                if let Some(num) = n.as_i64() {
+                    let resolved = match &state.store {
+                        DataStore::Memory(mem) => mem
+                            .list_managed_devices()
+                            .await
+                            .into_iter()
+                            .find(|d| synthetic_device_row_id(&d.device_code) == num)
+                            .map(|d| d.device_code),
+                        DataStore::Postgres(pool) => sqlx::query_scalar::<_, String>(
+                            "SELECT device_code FROM devices WHERE id = $1",
+                        )
+                        .bind(num)
+                        .fetch_optional(pool)
+                        .await
+                        .ok()
+                        .flatten(),
+                    };
+                    if let Some(code) = resolved {
+                        out.push(code);
+                    } else {
+                        let as_str = num.to_string();
+                        if validate_safe_device_code(&as_str).is_ok() {
+                            out.push(as_str);
+                        }
+                    }
+                }
+            }
+            serde_json::Value::String(s) if !s.trim().is_empty() => {
+                out.push(validate_safe_device_code(s)?);
+            }
+            _ => {}
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 pub async fn enable_devices(
@@ -576,7 +689,8 @@ pub async fn enable_devices(
     RequireAuth(claims): RequireAuth,
     Json(req): Json<BulkDeviceCodesRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    set_devices_disabled(&state, claims.sub, claims.dev, &req.device_codes, false).await
+    let codes = resolve_target_device_codes(&state, &req).await?;
+    set_devices_disabled(&state, claims.sub, claims.dev, &codes, false).await
 }
 
 pub async fn disable_devices(
@@ -584,7 +698,8 @@ pub async fn disable_devices(
     RequireAuth(claims): RequireAuth,
     Json(req): Json<BulkDeviceCodesRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    set_devices_disabled(&state, claims.sub, claims.dev, &req.device_codes, true).await
+    let codes = resolve_target_device_codes(&state, &req).await?;
+    set_devices_disabled(&state, claims.sub, claims.dev, &codes, true).await
 }
 
 async fn set_devices_disabled(
@@ -1093,6 +1208,64 @@ pub struct SysinfoRequest {
     pub network_info: Option<serde_json::Value>,
 }
 
+fn normalize_json_telemetry(raw: Option<serde_json::Value>) -> Option<serde_json::Value> {
+    let val = raw?;
+    let parsed = match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<serde_json::Value>(trimmed).ok()?
+        }
+        other => other,
+    };
+    match &parsed {
+        serde_json::Value::Null => None,
+        serde_json::Value::Object(map) if map.is_empty() => None,
+        serde_json::Value::Array(arr) if arr.is_empty() => None,
+        _ => Some(parsed),
+    }
+}
+
+fn extract_primary_ipv4_from_network_info(net: &serde_json::Value) -> Option<String> {
+    let arr = net.as_array()?;
+    for iface in arr {
+        if let Some(ips) = iface.get("ips").and_then(|v| v.as_array()) {
+            for ip in ips {
+                let s = ip.as_str().map(str::trim).unwrap_or("");
+                if !s.is_empty()
+                    && !s.contains(':')
+                    && !s.starts_with("127.")
+                    && !s.starts_with("169.254.")
+                {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_client_lan_ip(headers: &HeaderMap) -> Option<String> {
+    let raw = headers
+        .get("x-real-ip")
+        .or_else(|| headers.get("x-forwarded-for"))
+        .and_then(|v| v.to_str().ok())?;
+    let first = raw.split(',').next()?.trim();
+    let parsed: std::net::IpAddr = first.parse().ok()?;
+    if parsed.is_loopback() || parsed.is_unspecified() {
+        return None;
+    }
+    if let std::net::IpAddr::V4(v4) = parsed {
+        let o = v4.octets();
+        if o[0] == 169 && o[1] == 254 {
+            return None;
+        }
+    }
+    Some(parsed.to_string())
+}
+
 pub async fn report_sysinfo(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1100,34 +1273,74 @@ pub async fn report_sysinfo(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let code = validate_safe_device_code(req.device_code.as_deref().unwrap_or(""))?;
     require_machine_for_device(&state, &headers, None, &code)?;
+
+    let hw_info = normalize_json_telemetry(req.hardware_info);
+    let net_info = normalize_json_telemetry(req.network_info);
+
+    let resolved_ip = req
+        .ip_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            net_info
+                .as_ref()
+                .and_then(extract_primary_ipv4_from_network_info)
+        })
+        .or_else(|| extract_client_lan_ip(&headers));
+
+    let hostname = req
+        .hostname
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let os = req.os.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let cpu = req.cpu.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let memory = req
+        .memory
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let username = req
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let version = req
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     match &state.store {
         DataStore::Memory(mem) => {
             mem.update_device_telemetry(
                 &code,
-                req.hostname.as_deref(),
-                req.os.as_deref(),
-                req.cpu.as_deref(),
-                req.memory.as_deref(),
-                req.username.as_deref(),
-                req.version.as_deref(),
-                req.ip_address.as_deref(),
-                req.hardware_info,
-                req.network_info,
+                hostname,
+                os,
+                cpu,
+                memory,
+                username,
+                version,
+                resolved_ip.as_deref(),
+                hw_info,
+                net_info,
             )
             .await;
         }
         DataStore::Postgres(pool) => {
             sqlx::query(
                 r#"INSERT INTO devices (device_code, hostname, os, cpu, memory, username, agent_version, ip_address, hardware_info, network_info, is_online, last_seen_at, updated_at)
-                   VALUES ($1, COALESCE($2,''), COALESCE($3,''), COALESCE($4,''), COALESCE($5,''), COALESCE($6,''), COALESCE($7,''), COALESCE($8,''), COALESCE($9,'{}'::jsonb), COALESCE($10,'{}'::jsonb), TRUE, NOW(), NOW())
+                   VALUES ($1, COALESCE($2,''), COALESCE($3,''), COALESCE($4,''), COALESCE($5,''), COALESCE($6,''), COALESCE($7,''), COALESCE($8,''), COALESCE($9,'{}'::jsonb), COALESCE($10,'[]'::jsonb), TRUE, NOW(), NOW())
                    ON CONFLICT (device_code) DO UPDATE SET
-                       hostname = COALESCE($2, devices.hostname),
-                       os = COALESCE($3, devices.os),
-                       cpu = COALESCE($4, devices.cpu),
-                       memory = COALESCE($5, devices.memory),
-                       username = COALESCE($6, devices.username),
-                       agent_version = COALESCE($7, devices.agent_version),
-                       ip_address = COALESCE($8, devices.ip_address),
+                       hostname = COALESCE(NULLIF($2, ''), devices.hostname),
+                       os = COALESCE(NULLIF($3, ''), devices.os),
+                       cpu = COALESCE(NULLIF($4, ''), devices.cpu),
+                       memory = COALESCE(NULLIF($5, ''), devices.memory),
+                       username = COALESCE(NULLIF($6, ''), devices.username),
+                       agent_version = COALESCE(NULLIF($7, ''), devices.agent_version),
+                       ip_address = COALESCE(NULLIF($8, ''), devices.ip_address),
                        hardware_info = COALESCE($9, devices.hardware_info),
                        network_info = COALESCE($10, devices.network_info),
                        is_online = TRUE,
@@ -1135,15 +1348,15 @@ pub async fn report_sysinfo(
                        updated_at = NOW()"#,
             )
             .bind(&code)
-            .bind(req.hostname.as_deref())
-            .bind(req.os.as_deref())
-            .bind(req.cpu.as_deref())
-            .bind(req.memory.as_deref())
-            .bind(req.username.as_deref())
-            .bind(req.version.as_deref())
-            .bind(req.ip_address.as_deref())
-            .bind(req.hardware_info)
-            .bind(req.network_info)
+            .bind(hostname)
+            .bind(os)
+            .bind(cpu)
+            .bind(memory)
+            .bind(username)
+            .bind(version)
+            .bind(resolved_ip.as_deref())
+            .bind(hw_info)
+            .bind(net_info)
             .execute(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
@@ -1160,54 +1373,169 @@ pub async fn report_heartbeat(
     report_sysinfo(State(state), headers, Json(req)).await
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ListSessionsQuery {
+    pub username: Option<String>,
+    pub device_code: Option<String>,
+    pub current: Option<usize>,
+    pub page: Option<usize>,
+    pub size: Option<usize>,
+    pub page_size: Option<usize>,
+}
+
 pub async fn list_sessions(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
+    Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::SessionsView).await?;
-    let items: Vec<serde_json::Value> = match &state.store {
-        DataStore::Memory(mem) => mem
-            .list_remote_sessions()
-            .await
-            .into_iter()
-            .map(|s| serde_json::to_value(s).unwrap_or_default())
-            .collect(),
+    let user_dir = super::user_ref::load_user_directory(&state.store)
+        .await
+        .unwrap_or_default();
+    let user_filter = query
+        .username
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let dev_filter = query
+        .device_code
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let page = query.page.or(query.current).unwrap_or(1).max(1);
+    let page_size = query.page_size.or(query.size).unwrap_or(50).clamp(1, 200);
+
+    let mut items: Vec<serde_json::Value> = match &state.store {
+        DataStore::Memory(mem) => {
+            let devs: HashMap<String, (String, String)> = mem
+                .list_managed_devices()
+                .await
+                .into_iter()
+                .map(|d| (d.device_code, (d.hostname, d.os)))
+                .collect();
+            mem.list_remote_sessions()
+                .await
+                .into_iter()
+                .map(|s| {
+                    let username = user_dir
+                        .get(&s.actor_user_id)
+                        .map(|u| u.display_name())
+                        .unwrap_or_default();
+                    let (dev_name, dev_os) =
+                        devs.get(&s.target_device_code).cloned().unwrap_or_default();
+                    serde_json::json!({
+                        "id": s.id,
+                        "session_code": s.session_code,
+                        "actor_user_id": s.actor_user_id,
+                        "username": username,
+                        "target_device_code": s.target_device_code,
+                        "device_code": s.target_device_code,
+                        "device_name": dev_name,
+                        "device_os": dev_os,
+                        "active_target_user_id": s.active_target_user_id,
+                        "mode": s.mode,
+                        "is_vip_target": s.is_vip_target,
+                        "support_ticket_id": s.support_ticket_id,
+                        "status": s.status,
+                        "started_at": s.started_at,
+                        "created_at": s.started_at,
+                        "ended_at": s.ended_at,
+                        "expired": s.ended_at.map(|d| d.to_rfc3339()).unwrap_or_default(),
+                    })
+                })
+                .collect()
+        }
         DataStore::Postgres(pool) => {
             let rows = sqlx::query(
-                "SELECT id, session_code, actor_user_id, target_device_code, active_target_user_id, mode, is_vip_target, support_ticket_id, status, started_at, ended_at, duration_seconds FROM remote_sessions ORDER BY started_at DESC LIMIT 200",
+                r#"SELECT s.id, s.session_code, s.actor_user_id, s.target_device_code,
+                          s.active_target_user_id, s.mode, s.is_vip_target, s.support_ticket_id,
+                          s.status, s.started_at, s.ended_at, s.duration_seconds,
+                          COALESCE(d.hostname, '') AS device_name, COALESCE(d.os, '') AS device_os
+                   FROM remote_sessions s
+                   LEFT JOIN devices d ON d.device_code = s.target_device_code
+                   ORDER BY s.started_at DESC LIMIT 200"#,
             )
             .fetch_all(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
             rows.into_iter()
                 .map(|r| {
+                    let actor_id: Uuid = r.get("actor_user_id");
+                    let code: String = r.get("target_device_code");
+                    let started_at: chrono::DateTime<Utc> = r.get("started_at");
+                    let ended_at: Option<chrono::DateTime<Utc>> = r.get("ended_at");
+                    let username = user_dir
+                        .get(&actor_id)
+                        .map(|u| u.display_name())
+                        .unwrap_or_default();
                     serde_json::json!({
                         "id": r.get::<Uuid, _>("id"),
                         "session_code": r.get::<String, _>("session_code"),
-                        "actor_user_id": r.get::<Uuid, _>("actor_user_id"),
-                        "target_device_code": r.get::<String, _>("target_device_code"),
+                        "actor_user_id": actor_id,
+                        "username": username,
+                        "target_device_code": code,
+                        "device_code": code,
+                        "device_name": r.get::<String, _>("device_name"),
+                        "device_os": r.get::<String, _>("device_os"),
                         "active_target_user_id": r.get::<Option<Uuid>, _>("active_target_user_id"),
                         "mode": r.get::<String, _>("mode"),
                         "is_vip_target": r.get::<bool, _>("is_vip_target"),
                         "support_ticket_id": r.get::<Option<i64>, _>("support_ticket_id"),
                         "status": r.get::<String, _>("status"),
-                        "started_at": r.get::<chrono::DateTime<Utc>, _>("started_at"),
-                        "ended_at": r.get::<Option<chrono::DateTime<Utc>>, _>("ended_at"),
+                        "started_at": started_at,
+                        "created_at": started_at,
+                        "ended_at": ended_at,
+                        "expired": ended_at.map(|d| d.to_rfc3339()).unwrap_or_default(),
                         "duration_seconds": r.get::<i32, _>("duration_seconds"),
                     })
                 })
                 .collect()
         }
     };
+
+    if !user_filter.is_empty() || !dev_filter.is_empty() {
+        items.retain(|it| {
+            let u_ok = user_filter.is_empty()
+                || it["username"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&user_filter);
+            let d_ok = dev_filter.is_empty()
+                || it["device_code"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&dev_filter);
+            u_ok && d_ok
+        });
+    }
+
+    let total = items.len();
+    let start = (page - 1) * page_size;
+    let paged: Vec<serde_json::Value> = if start < total {
+        items.into_iter().skip(start).take(page_size).collect()
+    } else {
+        Vec::new()
+    };
     Ok(admin_ok(
-        serde_json::json!({ "list": items, "total": items.len() }),
+        serde_json::json!({
+            "list": paged,
+            "total": total,
+            "current": page,
+            "size": page_size,
+        }),
         "ok",
     ))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct KillSessionRequest {
-    pub session_id: Uuid,
+    pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub ids: Vec<serde_json::Value>,
 }
 
 pub async fn kill_session(
@@ -1216,55 +1544,212 @@ pub async fn kill_session(
     Json(req): Json<KillSessionRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::DevicesControl).await?;
-    let ended = match &state.store {
-        DataStore::Memory(mem) => mem.end_remote_session(req.session_id).await.is_some(),
-        DataStore::Postgres(pool) => {
-            let res = sqlx::query(
-                "UPDATE remote_sessions SET status = 'ended', ended_at = NOW(), duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM (NOW() - started_at))::int) WHERE id = $1",
-            )
-            .bind(req.session_id)
-            .execute(pool)
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-            res.rows_affected() > 0
+    let mut target_uuids: Vec<Uuid> = Vec::new();
+    if let Some(sid) = req.session_id {
+        target_uuids.push(sid);
+    }
+    for v in &req.ids {
+        if let Some(s) = v.as_str()
+            && let Ok(u) = Uuid::parse_str(s.trim())
+        {
+            target_uuids.push(u);
         }
-    };
-    if !ended {
+    }
+    target_uuids.sort();
+    target_uuids.dedup();
+    if target_uuids.is_empty() {
+        return Err(AppError::BadRequest("session_id is required".to_string()));
+    }
+
+    let mut killed = Vec::new();
+    for sid in target_uuids {
+        let ended = match &state.store {
+            DataStore::Memory(mem) => mem.end_remote_session(sid).await.is_some(),
+            DataStore::Postgres(pool) => {
+                let res = sqlx::query(
+                    "UPDATE remote_sessions SET status = 'ended', ended_at = NOW(), duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM (NOW() - started_at))::int) WHERE id = $1",
+                )
+                .bind(sid)
+                .execute(pool)
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+                res.rows_affected() > 0
+            }
+        };
+        if ended {
+            killed.push(sid);
+            let _ = record_audit_event_ex(
+                &state.store,
+                Some(claims.sub),
+                Some(claims.dev),
+                "remote.session_killed",
+                AuditCategory::Remote,
+                AuditSeverity::Warning,
+                AuditOutcome::Success,
+                "remote_session",
+                Some(sid),
+                serde_json::json!({}),
+            )
+            .await;
+        }
+    }
+    if killed.is_empty() {
         return Err(AppError::NotFound("session not found".to_string()));
     }
-    let _ = record_audit_event_ex(
-        &state.store,
-        Some(claims.sub),
-        Some(claims.dev),
-        "remote.session_killed",
-        AuditCategory::Remote,
-        AuditSeverity::Warning,
-        AuditOutcome::Success,
-        "remote_session",
-        Some(req.session_id),
-        serde_json::json!({}),
-    )
-    .await;
     Ok(admin_ok(
-        serde_json::json!({ "session_id": req.session_id, "status": "ended" }),
+        serde_json::json!({ "session_id": killed[0], "killed": killed, "status": "ended" }),
         "session terminated",
     ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AdminAuditQuery {
+    pub current: Option<usize>,
+    pub page: Option<usize>,
+    pub size: Option<usize>,
+    pub page_size: Option<usize>,
+    pub device_code: Option<String>,
+    pub ip: Option<String>,
+    pub session_id: Option<String>,
+    pub r#type: Option<String>,
 }
 
 pub async fn admin_audit_list(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
+    Query(query): Query<AdminAuditQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::AuditView).await?;
-    let page = query_audit_logs(
+    let page_num = query.page.or(query.current).unwrap_or(1).max(1);
+    let page_size = query.page_size.or(query.size).unwrap_or(50).clamp(1, 200);
+    let raw_page = query_audit_logs(
         &state.store,
         &AuditQueryFilter {
-            limit: 100,
+            limit: 200,
             ..Default::default()
         },
     )
     .await?;
-    Ok(admin_ok(page, "ok"))
+    let dev_f = query
+        .device_code
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ip_f = query
+        .ip
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let sess_f = query
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let type_f = query
+        .r#type
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let mut mapped: Vec<serde_json::Value> = raw_page
+        .items
+        .into_iter()
+        .map(|ev| {
+            let meta: serde_json::Value =
+                serde_json::from_str(&ev.metadata_json).unwrap_or_else(|_| serde_json::json!({}));
+            let to_id = meta
+                .get("target_device_code")
+                .or_else(|| meta.get("device_code"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let ip = ev
+                .actor_ip
+                .clone()
+                .or_else(|| {
+                    meta.get("ip_address")
+                        .or_else(|| meta.get("ip"))
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_default();
+            let sid = ev.target_id.map(|u| u.to_string()).unwrap_or_default();
+            serde_json::json!({
+                "id": ev.id,
+                "action": ev.action,
+                "category": ev.category,
+                "severity": ev.severity,
+                "outcome": ev.outcome,
+                "actor_user_id": ev.actor_user_id,
+                "peer_name": ev.actor_full_name.unwrap_or_default(),
+                "to_id": to_id,
+                "device_code": to_id,
+                "ip": ip,
+                "session_id": sid,
+                "created_at": ev.created_at,
+                "metadata": meta,
+                "metadata_json": ev.metadata_json,
+                "note": ev.metadata_json,
+            })
+        })
+        .collect();
+
+    if !dev_f.is_empty() || !ip_f.is_empty() || !sess_f.is_empty() || !type_f.is_empty() {
+        mapped.retain(|row| {
+            (dev_f.is_empty()
+                || row["device_code"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&dev_f))
+                && (ip_f.is_empty()
+                    || row["ip"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&ip_f))
+                && (sess_f.is_empty()
+                    || row["session_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&sess_f))
+                && (type_f.is_empty()
+                    || row["action"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&type_f)
+                    || row["category"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&type_f))
+        });
+    }
+
+    let total = mapped.len();
+    let start = (page_num - 1) * page_size;
+    let slice: Vec<serde_json::Value> = if start < total {
+        mapped.into_iter().skip(start).take(page_size).collect()
+    } else {
+        Vec::new()
+    };
+
+    Ok(admin_ok(
+        serde_json::json!({
+            "list": slice,
+            "items": slice,
+            "total": total,
+            "current": page_num,
+            "size": page_size,
+        }),
+        "ok",
+    ))
 }
 
 pub async fn admin_file_transfer_list(

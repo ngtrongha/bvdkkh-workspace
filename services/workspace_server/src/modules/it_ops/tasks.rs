@@ -1535,24 +1535,329 @@ pub struct StartDocAnalysisBody {
     pub ollama_url: Option<String>,
 }
 
+async fn update_analysis_record(
+    store: &DataStore,
+    id: Uuid,
+    status: &str,
+    stage: &str,
+    result_json: Option<serde_json::Value>,
+    error_message: Option<&str>,
+) {
+    let now = Utc::now();
+    match store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            if let Some(rec) = ops.task_document_analyses.get_mut(&id) {
+                rec.status = status.to_string();
+                rec.stage = stage.to_string();
+                if let Some(r) = result_json {
+                    rec.result_json = r;
+                }
+                if let Some(e) = error_message {
+                    rec.error_message = e.to_string();
+                }
+                rec.updated_at = now;
+            }
+        }
+        DataStore::Postgres(pool) => {
+            let _ = sqlx::query(
+                r#"UPDATE task_document_analyses
+                   SET status = $1,
+                       stage = $2,
+                       result_json = COALESCE($3, result_json),
+                       error_message = COALESCE($4, error_message),
+                       updated_at = $5
+                   WHERE id = $6"#,
+            )
+            .bind(status)
+            .bind(stage)
+            .bind(result_json)
+            .bind(error_message)
+            .bind(now)
+            .bind(id)
+            .execute(pool)
+            .await;
+        }
+    }
+}
+
+fn extract_subject_from_text(text: &str) -> String {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let low = trimmed.to_ascii_lowercase();
+        if (low.starts_with("v/v") || low.starts_with("về việc") || low.starts_with("trích yếu"))
+            && trimmed.len() > 6
+        {
+            return trimmed.chars().take(180).collect();
+        }
+    }
+    text.lines()
+        .map(str::trim)
+        .find(|l| l.len() >= 10)
+        .unwrap_or("")
+        .chars()
+        .take(180)
+        .collect()
+}
+
+fn run_pdf_tool(tool: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(tool).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    Some(text)
+}
+
+async fn call_lan_ollama_extract(
+    ollama_url: &str,
+    model: &str,
+    page_text: &str,
+) -> Option<serde_json::Value> {
+    let validated = validate_lan_ollama_url(ollama_url).ok()?;
+    let endpoint = format!("{}/api/generate", validated.as_str().trim_end_matches('/'));
+    let snippet: String = page_text.chars().take(4000).collect();
+    let prompt = format!(
+        "Hãy đọc văn bản hành chính bệnh viện dưới đây và trả về ĐÚNG 1 JSON object có các khóa: \"title\" (tiêu đề ngắn gọn), \"description\" (tóm tắt nội dung công việc). Không giải thích thêm.\n\nVăn bản:\n{snippet}"
+    );
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .ok()?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({
+            "model": model,
+            "prompt": prompt,
+            "format": "json",
+            "stream": false,
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let raw_reply = body.get("response").and_then(|v| v.as_str())?;
+    serde_json::from_str::<serde_json::Value>(raw_reply.trim()).ok()
+}
+
+async fn run_document_analysis_pipeline(
+    store: DataStore,
+    id: Uuid,
+    pdf_bytes: Vec<u8>,
+    ollama_url: Option<String>,
+) {
+    update_analysis_record(&store, id, "running", "reading", None, None).await;
+
+    let tmp_dir = std::env::temp_dir().join(format!("bvdkkh_taskpdf_{id}"));
+    if tokio::fs::create_dir_all(&tmp_dir).await.is_err() {
+        update_analysis_record(
+            &store,
+            id,
+            "failed",
+            "failed",
+            None,
+            Some("Không thể tạo thư mục tạm để đọc PDF."),
+        )
+        .await;
+        return;
+    }
+    let pdf_path = tmp_dir.join("document.pdf");
+    if tokio::fs::write(&pdf_path, &pdf_bytes).await.is_err() {
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        update_analysis_record(
+            &store,
+            id,
+            "failed",
+            "failed",
+            None,
+            Some("Không thể ghi tệp PDF tạm."),
+        )
+        .await;
+        return;
+    }
+
+    let pdf_path_str = pdf_path.to_string_lossy().to_string();
+    let pdf_path_clone = pdf_path_str.clone();
+    let extracted_text = tokio::task::spawn_blocking(move || {
+        if let Some(info) = run_pdf_tool("pdfinfo", &["-f", "1", "-l", "1", &pdf_path_clone])
+            && info.lines().any(|l| {
+                l.starts_with("Encrypted:")
+                    && l.trim_start_matches("Encrypted:").trim().starts_with("yes")
+            })
+        {
+            return Err("PDF có mật khẩu hoặc mã hóa. Vui lòng nhập thủ công.");
+        }
+        Ok(run_pdf_tool(
+            "pdftotext",
+            &[
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-enc",
+                "UTF-8",
+                "-layout",
+                &pdf_path_clone,
+                "-",
+            ],
+        )
+        .unwrap_or_default())
+    })
+    .await
+    .unwrap_or(Ok(String::new()));
+
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+
+    let text = match extracted_text {
+        Ok(t) => t,
+        Err(msg) => {
+            update_analysis_record(&store, id, "failed", "failed", None, Some(msg)).await;
+            return;
+        }
+    };
+
+    if text.trim().is_empty() {
+        update_analysis_record(
+            &store,
+            id,
+            "failed",
+            "failed",
+            None,
+            Some("Không đọc được nội dung chữ từ trang đầu PDF (cần pdftotext/SenOCR trên máy chủ). Vui lòng nhập thủ công."),
+        )
+        .await;
+        return;
+    }
+
+    update_analysis_record(&store, id, "running", "extracting", None, None).await;
+    let model = std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "gemma4:e2b-it-qat".to_string());
+    let llm_res = if let Some(ref url) = ollama_url {
+        call_lan_ollama_extract(url, &model, &text).await
+    } else {
+        None
+    };
+
+    let fallback_title = extract_subject_from_text(&text);
+    let fallback_desc: String = text.trim().chars().take(600).collect();
+    let title = llm_res
+        .as_ref()
+        .and_then(|v| v.get("title"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback_title)
+        .to_string();
+    let description = llm_res
+        .as_ref()
+        .and_then(|v| v.get("description"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback_desc)
+        .to_string();
+
+    let result = serde_json::json!({
+        "title": title,
+        "description": description,
+        "evidence": [{ "page": 1, "text": fallback_desc }],
+        "deadline_candidates": [],
+        "warnings": if llm_res.is_none() { vec!["Trích xuất cục bộ từ văn bản PDF (Ollama LAN không khả dụng)."] } else { vec![] },
+    });
+
+    update_analysis_record(&store, id, "succeeded", "completed", Some(result), Some("")).await;
+}
+
+fn format_doc_analysis_response(rec: &TaskDocumentAnalysisRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": rec.id,
+        "requester_user_id": rec.requester_user_id,
+        "file_name": rec.file_name,
+        "status": rec.status,
+        "stage": rec.stage,
+        "result": rec.result_json,
+        "result_json": rec.result_json,
+        "error": rec.error_message,
+        "error_message": rec.error_message,
+        "created_at": rec.created_at,
+        "updated_at": rec.updated_at,
+    })
+}
+
 pub async fn start_document_analysis(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
-    Json(req): Json<StartDocAnalysisBody>,
-) -> Result<Json<serde_json::Value>, AppError> {
+    raw_req: Request,
+) -> Result<Response, AppError> {
     require_any_perm(
         &state,
         claims.sub,
         &[Permission::TasksManage, Permission::TasksWork],
     )
     .await?;
-    let file_name = validate_safe_filename(&req.file_name)?;
-    if let Some(url) = req.ollama_url.as_ref().or(state.config.ollama_url.as_ref()) {
+
+    let ctype = raw_req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let (file_name, pdf_bytes, ollama_override, is_multipart) =
+        if ctype.starts_with("multipart/form-data") {
+            let mut mp = Multipart::from_request(raw_req, &())
+                .await
+                .map_err(|e| AppError::BadRequest(format!("invalid multipart body: {e}")))?;
+            let mut fname = "document.pdf".to_string();
+            let mut bytes = Vec::new();
+            let mut ollama = None;
+            while let Some(field) = mp
+                .next_field()
+                .await
+                .map_err(|e| AppError::BadRequest(format!("multipart field error: {e}")))?
+            {
+                match field.name().unwrap_or("") {
+                    "file" => {
+                        if let Some(raw_fn) = field.file_name() {
+                            fname = validate_safe_filename(raw_fn)?;
+                        }
+                        let data = field.bytes().await.map_err(|e| {
+                            AppError::BadRequest(format!("failed reading PDF: {e}"))
+                        })?;
+                        bytes = data.to_vec();
+                    }
+                    "ollama_url" => {
+                        let t = field.text().await.unwrap_or_default();
+                        if !t.trim().is_empty() {
+                            ollama = Some(t.trim().to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (fname, bytes, ollama, true)
+        } else {
+            let body_bytes = axum::body::to_bytes(raw_req.into_body(), 15 * 1024 * 1024)
+                .await
+                .map_err(|e| AppError::BadRequest(format!("failed reading body: {e}")))?;
+            let req: StartDocAnalysisBody = serde_json::from_slice(&body_bytes)
+                .map_err(|e| AppError::BadRequest(format!("invalid JSON body: {e}")))?;
+            let fname = validate_safe_filename(&req.file_name)?;
+            let bytes = STANDARD
+                .decode(req.pdf_base64.trim())
+                .map_err(|_| AppError::BadRequest("invalid pdf_base64".to_string()))?;
+            (fname, bytes, req.ollama_url, false)
+        };
+
+    let effective_ollama = ollama_override
+        .or_else(|| state.config.ollama_url.clone())
+        .filter(|s| !s.trim().is_empty());
+    if let Some(ref url) = effective_ollama {
         validate_lan_ollama_url(url)?;
     }
-    let pdf_bytes = STANDARD
-        .decode(req.pdf_base64.trim())
-        .map_err(|_| AppError::BadRequest("invalid pdf_base64".to_string()))?;
     if pdf_bytes.is_empty() || pdf_bytes.len() > MAX_PDF_BYTES || !pdf_bytes.starts_with(b"%PDF-") {
         return Err(AppError::BadRequest(
             "file must be a valid PDF (<= 10 MiB, %PDF- magic header)".to_string(),
@@ -1565,8 +1870,8 @@ pub async fn start_document_analysis(
         id,
         requester_user_id: Some(claims.sub),
         file_name,
-        status: "queued".to_string(),
-        stage: "validated_pdf".to_string(),
+        status: "running".to_string(),
+        stage: "reading".to_string(),
         result_json: serde_json::json!({ "size_bytes": pdf_bytes.len() }),
         error_message: String::new(),
         created_at: now,
@@ -1594,7 +1899,27 @@ pub async fn start_document_analysis(
             .map_err(|e| AppError::Internal(e.to_string()))?;
         }
     }
-    Ok(admin_ok(rec, "document analysis queued"))
+
+    let store_bg = state.store.clone();
+    tokio::spawn(async move {
+        run_document_analysis_pipeline(store_bg, id, pdf_bytes, effective_ollama).await;
+    });
+
+    let http_status = if is_multipart {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    let envelope_code = http_status.as_u16();
+    Ok((
+        http_status,
+        Json(serde_json::json!({
+            "code": envelope_code,
+            "data": format_doc_analysis_response(&rec),
+            "message": "document analysis started",
+        })),
+    )
+        .into_response())
 }
 
 pub async fn get_document_analysis(
@@ -1638,7 +1963,7 @@ pub async fn get_document_analysis(
             }
         }
     };
-    Ok(admin_ok(rec, "ok"))
+    Ok(admin_ok(format_doc_analysis_response(&rec), "ok"))
 }
 
 pub async fn cancel_document_analysis(

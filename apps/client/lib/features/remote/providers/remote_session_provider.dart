@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../domain/models/staff_user.dart';
@@ -243,6 +244,134 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
             displays: displays.isNotEmpty ? displays : prev.displays,
             currentDisplay: curDisplay,
           );
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
+      } else if (ev.kind == 'clipboard') {
+        final clientPrefs = ref.read(remoteClientPrefsProvider);
+        if (clientPrefs.disableClipboardOnConnect) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is Map && decoded['text'] is String) {
+            final text = decoded['text'] as String;
+            if (text.isNotEmpty) {
+              unawaited(Clipboard.setData(ClipboardData(text: text)));
+            }
+          }
+        } catch (_) {}
+      } else if (ev.kind == 'chat') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is! Map) continue;
+          final text = decoded['text']?.toString() ?? '';
+          if (text.isEmpty) continue;
+          final item = RemoteSessionChatItem(
+            sender: decoded['sender']?.toString() ?? prev.displayName,
+            text: text,
+            timestampMs:
+                (decoded['timestamp_ms'] as num?)?.toInt() ??
+                DateTime.now().millisecondsSinceEpoch,
+          );
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          next[ev.target] = prev.copyWith(
+            chatMessages: [...prev.chatMessages, item],
+          );
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
+      } else if (ev.kind == 'back_notification') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is! Map) continue;
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          next[ev.target] = prev.copyWith(
+            blockInput: decoded['block_input_state'] is bool
+                ? decoded['block_input_state'] as bool
+                : prev.blockInput,
+            privacyMode: decoded['privacy_mode_state'] is bool
+                ? decoded['privacy_mode_state'] as bool
+                : prev.privacyMode,
+            uacActive: decoded['uac_active'] is bool
+                ? decoded['uac_active'] as bool
+                : prev.uacActive,
+          );
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
+      } else if (ev.kind == 'elevation_response') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          final rawStatus = decoded is Map
+              ? (decoded['status']?.toString() ?? '')
+              : '';
+          final msg = switch (rawStatus) {
+            'No need to elevate' =>
+              'Tài khoản hiện tại đã có quyền quản trị cao nhất.',
+            'Ok' => 'Đã gửi yêu cầu nâng quyền UAC tới máy đích.',
+            'No permission' => 'Máy đích từ chối yêu cầu nâng quyền.',
+            _ => rawStatus.isEmpty
+                ? 'Đã nhận phản hồi nâng quyền UAC.'
+                : 'Kết quả nâng quyền UAC: $rawStatus',
+          };
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          next[ev.target] = prev.copyWith(notificationMessage: msg);
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
+      } else if (ev.kind == 'codec_status') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is! Map) continue;
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          next[ev.target] = prev.copyWith(
+            activeCodec: decoded['active_codec']?.toString() ?? prev.activeCodec,
+            codecHw: decoded['hardware_accelerated'] == true,
+          );
+          state = state.copyWith(sessions: next);
+        } catch (_) {}
+      } else if (ev.kind == 'whiteboard_stroke') {
+        final prev = state.sessions[ev.target];
+        if (prev == null) continue;
+        try {
+          final decoded = jsonDecode(ev.dataJson);
+          if (decoded is! Map) continue;
+          final clearAll = decoded['clear_all'] == true;
+          final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+          if (clearAll) {
+            next[ev.target] = prev.copyWith(whiteboardStrokes: const []);
+          } else {
+            final rawPts = decoded['points'];
+            final pts = rawPts is List
+                ? rawPts
+                      .whereType<List>()
+                      .where((p) => p.length >= 2)
+                      .map(
+                        (p) => <double>[
+                          (p[0] as num).toDouble(),
+                          (p[1] as num).toDouble(),
+                        ],
+                      )
+                      .toList()
+                : <List<double>>[];
+            if (pts.isNotEmpty) {
+              final stroke = RemoteWhiteboardStroke(
+                strokeId:
+                    decoded['stroke_id']?.toString() ??
+                    DateTime.now().microsecondsSinceEpoch.toString(),
+                colorArgb:
+                    (decoded['color_argb'] as num?)?.toInt() ?? 0xFF0D9488,
+                width: (decoded['width'] as num?)?.toDouble() ?? 3.0,
+                points: pts,
+              );
+              next[ev.target] = prev.copyWith(
+                whiteboardStrokes: [...prev.whiteboardStrokes, stroke],
+              );
+            }
+          }
           state = state.copyWith(sessions: next);
         } catch (_) {}
       }
@@ -498,6 +627,14 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
   }
 
   void disconnectSession(String targetDeviceCode) {
+    final prev = state.sessions[targetDeviceCode];
+    if (prev != null &&
+        prev.connected &&
+        ref.read(remoteClientPrefsProvider).lockOnDisconnect) {
+      try {
+        sendSystemAction(targetDeviceCode, 'lock_screen');
+      } catch (_) {}
+    }
     ref.read(rustCoreServiceProvider).remoteDisconnect(target: targetDeviceCode);
     final next = Map<String, RemoteSessionTabState>.from(state.sessions)
       ..remove(targetDeviceCode);
@@ -506,6 +643,125 @@ class RemoteSessionController extends Notifier<RemoteWorkspaceState> {
       activeTarget: next.isEmpty ? null : next.keys.first,
       clearActive: next.isEmpty,
     );
+  }
+
+  void clearSessionNotification(String targetDeviceCode) {
+    final prev = state.sessions[targetDeviceCode];
+    if (prev == null || prev.notificationMessage == null) return;
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = prev.copyWith(clearNotification: true);
+    state = state.copyWith(sessions: next);
+  }
+
+  void setSessionNotification(String targetDeviceCode, String message) {
+    final prev = state.sessions[targetDeviceCode];
+    if (prev == null) return;
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = prev.copyWith(notificationMessage: message);
+    state = state.copyWith(sessions: next);
+  }
+
+  void toggleGrabSystemKeys(String targetDeviceCode) {
+    final prev = state.sessions[targetDeviceCode];
+    if (prev == null) return;
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = prev.copyWith(
+      grabSystemKeys: !prev.grabSystemKeys,
+    );
+    state = state.copyWith(sessions: next);
+  }
+
+  Future<void> syncClipboardNow(String targetDeviceCode) async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text ?? '';
+      if (text.isEmpty) {
+        setSessionNotification(
+          targetDeviceCode,
+          'Clipboard hiện tại đang trống.',
+        );
+        return;
+      }
+      sendControlPayload(targetDeviceCode, {
+        'type': 'clipboard_sync',
+        'text': text,
+        'compressed': false,
+      });
+      setSessionNotification(
+        targetDeviceCode,
+        'Đã gửi nội dung Clipboard tới máy đích.',
+      );
+    } catch (_) {
+      setSessionNotification(
+        targetDeviceCode,
+        'Không thể đọc Clipboard cục bộ.',
+      );
+    }
+  }
+
+  void sendSessionChat(String targetDeviceCode, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final prev = state.sessions[targetDeviceCode];
+    if (prev == null) return;
+    final sender = ref.read(authControllerProvider).user?.fullName ?? 'CNTT';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    sendControlPayload(targetDeviceCode, {
+      'type': 'chat_message',
+      'sender': sender,
+      'text': trimmed,
+      'timestamp_ms': nowMs,
+    });
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = prev.copyWith(
+      chatMessages: [
+        ...prev.chatMessages,
+        RemoteSessionChatItem(
+          sender: sender,
+          text: trimmed,
+          timestampMs: nowMs,
+          isSelf: true,
+        ),
+      ],
+    );
+    state = state.copyWith(sessions: next);
+  }
+
+  void addWhiteboardStroke(
+    String targetDeviceCode,
+    RemoteWhiteboardStroke stroke,
+  ) {
+    final prev = state.sessions[targetDeviceCode];
+    if (prev == null) return;
+    sendControlPayload(targetDeviceCode, {
+      'type': 'whiteboard_stroke',
+      'stroke_id': stroke.strokeId,
+      'color_argb': stroke.colorArgb,
+      'width': stroke.width,
+      'points': stroke.points,
+      'clear_all': false,
+    });
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = prev.copyWith(
+      whiteboardStrokes: [...prev.whiteboardStrokes, stroke],
+    );
+    state = state.copyWith(sessions: next);
+  }
+
+  void clearWhiteboard(String targetDeviceCode) {
+    final prev = state.sessions[targetDeviceCode];
+    if (prev == null) return;
+    sendControlPayload(targetDeviceCode, {
+      'type': 'whiteboard_stroke',
+      'stroke_id': 'clear',
+      'color_argb': 0,
+      'width': 0.0,
+      'points': const <List<double>>[],
+      'clear_all': true,
+    });
+    final next = Map<String, RemoteSessionTabState>.from(state.sessions);
+    next[targetDeviceCode] = prev.copyWith(whiteboardStrokes: const []);
+    state = state.copyWith(sessions: next);
   }
 
   void disconnectAll() {

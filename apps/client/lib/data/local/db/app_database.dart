@@ -368,22 +368,27 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
-  Future<void> updateUserPresence(String userId, String presence) {
+  Future<int> updateUserPresence(String userId, String presence) {
     return (update(localUsers)..where((t) => t.id.equals(userId))).write(
       LocalUsersCompanion(presence: Value(presence)),
     );
   }
 
-  Future<void> applyPresenceSnapshot(Map<String, String> onlinePresences) {
+  Future<bool> applyPresenceSnapshot(Map<String, String> onlinePresences) {
     return transaction(() async {
       await update(localUsers).write(
         const LocalUsersCompanion(presence: Value('offline')),
       );
+      var hasUnknown = false;
       for (final entry in onlinePresences.entries) {
-        await (update(localUsers)..where((t) => t.id.equals(entry.key))).write(
-          LocalUsersCompanion(presence: Value(entry.value)),
-        );
+        final rows = await (update(localUsers)
+              ..where((t) => t.id.equals(entry.key)))
+            .write(LocalUsersCompanion(presence: Value(entry.value)));
+        if (rows == 0) {
+          hasUnknown = true;
+        }
       }
+      return hasUnknown;
     });
   }
 

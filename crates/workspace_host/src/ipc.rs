@@ -1048,11 +1048,11 @@ fn spawn_self_update_thread(state: HostIpcState) {
                 return;
             };
             rt.block_on(async move {
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_secs(120))
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new());
+                let client = workspace_agent::tls::build_http_client(
+                    Some(&data_dir),
+                    Duration::from_secs(120),
+                    false,
+                );
                 let mut launched = false;
                 for base in &bases {
                     if let Ok(Some(manifest)) =

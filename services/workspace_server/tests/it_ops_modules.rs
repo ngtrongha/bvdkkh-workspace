@@ -210,6 +210,15 @@ async fn provision_and_activate(
 }
 
 async fn register_machine(app: &axum::Router, seed: u8, device_code: &str) -> String {
+    register_machine_with_version(app, seed, device_code, "2.0.0").await
+}
+
+async fn register_machine_with_version(
+    app: &axum::Router,
+    seed: u8,
+    device_code: &str,
+    agent_version: &str,
+) -> String {
     let key = SigningKey::from_bytes(&[seed; 32]);
     let ts = Utc::now().timestamp();
     let guid = format!("GUID-{device_code}");
@@ -221,7 +230,7 @@ async fn register_machine(app: &axum::Router, seed: u8, device_code: &str) -> St
         machine_guid: guid,
         hostname: format!("PC-{device_code}"),
         os_version: "Windows 11 Pro".to_string(),
-        agent_version: "2.0.0".to_string(),
+        agent_version: agent_version.to_string(),
         machine_public_key_b64: pk_b64,
         timestamp_unix: ts,
         signature_b64: sig_b64,
@@ -1144,7 +1153,7 @@ async fn list_devices_filters_sorting_and_negative_validation() {
 
     let tok_a = register_machine(&app, 71, "400000001").await;
     let tok_b = register_machine(&app, 72, "400000002").await;
-    let tok_c = register_machine(&app, 73, "400000003").await;
+    let tok_c = register_machine_with_version(&app, 73, "400000003", "").await;
 
     // Report telemetry so versions, hostnames, IPs, and online state differ deterministically
     let (st, _) = json_call(
@@ -1185,6 +1194,20 @@ async fn list_devices_filters_sorting_and_negative_validation() {
             "hostname": "CHARLIE-PC",
             "version": "",
             "ip_address": "172.16.10.3"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Partial sysinfo with empty version must NOT overwrite existing non-empty version
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&tok_a),
+        Some(serde_json::json!({
+            "device_code": "400000001",
+            "version": ""
         })),
     )
     .await;
@@ -1425,4 +1448,158 @@ async fn list_devices_filters_sorting_and_negative_validation() {
             "expected 400 for {bad_qs}, got {st}: {body}"
         );
     }
+}
+
+#[tokio::test]
+async fn sysinfo_normalization_enable_by_id_wol_auto_mac_and_agent_ws_ping() {
+    use futures_util::SinkExt;
+
+    let (app, _dirs) = setup_app().await;
+    let admin = login_admin(&app).await;
+    let dev_tok = register_machine(&app, 81, "500000001").await;
+
+    // 1. Report full JSON object hardware_info + network_info (without explicit ip_address)
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&dev_tok),
+        Some(serde_json::json!({
+            "device_code": "500000001",
+            "hostname": "HIS-PC-01",
+            "username": "bs.linh",
+            "os": "Microsoft Windows 11 Pro",
+            "cpu": "Intel i5-12400",
+            "memory": "16 GB",
+            "hardware_info": {
+                "motherboard": { "Product": "H610M", "SerialNumber": "MB-001" },
+                "disks": [{ "name": "C:", "mount_point": "C:", "total_gb": 256, "available_gb": 100 }]
+            },
+            "network_info": [{
+                "name": "Ethernet",
+                "mac": "AA:BB:CC:11:22:33",
+                "ips": ["172.16.40.12"],
+                "subnet": "255.255.255.0"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Partial update with empty strings must NOT wipe existing telemetry
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&dev_tok),
+        Some(serde_json::json!({
+            "device_code": "500000001",
+            "hostname": "",
+            "cpu": "",
+            "hardware_info": {},
+            "network_info": []
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, list_json) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?keyword=500000001",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_json}");
+    let dev = &list_json["data"]["list"][0];
+    let dev_id = dev["id"].as_i64().expect("numeric device id");
+    assert!(dev_id > 0);
+    assert_eq!(dev["hostname"], "HIS-PC-01");
+    assert_eq!(dev["ip"], "172.16.40.12");
+    assert_eq!(dev["is_accessible"], true);
+    assert_eq!(
+        dev["hardware_info"]["motherboard"]["SerialNumber"],
+        "MB-001"
+    );
+    assert_eq!(dev["network_info"][0]["mac"], "AA:BB:CC:11:22:33");
+
+    // 3. Disable & re-enable using WebAdmin numeric {"id": dev_id} payload
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/admin/devices/disable",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "id": dev_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, after_dis) = json_call(
+        &app,
+        "GET",
+        "/admin/devices/list?status=disabled",
+        Some(&admin.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(after_dis["data"]["total"], 1);
+
+    let (st, _) = json_call(
+        &app,
+        "POST",
+        "/admin/devices/enable",
+        Some(&admin.access_token),
+        Some(serde_json::json!({ "id": dev_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. WOL automatically extracts MAC & subnet from network_info
+    let (st, wol_json) = json_call(
+        &app,
+        "POST",
+        "/admin/devices/500000001/wol",
+        Some(&admin.access_token),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{wol_json}");
+    assert_eq!(wol_json["data"]["macs"][0], "AA:BB:CC:11:22:33");
+    assert_eq!(wol_json["data"]["subnet"], "172.16.40");
+
+    // 5. Negative security: wrong device_token rejected on /api/sysinfo
+    let other_tok = register_machine(&app, 82, "500000002").await;
+    let (st_bad, _) = json_call(
+        &app,
+        "POST",
+        "/api/sysinfo",
+        Some(&other_tok),
+        Some(serde_json::json!({ "device_code": "500000001", "hostname": "SPOOF" })),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::FORBIDDEN);
+
+    // 6. AgentWS inbound ping -> pong
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_app = app.clone();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, srv_app).await;
+    });
+    let ws_url = format!(
+        "ws://{addr}/api/agent/deployment/ws?device_id=500000001&token={dev_tok}&ip_address=172.16.40.12&agent_version=2.1.0"
+    );
+    let (mut ws, _) = connect_async(&ws_url).await.unwrap();
+    ws.send(WsMessage::Text(r#"{"type":"ping"}"#.into()))
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(3), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(reply.to_text().unwrap().contains("\"pong\""), "{reply:?}");
+    let _ = ws.close(None).await;
+    srv.abort();
 }

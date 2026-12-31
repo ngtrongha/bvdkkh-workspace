@@ -32,9 +32,14 @@ class FlutterWindow : public Win32Window {
   void AddTrayIcon();
   void RemoveTrayIcon();
   void UpdateTrayTooltip(const std::string& utf8_text);
-  void ShowTrayBalloon(const wchar_t* title, const wchar_t* message);
+  void ShowTrayBalloon(const wchar_t* title, const wchar_t* message,
+                       bool play_sound = false);
   void ShowTrayContextMenu(HWND hwnd);
-  void RestoreAndShowWindow();
+  void RestoreAndShowWindow(bool urgent = false);
+  void FlashWindow(bool start);
+  void SetFullscreen(bool enabled);
+  bool StartNativeRingtone();
+  void StopNativeRingtone();
   bool SetLaunchAtStartup(bool enabled, bool minimized);
   bool GetLaunchAtStartup() const;
 
@@ -53,6 +58,9 @@ class FlutterWindow : public Win32Window {
   bool allow_real_close_ = false;
   bool tray_icon_added_ = false;
   bool minimized_balloon_shown_ = false;
+  bool is_fullscreen_ = false;
+  WINDOWPLACEMENT saved_window_placement_{sizeof(WINDOWPLACEMENT)};
+  DWORD saved_window_style_ = WS_OVERLAPPEDWINDOW;
   UINT wm_taskbar_created_ = 0;
   UINT wm_show_existing_ = 0;
   NOTIFYICONDATAW nid_{};

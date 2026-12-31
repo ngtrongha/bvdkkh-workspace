@@ -1,5 +1,5 @@
 //! Hospital endpoint agent services: device identity & VIP lock, WOL relay,
-//! remote deployment, Win7-compatible hardware inventory, Clinical Graphite
+//! remote deployment, full hardware & network inventory, Clinical Graphite
 //! privacy curtain, GPO-safe wallpaper, support tickets + SSO, and auto-updater.
 
 pub mod deployment;
@@ -8,6 +8,7 @@ pub mod inventory;
 pub mod ipc_types;
 pub mod privacy_curtain;
 pub mod support;
+pub mod tls;
 pub mod updater;
 pub mod wallpaper;
 pub mod win_acl;

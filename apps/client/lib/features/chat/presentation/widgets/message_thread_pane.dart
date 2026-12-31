@@ -109,26 +109,52 @@ class _ConversationHeader extends ConsumerWidget {
           ),
           IconButton(
             tooltip: 'Gọi thoại (LiveKit LAN)',
-            onPressed: () => ref
-                .read(callControllerProvider.notifier)
-                .startCall(
-                  conversationId: conversation.id,
-                  peerName: conversation.title,
-                  mediaType: CallMediaType.audio,
-                  isGroup: conversation.type != ConversationType.direct,
-                ),
+            onPressed: () async {
+              final err = await ref
+                  .read(callControllerProvider.notifier)
+                  .startCall(
+                    conversationId: conversation.id,
+                    peerName: conversation.title,
+                    mediaType: CallMediaType.audio,
+                    isGroup: conversation.type != ConversationType.direct,
+                  );
+              if (err != null && context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(err),
+                      backgroundColor: AppTheme.crimsonUrgent,
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+              }
+            },
             icon: Icon(Icons.call_outlined, size: 18, color: p.inkSecondary),
           ),
           IconButton(
             tooltip: 'Gọi video / Hội chẩn',
-            onPressed: () => ref
-                .read(callControllerProvider.notifier)
-                .startCall(
-                  conversationId: conversation.id,
-                  peerName: conversation.title,
-                  mediaType: CallMediaType.video,
-                  isGroup: conversation.type != ConversationType.direct,
-                ),
+            onPressed: () async {
+              final err = await ref
+                  .read(callControllerProvider.notifier)
+                  .startCall(
+                    conversationId: conversation.id,
+                    peerName: conversation.title,
+                    mediaType: CallMediaType.video,
+                    isGroup: conversation.type != ConversationType.direct,
+                  );
+              if (err != null && context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(err),
+                      backgroundColor: AppTheme.crimsonUrgent,
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+              }
+            },
             icon: Icon(Icons.videocam_outlined, size: 18, color: p.inkSecondary),
           ),
           if (onRemoteControlPeer != null)
@@ -144,8 +170,8 @@ class _ConversationHeader extends ConsumerWidget {
             ),
           IconButton(
             tooltip: 'Chia sẻ màn hình',
-            onPressed: () {
-              ref
+            onPressed: () async {
+              final err = await ref
                   .read(callControllerProvider.notifier)
                   .startCall(
                     conversationId: conversation.id,
@@ -153,7 +179,23 @@ class _ConversationHeader extends ConsumerWidget {
                     mediaType: CallMediaType.video,
                     isGroup: conversation.type != ConversationType.direct,
                   );
-              ref.read(callControllerProvider.notifier).toggleScreenShare();
+              if (err != null) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text(err),
+                        backgroundColor: AppTheme.crimsonUrgent,
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                }
+                return;
+              }
+              await ref
+                  .read(callControllerProvider.notifier)
+                  .setScreenShare(enabled: true);
             },
             icon: Icon(
               Icons.screen_share_outlined,

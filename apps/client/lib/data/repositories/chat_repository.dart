@@ -284,11 +284,10 @@ class ChatRepository {
     return messages.length;
   }
 
-  Future<void> syncAllFromServer({
+  Future<void> syncDirectoryFromServer({
     required HospitalApiClient api,
     required String baseUrl,
     required String accessToken,
-    String? currentUserId,
   }) async {
     final departments = await api.fetchDepartments(
       baseUrl: baseUrl,
@@ -335,6 +334,19 @@ class ChatRepository {
             ),
           )
           .toList(),
+    );
+  }
+
+  Future<void> syncAllFromServer({
+    required HospitalApiClient api,
+    required String baseUrl,
+    required String accessToken,
+    String? currentUserId,
+  }) async {
+    await syncDirectoryFromServer(
+      api: api,
+      baseUrl: baseUrl,
+      accessToken: accessToken,
     );
 
     final rawConversations = await api.fetchConversations(

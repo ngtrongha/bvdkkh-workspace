@@ -116,7 +116,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     state = state.with_infra(infra);
 
     let (gc_stop_tx, gc_stop_rx) = tokio::sync::watch::channel(false);
+    let it_ops_stop_rx = gc_stop_rx.clone();
     gc::spawn_gc_task(state.clone(), gc_stop_rx);
+    gc::spawn_it_ops_jobs_task(state.clone(), it_ops_stop_rx);
 
     let shutdown_state = state.clone();
     let pool_to_close = match &state.store {

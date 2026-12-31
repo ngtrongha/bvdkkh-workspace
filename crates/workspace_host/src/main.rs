@@ -1,9 +1,12 @@
 //! `workspace-host.exe` — BVDKKH Workspace headless Windows 10/11 x64 Service,
 //! CLI, detached LAN upgrader, and Machine Principal IPC daemon.
 
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
-use workspace_agent::deployment::{run_deployment_ws_loop, send_heartbeat};
+use tokio::sync::{RwLock, mpsc, watch};
+use workspace_agent::deployment::{
+    DeploymentWsOptions, run_deployment_ws_loop_with_options, send_heartbeat_with_token,
+};
 use workspace_agent::identity::{
     DeviceIdentity, hash_password_sha256, load_host_settings, load_password_policy,
     read_windows_machine_guid, resolve_portable_or_installed_identity, save_password_policy,
@@ -133,6 +136,8 @@ async fn run_host_daemon(
     } else {
         None
     };
+    let (inv_trigger_tx, inv_trigger_rx) = mpsc::unbounded_channel::<()>();
+    let (wp_trigger_tx, mut wp_trigger_rx) = mpsc::unbounded_channel::<()>();
     if !args.once && !args.portable && !args.no_wallpaper {
         let mut wp_shutdown = shutdown_rx.clone();
         let wp_ipc = ipc_state.clone();
@@ -140,9 +145,12 @@ async fn run_host_daemon(
         let wp_api_override = args.api_base_explicit.then(|| args.api_base.clone());
         bg_tasks.push(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(300));
+            let mut force_next = false;
             loop {
                 let settings = wp_ipc.current_settings();
-                if settings.wallpaper_update_on_startup {
+                if settings.wallpaper_update_on_startup || force_next {
+                    let skip_if_unchanged = !force_next;
+                    force_next = false;
                     let mut api_bases = Vec::new();
                     if let Some(ref ov) = wp_api_override {
                         api_bases.push(ov.clone());
@@ -165,7 +173,7 @@ async fn run_host_daemon(
                             bundled_template: exe_tpl,
                             api_bases,
                             lock_wallpaper: settings.wallpaper_lock,
-                            skip_if_unchanged: true,
+                            skip_if_unchanged,
                         },
                     )
                     .await
@@ -186,16 +194,22 @@ async fn run_host_daemon(
                             break;
                         }
                     }
+                    triggered = wp_trigger_rx.recv() => {
+                        if triggered.is_some() {
+                            force_next = true;
+                        }
+                    }
                     _ = interval.tick() => {}
                 }
             }
         }));
     }
 
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let http = workspace_agent::tls::build_http_client(
+        Some(&args.data_dir),
+        Duration::from_secs(15),
+        true,
+    );
 
     let selector = workspace_transport::ApiEndpointSelector::new(if args.api_base_explicit {
         &args.api_base
@@ -321,19 +335,29 @@ async fn run_host_daemon(
         return;
     }
 
+    let shared_device_token = Arc::new(RwLock::new(device_jwt.clone()));
+
     if !args.once {
         let ws_shutdown = shutdown_rx.clone();
         let ws_api = effective_api_base.clone();
         let ws_code = identity.device_code.clone();
         let ws_guid = identity.machine_guid.clone();
         let ws_host = identity.hostname.clone();
+        let ws_data_dir = args.data_dir.clone();
+        let ws_token = shared_device_token.clone();
         bg_tasks.push(tokio::spawn(async move {
-            run_deployment_ws_loop(
-                ws_api,
-                ws_code,
-                ws_guid,
-                env!("CARGO_PKG_VERSION").to_string(),
-                ws_host,
+            run_deployment_ws_loop_with_options(
+                DeploymentWsOptions {
+                    api_base: ws_api,
+                    device_code: ws_code,
+                    uuid: ws_guid,
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    hostname: ws_host,
+                    data_dir: ws_data_dir,
+                    device_token: ws_token,
+                    inventory_trigger_tx: Some(inv_trigger_tx),
+                    wallpaper_trigger_tx: Some(wp_trigger_tx),
+                },
                 ws_shutdown,
             )
             .await;
@@ -345,6 +369,7 @@ async fn run_host_daemon(
         let hb_code = identity.device_code.clone();
         let hb_guid = identity.machine_guid.clone();
         let hb_host = identity.hostname.clone();
+        let hb_token = shared_device_token.clone();
         bg_tasks.push(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             loop {
@@ -355,13 +380,15 @@ async fn run_host_daemon(
                         }
                     }
                     _ = interval.tick() => {
-                        if let Err(err) = send_heartbeat(
+                        let tok = hb_token.read().await.clone();
+                        if let Err(err) = send_heartbeat_with_token(
                             &hb_http,
                             &hb_api,
                             &hb_code,
                             &hb_guid,
                             env!("CARGO_PKG_VERSION"),
                             &hb_host,
+                            (!tok.trim().is_empty()).then_some(tok.as_str()),
                         ).await {
                             tracing::debug!(%err, "Deployment HTTP heartbeat failed");
                         }
@@ -376,7 +403,9 @@ async fn run_host_daemon(
             effective_api_base.clone(),
             identity.device_code.clone(),
             identity.machine_guid.clone(),
+            shared_device_token.clone(),
             Duration::from_secs(3600),
+            inv_trigger_rx,
             inv_shutdown,
         )));
 
@@ -385,12 +414,13 @@ async fn run_host_daemon(
             let upd_ipc = ipc_state.clone();
             let upd_data_dir = args.data_dir.clone();
             let upd_primary_api = effective_api_base.clone();
+            let upd_token = shared_device_token.clone();
             bg_tasks.push(tokio::spawn(async move {
-                let upd_client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_secs(120))
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new());
+                let upd_client = workspace_agent::tls::build_http_client(
+                    Some(&upd_data_dir),
+                    Duration::from_secs(120),
+                    false,
+                );
                 let mut wait_dur = Duration::from_secs(120);
                 loop {
                     tokio::select! {
@@ -417,9 +447,14 @@ async fn run_host_daemon(
                     if !trimmed.is_empty() && !bases.iter().any(|b| b == trimmed) {
                         bases.push(trimmed.to_string());
                     }
+                    let tok = upd_token.read().await.clone();
                     for base in &bases {
-                        match workspace_agent::updater::fetch_server_update_manifest(&upd_client, base)
-                            .await
+                        match workspace_agent::updater::fetch_server_update_manifest_with_token(
+                            &upd_client,
+                            base,
+                            (!tok.trim().is_empty()).then_some(tok.as_str()),
+                        )
+                        .await
                         {
                             Ok(Some(manifest)) => {
                                 match workspace_agent::updater::evaluate_update_readiness(
@@ -544,6 +579,7 @@ async fn run_host_daemon(
                 )
                 .await
                 {
+                    *shared_device_token.write().await = data.device_token.clone();
                     runtime_cfg.device_jwt = data.device_token;
                     runtime_cfg.password_policy.vip_locked |= data.is_vip;
                     if (args.signal_url.is_none() || args.relay_url.is_none())

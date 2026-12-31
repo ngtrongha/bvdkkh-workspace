@@ -206,18 +206,26 @@ class DeviceRepository {
     }
   }
 
-  /// Requests a short-lived HS256 JWT session token for `bvdkkh-relay`.
+  /// Requests a short-lived Ed25519 JWT relay session token from `workspace_server`.
   Future<Map<String, dynamic>> requestSessionToken(
     String deviceCode, {
     String mode = 'desktop',
   }) async {
     final cleanId = deviceCode.replaceAll(' ', '').trim();
+    final normalizedMode = switch (mode.trim().toLowerCase()) {
+      'file' || 'file_transfer' => 'file',
+      'view_only' => 'view_only',
+      _ => 'desktop',
+    };
     try {
       final response = await _client.dio.post(
-        '/api/remote/session-token',
+        '/api/v1/remote/session-token',
         data: {
-          'target_device_code': cleanId,
-          'mode': mode == 'file_transfer' ? 'file_transfer' : 'desktop',
+          'target': {
+            'kind': 'device_code',
+            'device_code': cleanId,
+          },
+          'mode': normalizedMode,
         },
       );
       final data = response.data as Map<String, dynamic>;
@@ -232,29 +240,48 @@ class DeviceRepository {
           'session_token': null,
         };
       }
-      final inner = (data['data'] as Map<String, dynamic>?) ?? data;
-      final token = inner['session_token']?.toString() ?? '';
+      final inner = (data['data'] is Map)
+          ? Map<String, dynamic>.from(data['data'] as Map)
+          : data;
+      final token =
+          (inner['relay_token'] ?? inner['session_token'])?.toString().trim() ??
+              '';
       if (token.isEmpty) {
         return {
           'denied': true,
           'status_code': 500,
-          'error': 'Phản hồi thiếu session_token',
-          'message': 'Phản hồi thiếu session_token',
+          'error': 'Phản hồi thiếu relay_token',
+          'message': 'Phản hồi thiếu relay_token',
           'session_token': null,
         };
       }
+      final relayWsUrl = inner['relay_ws_url']?.toString().trim() ?? '';
       final endpoints = inner['endpoints'] is Map
           ? Map<String, dynamic>.from(inner['endpoints'] as Map)
-          : <String, dynamic>{};
+          : (relayWsUrl.isNotEmpty
+              ? <String, dynamic>{'lan_ws': relayWsUrl}
+              : <String, dynamic>{});
+      final expiresAt = (inner['expires_at'] as num?)?.toInt() ??
+          (inner['expires_in_seconds'] is num
+              ? (DateTime.now().millisecondsSinceEpoch ~/ 1000) +
+                  (inner['expires_in_seconds'] as num).toInt()
+              : null);
+      final isVip = inner['is_vip_target'] == true || inner['is_vip'] == true;
+      final autoAuthAllowed = inner['auto_auth_allowed'] is bool
+          ? inner['auto_auth_allowed'] as bool
+          : true;
       return {
         'denied': false,
         'session_id': inner['session_id']?.toString(),
         'session_token': token,
-        'expires_at': (inner['expires_at'] as num?)?.toInt(),
+        'relay_token': token,
+        'relay_ws_url': relayWsUrl,
+        'expires_at': expiresAt,
         'target_device_code':
             inner['target_device_code']?.toString() ?? cleanId,
-        'is_vip': inner['is_vip'] == true,
-        'auto_auth_allowed': inner['auto_auth_allowed'] == true,
+        'is_vip': isVip,
+        'auto_auth_allowed': autoAuthAllowed,
+        'device_password': inner['device_password']?.toString(),
         'endpoints': endpoints,
       };
     } catch (e) {
@@ -264,14 +291,21 @@ class DeviceRepository {
         statusCode = e.response?.statusCode;
         final body = e.response?.data;
         if (body is Map) {
-          serverMsg = (body['message'] ?? body['error'])?.toString().trim();
+          final nestedError = body['error'];
+          if (nestedError is Map) {
+            serverMsg = nestedError['message']?.toString().trim();
+          } else {
+            serverMsg = (body['message'] ?? nestedError)?.toString().trim();
+          }
         }
       }
       final fallbackMsg = statusCode == 403
           ? 'Bạn không có quyền điều khiển thiết bị này'
           : statusCode == 401
               ? 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại'
-              : 'Không thể khởi tạo phiên kết nối từ máy chủ';
+              : statusCode == 404
+                  ? 'Không tìm thấy thiết bị trên máy chủ'
+                  : 'Không thể khởi tạo phiên kết nối từ máy chủ';
       final effectiveMsg = (serverMsg != null && serverMsg.isNotEmpty)
           ? serverMsg
           : fallbackMsg;

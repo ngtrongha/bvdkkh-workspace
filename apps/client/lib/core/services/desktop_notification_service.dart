@@ -3,15 +3,21 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/settings/providers/settings_providers.dart';
+import 'client_log_service.dart';
+import 'desktop_system_service.dart';
 import 'sound_alert_service.dart';
 
 /// Native desktop notification wrapper using `flutter_local_notifications`
-/// (Windows Toast via C++/WinRT). Safely no-ops in headless tests.
+/// (Windows Toast via C++/WinRT) with fallback to native Win32 tray balloons.
 class DesktopNotificationService {
-  DesktopNotificationService({FlutterLocalNotificationsPlugin? plugin})
-    : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+  DesktopNotificationService({
+    FlutterLocalNotificationsPlugin? plugin,
+    DesktopSystemService? desktopSystem,
+  }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin(),
+       _desktopSystem = desktopSystem;
 
   final FlutterLocalNotificationsPlugin _plugin;
+  final DesktopSystemService? _desktopSystem;
   bool _initialized = false;
   int _nextId = 1;
 
@@ -38,9 +44,26 @@ class DesktopNotificationService {
         },
       );
       _initialized = true;
-    } catch (_) {
-      // Safe fallback in headless tests / environments lacking toast runtime
+    } catch (err) {
+      ClientLogService.instance.warn(
+        'notify',
+        'Failed initializing Windows Toast notifications',
+        error: err,
+      );
     }
+  }
+
+  Future<void> _fallbackBalloon({
+    required String title,
+    required String message,
+  }) async {
+    try {
+      await _desktopSystem?.showTrayBalloon(
+        title: title,
+        message: message,
+        playSound: false,
+      );
+    } catch (_) {}
   }
 
   Future<void> showMessageNotification({
@@ -56,15 +79,18 @@ class DesktopNotificationService {
         !(isUrgent && settings.urgentBypassMute)) {
       return;
     }
-    await initialize();
-    if (!_initialized) return;
-
     final body = settings.hideMessagePreview
         ? (isUrgent
               ? 'Cảnh báo hội chẩn khẩn cấp mới'
               : 'Tin nhắn nội bộ mới')
         : preview;
     final title = isUrgent ? '[KHẨN] $roomTitle' : '$senderName • $roomTitle';
+
+    await initialize();
+    if (!_initialized) {
+      await _fallbackBalloon(title: title, message: body);
+      return;
+    }
 
     try {
       await _plugin.show(
@@ -81,7 +107,14 @@ class DesktopNotificationService {
           ),
         ),
       );
-    } catch (_) {}
+    } catch (err) {
+      ClientLogService.instance.warn(
+        'notify',
+        'showMessageNotification failed, falling back to tray balloon',
+        error: err,
+      );
+      await _fallbackBalloon(title: title, message: body);
+    }
   }
 
   Future<void> showIncomingCallNotification({
@@ -91,13 +124,20 @@ class DesktopNotificationService {
     required String callId,
   }) async {
     if (!settings.desktopNotificationsEnabled) return;
+    final title = isVideo
+        ? 'Cuộc gọi video nội bộ đến'
+        : 'Cuộc gọi thoại nội bộ đến';
+
     await initialize();
-    if (!_initialized) return;
+    if (!_initialized) {
+      await _fallbackBalloon(title: title, message: callerName);
+      return;
+    }
 
     try {
       await _plugin.show(
         id: _nextId++,
-        title: isVideo ? 'Cuộc gọi video nội bộ đến' : 'Cuộc gọi thoại nội bộ đến',
+        title: title,
         body: callerName,
         payload: 'call:$callId',
         notificationDetails: const NotificationDetails(
@@ -107,7 +147,14 @@ class DesktopNotificationService {
           ),
         ),
       );
-    } catch (_) {}
+    } catch (err) {
+      ClientLogService.instance.warn(
+        'notify',
+        'showIncomingCallNotification failed, falling back to tray balloon',
+        error: err,
+      );
+      await _fallbackBalloon(title: title, message: callerName);
+    }
   }
 
   Future<void> showUpdateReadyNotification({
@@ -152,5 +199,7 @@ class DesktopNotificationService {
 }
 
 final desktopNotificationServiceProvider = Provider<DesktopNotificationService>(
-  (ref) => DesktopNotificationService(),
+  (ref) => DesktopNotificationService(
+    desktopSystem: ref.watch(desktopSystemServiceProvider),
+  ),
 );

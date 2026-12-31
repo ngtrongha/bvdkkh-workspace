@@ -30,6 +30,7 @@ class FloatingSessionManager extends ChangeNotifier {
     required String peerId,
     String? hostname,
     String? password,
+    Map<String, dynamic>? preIssuedToken,
   }) async {
     final cleanPeerId = peerId.replaceAll(' ', '').trim();
 
@@ -122,9 +123,10 @@ class FloatingSessionManager extends ChangeNotifier {
     String? relaySessionId;
     String? sessionToken;
     bool? autoAuthAllowed;
-    if (getIt.isRegistered<DeviceRepository>()) {
-      final tokenResult = await getIt<DeviceRepository>()
-          .requestSessionToken(cleanPeerId, mode: 'desktop');
+    if (preIssuedToken != null || getIt.isRegistered<DeviceRepository>()) {
+      final tokenResult = preIssuedToken ??
+          await getIt<DeviceRepository>()
+              .requestSessionToken(cleanPeerId, mode: 'desktop');
       if (tokenResult['denied'] == true ||
           (tokenResult['session_token']?.toString() ?? '').isEmpty) {
         debugPrint(

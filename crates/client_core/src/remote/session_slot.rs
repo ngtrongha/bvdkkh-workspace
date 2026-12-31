@@ -517,6 +517,56 @@ pub async fn run_viewer_session(
                                         "timestamp_ms": timestamp_ms,
                                     }));
                                 }
+                                ControlMsg::BackNotification {
+                                    block_input_state,
+                                    privacy_mode_state,
+                                    uac_active,
+                                    foreground_elevated,
+                                    details,
+                                } => {
+                                    push_event(&events, &target, "back_notification", serde_json::json!({
+                                        "block_input_state": block_input_state,
+                                        "privacy_mode_state": privacy_mode_state,
+                                        "uac_active": uac_active,
+                                        "foreground_elevated": foreground_elevated,
+                                        "details": details,
+                                    }));
+                                }
+                                ControlMsg::ElevationResponse { status } => {
+                                    push_event(&events, &target, "elevation_response", serde_json::json!({
+                                        "status": status,
+                                    }));
+                                }
+                                ControlMsg::CodecStatus {
+                                    active_codec,
+                                    hardware_accelerated,
+                                    auto_preset,
+                                } => {
+                                    if let Ok(mut guard) = slot.lock() {
+                                        guard.active_codec = Some(active_codec.clone());
+                                        guard.codec_hw = hardware_accelerated;
+                                    }
+                                    push_event(&events, &target, "codec_status", serde_json::json!({
+                                        "active_codec": active_codec,
+                                        "hardware_accelerated": hardware_accelerated,
+                                        "auto_preset": auto_preset,
+                                    }));
+                                }
+                                ControlMsg::WhiteboardStroke {
+                                    stroke_id,
+                                    color_argb,
+                                    width,
+                                    points,
+                                    clear_all,
+                                } => {
+                                    push_event(&events, &target, "whiteboard_stroke", serde_json::json!({
+                                        "stroke_id": stroke_id,
+                                        "color_argb": color_argb,
+                                        "width": width,
+                                        "points": points,
+                                        "clear_all": clear_all,
+                                    }));
+                                }
                                 _ => {}
                             }
                         }

@@ -78,7 +78,19 @@ class OrgDirectoryScreen extends HookConsumerWidget {
     final query = useState('');
     final unitFilter = useState<DepartmentUnitType?>(null);
     final onlineOnly = useState(false);
+    final isRefreshing = useState(false);
     final rustCore = ref.watch(rustCoreServiceProvider);
+
+    useEffect(() {
+      if (auth.isLiveServerMode) {
+        Future.microtask(
+          () => ref
+              .read(authControllerProvider.notifier)
+              .refreshDirectoryFromServer(),
+        );
+      }
+      return null;
+    }, [auth.isLiveServerMode, auth.user?.id]);
 
     final visibleDeptNodes = _buildDepartmentTree(departments).where((node) {
       if (unitFilter.value == null) return true;
@@ -105,20 +117,33 @@ class OrgDirectoryScreen extends HookConsumerWidget {
         .where((s) => s.presence != PresenceStatus.offline)
         .length;
 
-    Future<void> openDirectChat(StaffUser person) async {
+    void notify(String message, {bool isError = false}) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: isError ? AppTheme.crimsonUrgent : null,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
+
+    Future<String?> ensureDirectConversationId(StaffUser person) async {
       final authNow = ref.read(authControllerProvider);
       if (authNow.user != null && person.id == authNow.user!.id) {
-        return;
+        return null;
       }
       final repo = ref.read(chatRepositoryProvider);
       final existing = await repo.findDirectConversationByPeer(
         person.id,
         fallbackTitle: person.fullName,
       );
-      String convId;
       if (existing != null) {
-        convId = existing.id;
-      } else if (authNow.isLiveServerMode && authNow.accessToken != null) {
+        return existing.id;
+      }
+      if (authNow.isLiveServerMode && authNow.accessToken != null) {
         final prefs = ref.read(appPreferencesProvider);
         try {
           final created = await ref
@@ -132,26 +157,47 @@ class OrgDirectoryScreen extends HookConsumerWidget {
                 departmentId: person.departmentId,
               );
           await repo.upsertServerConversation(created);
-          convId = created.id;
+          return created.id;
         } on HospitalApiException catch (err) {
-          if (!context.mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(err.message)),
-          );
-          return;
+          notify(err.message, isError: true);
+          return null;
+        } catch (err) {
+          notify('Không thể tạo hội thoại trực tiếp: $err', isError: true);
+          return null;
         }
-      } else {
-        convId = await repo.createLocalConversation(
-          type: ConversationType.direct,
-          title: person.fullName,
-          departmentId: person.departmentId,
-          peerUserId: person.id,
-          currentUserId: authNow.user?.id,
-        );
       }
-      if (!context.mounted) return;
+      return repo.createLocalConversation(
+        type: ConversationType.direct,
+        title: person.fullName,
+        departmentId: person.departmentId,
+        peerUserId: person.id,
+        currentUserId: authNow.user?.id,
+      );
+    }
+
+    Future<void> openDirectChat(StaffUser person) async {
+      final convId = await ensureDirectConversationId(person);
+      if (convId == null || !context.mounted) return;
       ref.read(selectedConversationIdProvider.notifier).select(convId);
       onOpenChat();
+    }
+
+    Future<void> startDirectCall(
+      StaffUser person,
+      CallMediaType mediaType,
+    ) async {
+      final convId = await ensureDirectConversationId(person);
+      if (convId == null || !context.mounted) return;
+      final err = await ref
+          .read(callControllerProvider.notifier)
+          .startCall(
+            conversationId: convId,
+            peerName: person.fullName,
+            mediaType: mediaType,
+          );
+      if (err != null && context.mounted) {
+        notify(err, isError: true);
+      }
     }
 
     Future<void> showStaffContextMenu(
@@ -219,17 +265,9 @@ class OrgDirectoryScreen extends HookConsumerWidget {
         case 'chat':
           await openDirectChat(person);
         case 'audio':
-          ref.read(callControllerProvider.notifier).startCall(
-            conversationId: 'direct-${person.id}',
-            peerName: person.fullName,
-            mediaType: CallMediaType.audio,
-          );
+          await startDirectCall(person, CallMediaType.audio);
         case 'video':
-          ref.read(callControllerProvider.notifier).startCall(
-            conversationId: 'direct-${person.id}',
-            peerName: person.fullName,
-            mediaType: CallMediaType.video,
-          );
+          await startDirectCall(person, CallMediaType.video);
         case 'copy_code':
           await Clipboard.setData(ClipboardData(text: person.employeeCode));
           if (!context.mounted) return;
@@ -409,6 +447,38 @@ class OrgDirectoryScreen extends HookConsumerWidget {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (auth.isLiveServerMode) ...[
+                        OutlinedButton.icon(
+                          key: const Key('org_directory_refresh_btn'),
+                          onPressed: isRefreshing.value
+                              ? null
+                              : () async {
+                                  isRefreshing.value = true;
+                                  try {
+                                    await ref
+                                        .read(authControllerProvider.notifier)
+                                        .refreshDirectoryFromServer(
+                                          force: true,
+                                        );
+                                  } finally {
+                                    if (context.mounted) {
+                                      isRefreshing.value = false;
+                                    }
+                                  }
+                                },
+                          icon: isRefreshing.value
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.refresh_outlined, size: 16),
+                          label: const Text('Làm mới'),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
                       HospitalFilterChip(
                         label: 'Chỉ trực tuyến',
                         selected: onlineOnly.value,
@@ -537,18 +607,10 @@ class OrgDirectoryScreen extends HookConsumerWidget {
                                       const SizedBox(width: 8),
                                       IconButton.outlined(
                                         tooltip: 'Gọi nội bộ (LiveKit LAN)',
-                                        onPressed: () {
-                                          ref
-                                              .read(
-                                                callControllerProvider.notifier,
-                                              )
-                                              .startCall(
-                                                conversationId:
-                                                    'direct-${person.id}',
-                                                peerName: person.fullName,
-                                                mediaType: CallMediaType.audio,
-                                              );
-                                        },
+                                        onPressed: () => startDirectCall(
+                                          person,
+                                          CallMediaType.audio,
+                                        ),
                                         icon: const Icon(
                                           Icons.call_outlined,
                                           size: 18,

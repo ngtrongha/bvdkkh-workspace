@@ -16,6 +16,7 @@ mixin _HospitalApiMediaMixin on _HospitalApiClientBase {
     );
     final rawIce = json['ice_servers'] as List<dynamic>? ?? const [];
     return CallTokenPayload(
+      callId: json['call_id'] as String?,
       livekitUrl: json['livekit_url'] as String,
       roomName: json['room_name'] as String,
       token: json['token'] as String,

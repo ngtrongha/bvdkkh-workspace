@@ -7,6 +7,7 @@ import '../../../data/remote/hospital_api_client.dart';
 import '../../../domain/models/conversation.dart';
 import '../../../domain/models/staff_user.dart';
 import '../../auth/providers/auth_providers.dart';
+import '../../org/providers/org_providers.dart';
 import '../providers/chat_providers.dart';
 
 /// Opens a dialog to create a group/department/E2EE conversation with a
@@ -45,7 +46,7 @@ Future<List<String>?> showAddMembersDialog({
   );
 }
 
-class _CreateConversationDialog extends StatefulWidget {
+class _CreateConversationDialog extends ConsumerStatefulWidget {
   const _CreateConversationDialog({
     required this.ref,
     required this.staff,
@@ -59,11 +60,12 @@ class _CreateConversationDialog extends StatefulWidget {
   final Set<String> initialSelectedUserIds;
 
   @override
-  State<_CreateConversationDialog> createState() =>
+  ConsumerState<_CreateConversationDialog> createState() =>
       _CreateConversationDialogState();
 }
 
-class _CreateConversationDialogState extends State<_CreateConversationDialog> {
+class _CreateConversationDialogState
+    extends ConsumerState<_CreateConversationDialog> {
   final _titleController = TextEditingController();
   final _searchController = TextEditingController();
   final Set<String> _selectedIds = <String>{};
@@ -89,10 +91,10 @@ class _CreateConversationDialogState extends State<_CreateConversationDialog> {
     super.dispose();
   }
 
-  List<StaffUser> _filteredCandidates() {
+  List<StaffUser> _filteredCandidates(List<StaffUser> sourceStaff) {
     final rustCore = widget.ref.read(rustCoreServiceProvider);
     final q = rustCore.normalizeVietnameseForSearch(_searchController.text);
-    return widget.staff.where((s) {
+    return sourceStaff.where((s) {
       if (widget.currentUserId != null && s.id == widget.currentUserId) {
         return false;
       }
@@ -173,7 +175,10 @@ class _CreateConversationDialogState extends State<_CreateConversationDialog> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final candidates = _filteredCandidates();
+    final liveStaff = ref.watch(staffDirectoryProvider).value;
+    final candidates = _filteredCandidates(
+      (liveStaff != null && liveStaff.isNotEmpty) ? liveStaff : widget.staff,
+    );
 
     return AlertDialog(
       title: const Text('Tạo cuộc trò chuyện mới'),
@@ -353,7 +358,7 @@ class _CreateConversationDialogState extends State<_CreateConversationDialog> {
   }
 }
 
-class _AddMembersDialog extends StatefulWidget {
+class _AddMembersDialog extends ConsumerStatefulWidget {
   const _AddMembersDialog({
     required this.staff,
     required this.excludedUserIds,
@@ -363,10 +368,10 @@ class _AddMembersDialog extends StatefulWidget {
   final Set<String> excludedUserIds;
 
   @override
-  State<_AddMembersDialog> createState() => _AddMembersDialogState();
+  ConsumerState<_AddMembersDialog> createState() => _AddMembersDialogState();
 }
 
-class _AddMembersDialogState extends State<_AddMembersDialog> {
+class _AddMembersDialogState extends ConsumerState<_AddMembersDialog> {
   final _searchController = TextEditingController();
   final Set<String> _selectedIds = <String>{};
 
@@ -379,8 +384,12 @@ class _AddMembersDialogState extends State<_AddMembersDialog> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final liveStaff = ref.watch(staffDirectoryProvider).value;
+    final sourceStaff = (liveStaff != null && liveStaff.isNotEmpty)
+        ? liveStaff
+        : widget.staff;
     final q = _searchController.text.trim().toLowerCase();
-    final candidates = widget.staff.where((s) {
+    final candidates = sourceStaff.where((s) {
       if (widget.excludedUserIds.contains(s.id)) return false;
       if (q.isEmpty) return true;
       return '${s.fullName} ${s.employeeCode} ${s.title}'

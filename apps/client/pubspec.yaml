@@ -1,7 +1,7 @@
 name: bvdkkh_workspace
 description: "BVDKKH Workspace — Unified Hospital Messaging, Calling & IT Remote Client (100% Riverpod 3)."
 publish_to: 'none'
-version: 1.0.0+5
+version: 1.0.1+1
 
 environment:
   sdk: ^3.11.0

@@ -39,6 +39,12 @@ class ConnectOptionDialog extends StatelessWidget {
     return false;
   }
 
+  String _sessionErrorTitle(Object? statusCode) {
+    if (statusCode == 403) return 'Không có quyền điều khiển';
+    if (statusCode == 401) return 'Phiên đăng nhập hết hạn';
+    return 'Không thể khởi tạo phiên';
+  }
+
   void _openDesktopApp(BuildContext context, String cleanId) async {
     if (!_canControl(context)) {
       AppToast.error(context,
@@ -54,14 +60,23 @@ class ConnectOptionDialog extends StatelessWidget {
         if (context.mounted) {
           AppToast.error(
             context,
-            title: 'Không có quyền điều khiển',
+            title: _sessionErrorTitle(res['status_code']),
             description: res['message']?.toString() ??
-                'Bạn không có quyền điều khiển thiết bị này',
+                'Không thể khởi tạo phiên kết nối từ máy chủ',
           );
         }
         return;
       }
-    } catch (_) {}
+    } catch (_) {
+      if (context.mounted) {
+        AppToast.error(
+          context,
+          title: 'Không thể khởi tạo phiên',
+          description: 'Không thể khởi tạo phiên kết nối từ máy chủ',
+        );
+      }
+      return;
+    }
 
     final uri = Uri.parse(uriStr);
     try {
@@ -99,21 +114,31 @@ class ConnectOptionDialog extends StatelessWidget {
       AppToast.error(context,
           title: 'Lỗi', description: 'ID thiết bị không hợp lệ');
     } else {
+      final Map<String, dynamic> res;
       try {
         final repo = getIt<DeviceRepository>();
-        final res = await repo.requestSessionToken(cleanId);
+        res = await repo.requestSessionToken(cleanId);
         if (res['denied'] == true) {
           if (context.mounted) {
             AppToast.error(
               context,
-              title: 'Không có quyền điều khiển',
+              title: _sessionErrorTitle(res['status_code']),
               description: res['message']?.toString() ??
-                  'Bạn không có quyền điều khiển thiết bị này',
+                  'Không thể khởi tạo phiên kết nối từ máy chủ',
             );
           }
           return;
         }
-      } catch (_) {}
+      } catch (_) {
+        if (context.mounted) {
+          AppToast.error(
+            context,
+            title: 'Không thể khởi tạo phiên',
+            description: 'Không thể khởi tạo phiên kết nối từ máy chủ',
+          );
+        }
+        return;
+      }
 
       if (context.mounted) {
         Navigator.of(context).pop();
@@ -122,6 +147,7 @@ class ConnectOptionDialog extends StatelessWidget {
       manager.openSession(
         peerId: cleanId,
         hostname: device.hostname,
+        preIssuedToken: res,
       );
     }
   }
@@ -145,14 +171,23 @@ class ConnectOptionDialog extends StatelessWidget {
           if (context.mounted) {
             AppToast.error(
               context,
-              title: 'Không có quyền điều khiển',
+              title: _sessionErrorTitle(res['status_code']),
               description: res['message']?.toString() ??
-                  'Bạn không có quyền điều khiển thiết bị này',
+                  'Không thể khởi tạo phiên kết nối từ máy chủ',
             );
           }
           return;
         }
-      } catch (_) {}
+      } catch (_) {
+        if (context.mounted) {
+          AppToast.error(
+            context,
+            title: 'Không thể khởi tạo phiên',
+            description: 'Không thể khởi tạo phiên kết nối từ máy chủ',
+          );
+        }
+        return;
+      }
       if (context.mounted) {
         Navigator.of(context).pop();
       }

@@ -587,6 +587,13 @@ class ChatShellScreen extends HookConsumerWidget {
     Future<void> openCreateConversationDialog({
       Set<String> initialSelectedUserIds = const <String>{},
     }) async {
+      if (auth.isLiveServerMode) {
+        unawaited(
+          ref
+              .read(authControllerProvider.notifier)
+              .refreshDirectoryFromServer(),
+        );
+      }
       final staffNow =
           ref.read(staffDirectoryProvider).value ?? const <StaffUser>[];
       final createdId = await showCreateConversationDialog(
@@ -623,75 +630,80 @@ class ChatShellScreen extends HookConsumerWidget {
 
       return Scaffold(
         backgroundColor: AppTheme.railNavy,
-        body: Center(
-          child: Container(
-            width: 380,
-            padding: const EdgeInsets.all(32),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const HospitalAppLogo(size: 56, radius: 14),
-                const SizedBox(height: 16),
-                Text(
-                  'Ứng dụng đang khóa nhanh',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: p.inkPrimary,
-                  ),
+        body: Stack(
+          children: [
+            Center(
+              child: Container(
+                width: 380,
+                padding: const EdgeInsets.all(32),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: p.border),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  auth.user?.employeeCode ?? '',
-                  style: AppTheme.tabular(
-                    TextStyle(
-                      fontSize: 13,
-                      color: p.inkSecondary,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const HospitalAppLogo(size: 56, radius: 14),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Ứng dụng đang khóa nhanh',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: p.inkPrimary,
+                      ),
                     ),
-                  ),
-                ),
-                if (requirePin) ...[
-                  const SizedBox(height: 20),
-                  TextField(
-                    key: const Key('unlock_pin_field'),
-                    controller: unlockPinController,
-                    obscureText: true,
-                    autofocus: true,
-                    keyboardType: TextInputType.number,
-                    maxLength: 6,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    onSubmitted: (_) => attemptUnlock(),
-                    decoration: InputDecoration(
-                      labelText: 'Nhập mã PIN mở khóa',
-                      counterText: '',
-                      errorText: unlockPinError.value,
-                      prefixIcon: const Icon(Icons.pin_outlined, size: 18),
+                    const SizedBox(height: 8),
+                    Text(
+                      auth.user?.employeeCode ?? '',
+                      style: AppTheme.tabular(
+                        TextStyle(
+                          fontSize: 13,
+                          color: p.inkSecondary,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
-                const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: attemptUnlock,
-                    child: const Text('Mở khóa'),
-                  ),
+                    if (requirePin) ...[
+                      const SizedBox(height: 20),
+                      TextField(
+                        key: const Key('unlock_pin_field'),
+                        controller: unlockPinController,
+                        obscureText: true,
+                        autofocus: true,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                        onSubmitted: (_) => attemptUnlock(),
+                        decoration: InputDecoration(
+                          labelText: 'Nhập mã PIN mở khóa',
+                          counterText: '',
+                          errorText: unlockPinError.value,
+                          prefixIcon: const Icon(Icons.pin_outlined, size: 18),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 24),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: attemptUnlock,
+                        child: const Text('Mở khóa'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () => ref
+                          .read(authControllerProvider.notifier)
+                          .signOutForShiftChange(),
+                      child: const Text('Đăng xuất đổi ca'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () => ref
-                      .read(authControllerProvider.notifier)
-                      .signOutForShiftChange(),
-                  child: const Text('Đăng xuất đổi ca'),
-                ),
-              ],
+              ),
             ),
-          ),
+            const IncomingCallOverlay(),
+          ],
         ),
       );
     }
@@ -1015,7 +1027,7 @@ class ChatShellScreen extends HookConsumerWidget {
                                             } catch (_) {}
                                           }
                                         case 'audio':
-                                          await ref
+                                          final err = await ref
                                               .read(
                                                 callControllerProvider.notifier,
                                               )
@@ -1027,8 +1039,11 @@ class ChatShellScreen extends HookConsumerWidget {
                                                     conv.type !=
                                                     ConversationType.direct,
                                               );
+                                          if (err != null) {
+                                            showChatSnack(err, isError: true);
+                                          }
                                         case 'video':
-                                          await ref
+                                          final err = await ref
                                               .read(
                                                 callControllerProvider.notifier,
                                               )
@@ -1040,6 +1055,9 @@ class ChatShellScreen extends HookConsumerWidget {
                                                     conv.type !=
                                                     ConversationType.direct,
                                               );
+                                          if (err != null) {
+                                            showChatSnack(err, isError: true);
+                                          }
                                         case 'info':
                                           ref
                                               .read(

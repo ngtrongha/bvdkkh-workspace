@@ -996,3 +996,42 @@ pub async fn notify_users_about_avatar(
             .await;
     }
 }
+
+/// Notifies connected clients that the org/staff directory changed.
+/// Uses fail-closed visibility filtering when `subject_dept_ids` is provided;
+/// clients then re-fetch RBAC-filtered REST endpoints (no PII broadcast here).
+pub async fn notify_directory_updated(
+    state: &AppState,
+    subject_dept_ids: Option<&[Uuid]>,
+    reason: &str,
+) {
+    let snapshot = state.hub.connected_users_snapshot().await;
+    let targets: Vec<Uuid> = match subject_dept_ids {
+        None => snapshot.into_iter().map(|(uid, _, _)| uid).collect(),
+        Some(dept_ids) => snapshot
+            .into_iter()
+            .filter_map(|(viewer_id, _, viewer_meta)| {
+                let meta = viewer_meta?;
+                if meta.is_all_hospital
+                    || dept_ids.iter().any(|d| meta.visible_departments.contains(d))
+                {
+                    Some(viewer_id)
+                } else {
+                    None
+                }
+            })
+            .collect(),
+    };
+
+    if !targets.is_empty() {
+        state
+            .hub
+            .send_to_users(
+                &targets,
+                &ServerWsEvent::DirectoryUpdated {
+                    reason: reason.to_string(),
+                },
+            )
+            .await;
+    }
+}

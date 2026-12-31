@@ -277,6 +277,9 @@ pub enum ServerWsEvent {
         user_id: Uuid,
         avatar_version: i64,
     },
+    DirectoryUpdated {
+        reason: String,
+    },
     CallSignalEvent {
         conversation_id: Uuid,
         call_id: Uuid,
@@ -406,6 +409,17 @@ mod tests {
                 avatar_version: 3,
                 ..
             }
+        ));
+
+        let dir = ServerWsEvent::DirectoryUpdated {
+            reason: "user_activated".to_string(),
+        };
+        let dir_json = serde_json::to_string(&dir).expect("encode directory updated");
+        let decoded_dir: ServerWsEvent =
+            serde_json::from_str(&dir_json).expect("decode directory updated");
+        assert!(matches!(
+            decoded_dir,
+            ServerWsEvent::DirectoryUpdated { ref reason } if reason == "user_activated"
         ));
     }
 

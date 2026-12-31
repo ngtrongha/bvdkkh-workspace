@@ -7,6 +7,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:uuid/uuid.dart';
 
+import '../../../core/services/client_log_service.dart';
 import '../../../core/services/desktop_notification_service.dart';
 import '../../../core/services/desktop_system_service.dart';
 import '../../../core/services/sound_alert_service.dart';
@@ -23,14 +24,23 @@ final liveKitRoomTickProvider = Provider<ValueNotifier<int>>((ref) {
 });
 
 class CallController extends Notifier<ActiveCallState> {
+  static const Duration _incomingRingTimeout = Duration(seconds: 45);
+
   lk.Room? _room;
   lk.EventsListener<lk.RoomEvent>? _roomListener;
+  Timer? _ringTimeoutTimer;
 
   lk.Room? get activeRoom => _room;
+
+  void _cancelRingTimeout() {
+    _ringTimeoutTimer?.cancel();
+    _ringTimeoutTimer = null;
+  }
 
   @override
   ActiveCallState build() {
     ref.onDispose(() {
+      _cancelRingTimeout();
       unawaited(_disposeRoom());
     });
     return const ActiveCallState.idle();
@@ -59,6 +69,10 @@ class CallController extends Notifier<ActiveCallState> {
   }
 
   Future<void> _disposeRoom() async {
+    _cancelRingTimeout();
+    if (ref.mounted) {
+      unawaited(ref.read(desktopSystemServiceProvider).setFullscreen(false));
+    }
     final room = _room;
     _room = null;
     final listener = _roomListener;
@@ -292,12 +306,16 @@ class CallController extends Notifier<ActiveCallState> {
     }
   }
 
-  Future<void> startCall({
+  Future<String?> startCall({
     required String conversationId,
     required String peerName,
     required CallMediaType mediaType,
     bool isGroup = false,
   }) async {
+    if (conversationId.trim().isEmpty) {
+      return 'Không xác định được hội thoại để khởi tạo cuộc gọi.';
+    }
+    _cancelRingTimeout();
     final callId = const Uuid().v4();
     var roomName = 'conv-$conversationId';
     var livekitUrl = 'wss://chat.bvdkkh.local/livekit';
@@ -308,6 +326,7 @@ class CallController extends Notifier<ActiveCallState> {
 
     final auth = ref.read(authControllerProvider);
     String? statusMessage;
+    String? returnError;
     var activeCallId = callId;
 
     if (auth.isLiveServerMode && auth.accessToken != null) {
@@ -321,6 +340,9 @@ class CallController extends Notifier<ActiveCallState> {
               conversationId: conversationId,
               mediaType: mediaType.name,
             );
+        if (tokenPayload.callId != null && tokenPayload.callId!.isNotEmpty) {
+          activeCallId = tokenPayload.callId!;
+        }
         roomName = tokenPayload.roomName;
         livekitUrl = resolveLiveKitUrl(
           tokenPayload.livekitUrl,
@@ -357,17 +379,26 @@ class CallController extends Notifier<ActiveCallState> {
           muted: muted,
           cameraOff: cameraOff,
         );
+        returnError = connectErr;
         statusMessage =
             connectErr ??
             (_room != null && _room!.remoteParticipants.isNotEmpty
                 ? null
                 : 'Đang chờ người nhận nghe máy...');
       } catch (err) {
-        statusMessage = 'Lỗi khởi tạo cuộc gọi: $err';
+        ClientLogService.instance.error(
+          'call',
+          'startCall failed',
+          error: err,
+        );
+        if (ref.mounted) {
+          state = const ActiveCallState.idle();
+        }
+        return 'Lỗi khởi tạo cuộc gọi: $err';
       }
     }
 
-    if (!ref.mounted) return;
+    if (!ref.mounted) return returnError;
     state = ActiveCallState.connected(
       callId: activeCallId,
       conversationId: conversationId,
@@ -399,6 +430,7 @@ class CallController extends Notifier<ActiveCallState> {
             ),
           );
     }
+    return returnError;
   }
 
   Future<void> handleRemoteCallSignal(Map<String, dynamic> payload) async {
@@ -417,6 +449,20 @@ class CallController extends Notifier<ActiveCallState> {
     switch (signal) {
       case 'offer_ring':
         if (state is CallIdle) {
+          if (convId.isNotEmpty) {
+            final exists = await ref
+                .read(appDatabaseProvider)
+                .hasConversation(convId);
+            if (!exists && ref.mounted) {
+              unawaited(
+                ref
+                    .read(realtimeSyncServiceProvider)
+                    .onRefreshConversationsRequested
+                    ?.call(),
+              );
+            }
+          }
+          if (!ref.mounted) return;
           receiveIncomingCall(
             callId: callId,
             conversationId: convId,
@@ -445,7 +491,9 @@ class CallController extends Notifier<ActiveCallState> {
           } catch (_) {}
         }
       case 'accept':
+        _cancelRingTimeout();
         unawaited(sound.stopCallRingtone());
+        unawaited(ref.read(desktopSystemServiceProvider).flashWindow(false));
         final current = state;
         if (current is CallConnected && current.conversationId == convId) {
           state = current.copyWith(statusMessage: null);
@@ -453,7 +501,9 @@ class CallController extends Notifier<ActiveCallState> {
       case 'decline':
       case 'busy':
       case 'hangup':
+        _cancelRingTimeout();
         unawaited(sound.stopCallRingtone());
+        unawaited(ref.read(desktopSystemServiceProvider).flashWindow(false));
         final current = state;
         final matches = switch (current) {
           CallRinging(:final conversationId) => conversationId == convId,
@@ -479,6 +529,7 @@ class CallController extends Notifier<ActiveCallState> {
     required CallMediaType mediaType,
     String? roomName,
   }) {
+    _cancelRingTimeout();
     state = ActiveCallState.ringing(
       callId: callId,
       conversationId: conversationId,
@@ -487,13 +538,26 @@ class CallController extends Notifier<ActiveCallState> {
       direction: CallDirection.incoming,
       roomName: roomName ?? 'conv-$conversationId',
     );
-    unawaited(ref.read(desktopSystemServiceProvider).showWindow());
+    final desktopSystem = ref.read(desktopSystemServiceProvider);
+    unawaited(desktopSystem.showWindow(urgent: true));
+    unawaited(desktopSystem.flashWindow(true));
+    _ringTimeoutTimer = Timer(_incomingRingTimeout, () {
+      if (!ref.mounted) return;
+      final current = state;
+      if (current is CallRinging && current.callId == callId) {
+        unawaited(ref.read(soundAlertServiceProvider).stopCallRingtone());
+        unawaited(ref.read(desktopSystemServiceProvider).flashWindow(false));
+        state = const ActiveCallState.idle();
+      }
+    });
   }
 
   Future<void> acceptIncoming() async {
     final current = state;
     if (current is! CallRinging) return;
+    _cancelRingTimeout();
     await ref.read(soundAlertServiceProvider).stopCallRingtone();
+    unawaited(ref.read(desktopSystemServiceProvider).flashWindow(false));
 
     final settings = ref.read(settingsControllerProvider);
     final cameraOff =
@@ -568,7 +632,9 @@ class CallController extends Notifier<ActiveCallState> {
 
   Future<void> declineIncoming() async {
     final current = state;
+    _cancelRingTimeout();
     await ref.read(soundAlertServiceProvider).stopCallRingtone();
+    unawaited(ref.read(desktopSystemServiceProvider).flashWindow(false));
     if (current is CallRinging) {
       final auth = ref.read(authControllerProvider);
       if (auth.isLiveServerMode) {
@@ -720,7 +786,10 @@ class CallController extends Notifier<ActiveCallState> {
 
   Future<void> endCall() async {
     final current = state;
+    _cancelRingTimeout();
     await ref.read(soundAlertServiceProvider).stopCallRingtone();
+    unawaited(ref.read(desktopSystemServiceProvider).flashWindow(false));
+    unawaited(ref.read(desktopSystemServiceProvider).setFullscreen(false));
     final auth = ref.read(authControllerProvider);
     if (auth.isLiveServerMode) {
       switch (current) {

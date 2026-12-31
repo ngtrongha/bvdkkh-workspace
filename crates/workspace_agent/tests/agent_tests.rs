@@ -647,3 +647,110 @@ fn test_hospital_lan_ipv4_and_guid_normalization() {
         None
     );
 }
+
+#[test]
+fn test_full_device_telemetry_parser_and_filters() {
+    use workspace_agent::inventory::{parse_full_device_telemetry_json, should_sync_telemetry};
+
+    let raw = r#"{
+        "hostname": "KHOA-NOI-01",
+        "username": "BVDKKH\\bs.an",
+        "os": "Microsoft Windows 11 Pro",
+        "cpu": "Intel(R) Core(TM) i7-12700",
+        "memory": "16 GB",
+        "hardware_info": {
+            "motherboard": {"Manufacturer": "ASUS", "Product": "B660M", "SerialNumber": "To be filled by O.E.M."},
+            "bios": {"Manufacturer": "AMI", "Version": "1.0", "SerialNumber": "BIOS-999"},
+            "ram_modules": {"DeviceLocator": "DIMM_A1", "CapacityGB": 16, "Speed": 3200},
+            "storage_drives": [{"Model": "Samsung 980", "SerialNumber": "Default string", "SizeGB": 512, "MediaType": "SSD"}],
+            "disks": [{"name": "C: (OS)", "mount_point": "C:", "total_gb": 250, "available_gb": 120}],
+            "gpus": [
+                {"Name": "Microsoft Basic Display Adapter", "AdapterRAM_MB": 0},
+                {"Name": "NVIDIA RTX 3060", "AdapterRAM_MB": 12288, "DriverVersion": "551.86"}
+            ],
+            "printers": [{"Name": "HP M404", "PortName": "USB001", "Default": true}],
+            "com_ports": [{"DeviceID": "COM1", "Name": "Medical Scale"}]
+        },
+        "network_info": [
+            {"name": "Ethernet", "mac": "AA:BB:CC:DD:EE:FF", "ips": ["10.0.12.34"], "gateway": "10.0.12.1", "subnet": "255.255.255.0"}
+        ]
+    }"#;
+
+    let t = parse_full_device_telemetry_json(raw).unwrap();
+    assert_eq!(t.hostname, "KHOA-NOI-01");
+    assert_eq!(t.username, "bs.an");
+    assert_eq!(t.ip_address, "10.0.12.34");
+    assert_eq!(t.hardware_info["motherboard"]["SerialNumber"], "");
+    assert_eq!(t.hardware_info["bios"]["SerialNumber"], "BIOS-999");
+    assert_eq!(t.hardware_info["storage_drives"][0]["SerialNumber"], "");
+    assert_eq!(t.hardware_info["ram_modules"].as_array().unwrap().len(), 1);
+    assert_eq!(t.hardware_info["disks"].as_array().unwrap().len(), 1);
+    assert_eq!(t.hardware_info["gpus"].as_array().unwrap().len(), 1);
+    assert_eq!(t.hardware_info["gpus"][0]["Name"], "NVIDIA RTX 3060");
+    assert_eq!(t.network_info[0]["mac"], "AA:BB:CC:DD:EE:FF");
+
+    let (changed1, h1) = should_sync_telemetry(None, &t).unwrap();
+    assert!(changed1);
+    let (changed2, _) = should_sync_telemetry(Some(&h1), &t).unwrap();
+    assert!(!changed2);
+}
+
+#[tokio::test]
+async fn test_full_telemetry_upload_sends_bearer_token_and_objects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use workspace_agent::inventory::{FullDeviceTelemetry, upload_telemetry_snapshot_if_changed};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = sock.read(&mut buf).await.unwrap();
+        let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}";
+        let _ = sock.write_all(resp.as_bytes()).await;
+        req_str
+    });
+
+    let telemetry = FullDeviceTelemetry {
+        hostname: "PC-TEST".into(),
+        username: "nv01".into(),
+        os: "Windows 11 Pro".into(),
+        cpu: "i5-12400".into(),
+        memory: "16 GB".into(),
+        ip_address: "172.16.20.15".into(),
+        hardware_info: serde_json::json!({ "motherboard": { "Product": "B660" } }),
+        network_info: serde_json::json!([{ "name": "Ethernet", "mac": "11:22:33:44:55:66", "ips": ["172.16.20.15"] }]),
+    };
+
+    let client = reqwest::Client::new();
+    let h = upload_telemetry_snapshot_if_changed(
+        &client,
+        &format!("http://{addr}"),
+        "102938475",
+        "GUID-1",
+        Some("dev-tok-123"),
+        &telemetry,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(h.is_some());
+
+    let req_raw = srv.await.unwrap();
+    let lower = req_raw.to_ascii_lowercase();
+    assert!(
+        lower.contains("authorization: bearer dev-tok-123"),
+        "{req_raw}"
+    );
+    assert!(
+        req_raw.contains("\"device_code\":\"102938475\""),
+        "{req_raw}"
+    );
+    assert!(
+        req_raw.contains("\"hardware_info\":{\"motherboard\""),
+        "{req_raw}"
+    );
+    assert!(req_raw.contains("\"network_info\":[{\"ips\""), "{req_raw}");
+}
