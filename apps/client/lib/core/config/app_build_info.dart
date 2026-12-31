@@ -7,7 +7,7 @@ abstract final class AppBuildInfo {
 
   static const int buildNumber = int.fromEnvironment(
     'APP_BUILD_NUMBER',
-    defaultValue: 4,
+    defaultValue: 5,
   );
 
   static const String productName = 'BVDKKH Workspace';

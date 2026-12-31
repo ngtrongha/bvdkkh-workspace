@@ -325,6 +325,11 @@ void main() {
     expect(portableScript, contains('robocopy'));
     expect(portableScript, contains('Expand-Archive'));
     expect(portableScript, contains('--after-update'));
+    expect(portableScript, contains('-Verb RunAs'));
+    expect(portableScript, contains('BVDKKH-Workspace'));
+    expect(portableScript, contains('Stop-Service'));
+    expect(portableScript, contains('Start-Service'));
+    expect(portableScript, contains('.bvdkkh_upd_probe_'));
 
     final msiScript = AppUpdaterService.buildMsiUpdaterScript(
       parentPid: 5678,

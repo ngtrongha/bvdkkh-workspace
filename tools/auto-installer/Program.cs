@@ -207,7 +207,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                             {
                                 if (!form.IsDisposed)
                                     form.BeginInvoke((Action)(() => label.Text = status));
-                            }, sourceDir, manifestPubKey, serverUrl);
+                            }, sourceDir, manifestPubKey, serverUrl, true);
                             if (!form.IsDisposed)
                                 form.BeginInvoke((Action)(() => form.Close()));
                         }
@@ -524,7 +524,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             }
         }
 
-        private static void RunInstallation(Action<string> report, string sourceDir, string manifestPubKey, string serverUrl = null)
+        private static void RunInstallation(Action<string> report, string sourceDir, string manifestPubKey, string serverUrl = null, bool launchGuiAfterInstall = false)
         {
             AssertSupportedPlatform(Environment.OSVersion.Version.Major, Environment.Is64BitOperatingSystem);
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -606,6 +606,27 @@ namespace BVDKKH.Workspace.AutoInstaller
             }
 
             report("Hoàn tất cài đặt BVDKKH Workspace v1.0.0.");
+            if (launchGuiAfterInstall && File.Exists(mainGui))
+            {
+                try
+                {
+                    string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    if (File.Exists(explorerExe))
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = explorerExe,
+                            Arguments = "\"" + mainGui + "\"",
+                            UseShellExecute = false
+                        });
+                        Log("Launched GUI in user session: " + mainGui);
+                    }
+                }
+                catch (Exception guiEx)
+                {
+                    Log("WARNING: Could not auto-launch GUI after install: " + guiEx.Message);
+                }
+            }
         }
 
         public static void HardenDirectoryAcl(string path, bool allowUsersRead)

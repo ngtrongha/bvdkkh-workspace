@@ -514,6 +514,7 @@ try {
   }) {
     final resolvedLog =
         logPath ?? p.join(Directory.systemTemp.path, 'bvdkkh_updater.log');
+    final psExe = _resolvePowerShellExecutable();
     return '''
 \$ErrorActionPreference = 'Stop'
 \$ParentPid = $parentPid
@@ -521,6 +522,8 @@ try {
 \$InstallDir = '${_psQuote(installDir)}'
 \$ExePath = '${_psQuote(executablePath)}'
 \$LogPath = '${_psQuote(resolvedLog)}'
+\$PowerShellExe = '${_psQuote(psExe)}'
+\$ServiceName = 'BVDKKH-Workspace'
 \$CleanupPackage = \$${cleanupPackage ? 'true' : 'false'}
 \$TempExtract = Join-Path ([System.IO.Path]::GetTempPath()) ('bvdkkh_update_' + [System.Guid]::NewGuid().ToString('N'))
 
@@ -536,12 +539,66 @@ try {
   if (Test-Path \$TempExtract) { Remove-Item -Recurse -Force \$TempExtract }
   Expand-Archive -Path \$ZipPath -DestinationPath \$TempExtract -Force
 
-  Write-Log "Copying files via robocopy (preserving app_data)"
-  & robocopy "\$TempExtract" "\$InstallDir" /E /XD app_data /R:15 /W:1 /NP | Out-Null
-  \$rc = \$LASTEXITCODE
-  Write-Log "robocopy exit code: \$rc"
-  if (\$rc -ge 8) {
-    throw "robocopy failed with exit code \$rc"
+  \$isWritable = \$false
+  try {
+    \$probe = Join-Path \$InstallDir ('.bvdkkh_upd_probe_' + [System.Guid]::NewGuid().ToString('N'))
+    [System.IO.File]::WriteAllText(\$probe, 'ok')
+    Remove-Item -Path \$probe -Force -ErrorAction SilentlyContinue
+    \$isWritable = \$true
+  } catch {
+    \$isWritable = \$false
+  }
+
+  \$hasService = [bool](Get-Service -Name \$ServiceName -ErrorAction SilentlyContinue)
+  if (\$isWritable -and (-not \$hasService)) {
+    Write-Log "Copying files via robocopy (direct, preserving app_data)"
+    & robocopy "\$TempExtract" "\$InstallDir" /E /XD app_data /R:15 /W:1 /NP | Out-Null
+    \$rc = \$LASTEXITCODE
+    Write-Log "robocopy exit code: \$rc"
+    if (\$rc -ge 8) {
+      throw "robocopy failed with exit code \$rc"
+    }
+  } else {
+    Write-Log "Elevation/service update required (writable=\$isWritable, hasService=\$hasService)"
+    \$ElevatedScript = Join-Path ([System.IO.Path]::GetTempPath()) ('bvdkkh_elevated_zip_' + [System.Guid]::NewGuid().ToString('N') + '.ps1')
+    \$srcEsc = \$TempExtract.Replace("'", "''")
+    \$dstEsc = \$InstallDir.Replace("'", "''")
+    \$elevContent = @'
+\$ErrorActionPreference = 'Stop'
+Stop-Service -Name 'BVDKKH-Workspace' -Force -ErrorAction SilentlyContinue
+for (\$i = 0; \$i -lt 20; \$i++) {
+  \$svc = Get-Service -Name 'BVDKKH-Workspace' -ErrorAction SilentlyContinue
+  if (-not \$svc -or \$svc.Status -eq 'Stopped') { break }
+  Start-Sleep -Milliseconds 500
+}
+\$normDir = '__DST__'.TrimEnd('\\')
+foreach (\$name in @('workspace-host', 'BVDKKH-Workspace')) {
+  Get-Process -Name \$name -ErrorAction SilentlyContinue | ForEach-Object {
+    \$pPath = \$null
+    try { \$pPath = \$_.Path } catch {}
+    if (-not \$pPath -or \$pPath.StartsWith(\$normDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+      Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+Start-Sleep -Milliseconds 1000
+& robocopy '__SRC__' '__DST__' /E /XD app_data /R:15 /W:1 /NP | Out-Null
+\$rc = \$LASTEXITCODE
+Start-Service -Name 'BVDKKH-Workspace' -ErrorAction SilentlyContinue
+if (\$rc -ge 8) { exit \$rc }
+exit 0
+'@
+    \$elevContent = \$elevContent.Replace('__SRC__', \$srcEsc).Replace('__DST__', \$dstEsc)
+    [System.IO.File]::WriteAllText(\$ElevatedScript, \$elevContent, [System.Text.UTF8Encoding]::new(\$true))
+    try {
+      \$elevProc = Start-Process -FilePath \$PowerShellExe -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"\$ElevatedScript`"" -Verb RunAs -Wait -PassThru
+      Write-Log "Elevated robocopy/service worker exit code: \$(\$elevProc.ExitCode)"
+      if (\$elevProc.ExitCode -ne 0) {
+        throw "Elevated update failed with exit code \$(\$elevProc.ExitCode)"
+      }
+    } finally {
+      if (Test-Path \$ElevatedScript) { Remove-Item -Path \$ElevatedScript -Force -ErrorAction SilentlyContinue }
+    }
   }
 
   Start-UpdatedApp -TargetExe \$ExePath -TargetInstallDir \$InstallDir
