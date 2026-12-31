@@ -688,6 +688,8 @@ class _DevicesPageState extends State<DevicesPage> {
       child: Builder(
         builder: (context) {
           final isDesktop = context.isDesktop;
+          final showBindingInHeader =
+              isDesktop && MediaQuery.sizeOf(context).width >= 1180;
 
           final header = ResponsivePageHeader(
             title: 'Quản lý Thiết bị',
@@ -695,6 +697,10 @@ class _DevicesPageState extends State<DevicesPage> {
                 'Danh sách máy trạm, cấu hình phần cứng, mạng & trạng thái kết nối realtime',
             titleFontSize: 22,
             actions: [
+              if (showBindingInHeader) ...[
+                _buildBindingCard(context, canControl, compact: true),
+                const SizedBox(width: 8),
+              ],
               IconButton(
                 icon: Icon(Icons.refresh_rounded, color: colors.textSecondary),
                 tooltip: 'Làm mới',
@@ -746,33 +752,6 @@ class _DevicesPageState extends State<DevicesPage> {
               if (state is DeviceLoaded) {
                 return Column(
                   children: [
-                    UserDeviceBindingCard(
-                      canControl: canControl,
-                      onConnectDevice: (code) => ConnectOptionDialog.show(
-                        context,
-                        DeviceModel(
-                          id: 0,
-                          deviceCode: code,
-                          hostname: code,
-                          username: '',
-                          os: 'Windows',
-                          memory: '',
-                          cpu: '',
-                          version: '',
-                          status: 1,
-                          disabled: false,
-                          isOnline: true,
-                          conns: 0,
-                          ip: '',
-                          groupName: '',
-                          groupGuid: '',
-                          hardwareInfo: '',
-                          networkInfo: '',
-                          createdAt: '',
-                          updatedAt: '',
-                        ),
-                      ),
-                    ),
                     Expanded(
                       child: AdaptiveDataView<DeviceModel>(
                         items: state.devices,
@@ -848,6 +827,8 @@ class _DevicesPageState extends State<DevicesPage> {
               const SizedBox(height: 4),
               _buildFilterToolbar(context, isDesktop, colors),
               const SizedBox(height: 12),
+              if (!showBindingInHeader)
+                _buildBindingCard(context, canControl, compact: false),
               if (isAdmin && _selectedDeviceIds.isNotEmpty) ...[
                 _buildBatchActionBar(context, colors),
                 const SizedBox(height: 12),
@@ -871,10 +852,45 @@ class _DevicesPageState extends State<DevicesPage> {
     );
   }
 
+  Widget _buildBindingCard(
+    BuildContext context,
+    bool canControl, {
+    required bool compact,
+  }) {
+    return UserDeviceBindingCard(
+      compact: compact,
+      canControl: canControl,
+      onConnectDevice: (code) => ConnectOptionDialog.show(
+        context,
+        DeviceModel(
+          id: 0,
+          deviceCode: code,
+          hostname: code,
+          username: '',
+          os: 'Windows',
+          memory: '',
+          cpu: '',
+          version: '',
+          status: 1,
+          disabled: false,
+          isOnline: true,
+          conns: 0,
+          ip: '',
+          groupName: '',
+          groupGuid: '',
+          hardwareInfo: '',
+          networkInfo: '',
+          createdAt: '',
+          updatedAt: '',
+        ),
+      ),
+    );
+  }
+
   Widget _buildFilterToolbar(
       BuildContext context, bool isDesktop, AppColorPalette colors) {
     final searchField = SizedBox(
-      width: isDesktop ? 300 : double.infinity,
+      width: isDesktop ? 240 : double.infinity,
       child: TextField(
         controller: _searchController,
         style: TextStyle(color: colors.textPrimary),
@@ -900,7 +916,7 @@ class _DevicesPageState extends State<DevicesPage> {
     );
 
     final groupFilter = AppDropdown<AppDropdownItem<String>>.search(
-      width: 220,
+      width: 175,
       items: [
         const AppDropdownItem<String>(value: '', label: 'Tất cả nhóm'),
         const AppDropdownItem<String>(
@@ -932,7 +948,7 @@ class _DevicesPageState extends State<DevicesPage> {
     );
 
     final statusFilter = AppDropdown<AppDropdownItem<String>>(
-      width: 190,
+      width: 165,
       items: const [
         AppDropdownItem<String>(value: '', label: 'Tất cả trạng thái'),
         AppDropdownItem<String>(value: 'online', label: 'Trực tuyến (Online)'),
@@ -958,7 +974,7 @@ class _DevicesPageState extends State<DevicesPage> {
     );
 
     final versionFilter = AppDropdown<AppDropdownItem<String>>.search(
-      width: 190,
+      width: 165,
       items: [
         const AppDropdownItem<String>(value: '', label: 'Tất cả phiên bản'),
         ..._versions.map((v) => AppDropdownItem<String>(
@@ -996,7 +1012,7 @@ class _DevicesPageState extends State<DevicesPage> {
     );
 
     final vipFilter = AppDropdown<AppDropdownItem<String>>(
-      width: 180,
+      width: 155,
       items: const [
         AppDropdownItem<String>(value: 'all', label: 'Tất cả thiết bị'),
         AppDropdownItem<String>(value: 'vip', label: 'Thiết bị VIP'),
@@ -1018,7 +1034,7 @@ class _DevicesPageState extends State<DevicesPage> {
     );
 
     final sortFilter = AppDropdown<AppDropdownItem<String>>(
-      width: 220,
+      width: 195,
       items: const [
         AppDropdownItem<String>(
           value: 'default',
