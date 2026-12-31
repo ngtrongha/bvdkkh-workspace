@@ -1,4 +1,4 @@
-use workspace_capture::{CaptureError, ScreenCapturer, SyntheticCapturer};
+use workspace_capture::{ScreenCapturer, SyntheticCapturer};
 
 #[test]
 fn synthetic_capturer_produces_bgra_and_detects_dirty_frames() {
@@ -26,6 +26,7 @@ fn synthetic_capturer_produces_bgra_and_detects_dirty_frames() {
 #[cfg(windows)]
 #[test]
 fn windows_display_enumeration_and_gdi_smoke() {
+    use workspace_capture::CaptureError;
     use workspace_capture::win_gdi::{GdiCapturer, enumerate_windows_displays};
 
     match enumerate_windows_displays() {

@@ -300,6 +300,7 @@ impl DynamicVideoDecoder {
         self.decode_packet_into(codec, width, height, encoded, true, dst_rgba)
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
     fn decode_packet_into(
         &mut self,
         codec: VideoCodec,

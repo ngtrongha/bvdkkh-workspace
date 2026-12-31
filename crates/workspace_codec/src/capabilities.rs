@@ -140,12 +140,11 @@ fn probe_total_ram_mb() -> u64 {
         return 0;
     };
     for line in meminfo.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            if let Some(kb_str) = rest.split_whitespace().next() {
-                if let Ok(kb) = kb_str.parse::<u64>() {
-                    return kb / 1024;
-                }
-            }
+        if let Some(rest) = line.strip_prefix("MemTotal:")
+            && let Some(kb_str) = rest.split_whitespace().next()
+            && let Ok(kb) = kb_str.parse::<u64>()
+        {
+            return kb / 1024;
         }
     }
     0

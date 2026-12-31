@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Duration;
-use workspace_agent::ipc_types::{IPC_STATE_FILE, send_ipc_request};
+use workspace_agent::ipc_types::send_ipc_request;
 use workspace_transport::lan_direct::scan_lan_peers;
 
 pub fn resolve_data_dir(raw: &str) -> PathBuf {
@@ -13,6 +13,7 @@ pub fn resolve_data_dir(raw: &str) -> PathBuf {
     }
     #[cfg(windows)]
     {
+        use workspace_agent::ipc_types::IPC_STATE_FILE;
         let workspace_dir = PathBuf::from(r"C:\ProgramData\BVDKKH-Workspace");
         if workspace_dir.join(IPC_STATE_FILE).exists() {
             return workspace_dir;
