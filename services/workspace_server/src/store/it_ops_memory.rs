@@ -183,6 +183,11 @@ impl Default for WallpaperConfigRecord {
 pub struct PrivacyScreenConfigRecord {
     pub enabled: bool,
     pub default_reason: String,
+    pub organization_title: String,
+    pub message_template: String,
+    pub subtitle: String,
+    pub default_department: String,
+    pub auto_enable_mode: String,
     pub updated_by: Option<Uuid>,
     pub updated_at: DateTime<Utc>,
 }
@@ -192,6 +197,11 @@ impl Default for PrivacyScreenConfigRecord {
         Self {
             enabled: false,
             default_reason: String::new(),
+            organization_title: "BỆNH VIỆN ĐA KHOA KHÁNH HÒA".to_string(),
+            message_template: "Phòng Công nghệ thông tin đang hỗ trợ thiết bị này".to_string(),
+            subtitle: "Vui lòng giữ kết nối để kỹ thuật viên hoàn tất xử lý".to_string(),
+            default_department: "Phòng Công nghệ thông tin".to_string(),
+            auto_enable_mode: "manual".to_string(),
             updated_by: None,
             updated_at: Utc::now(),
         }
@@ -247,8 +257,8 @@ pub struct ItDutySettingsRecord {
 impl Default for ItDutySettingsRecord {
     fn default() -> Self {
         Self {
-            shift_start: "07:30".to_string(),
-            completed_limit: 20,
+            shift_start: "07:00".to_string(),
+            completed_limit: 5,
             updated_at: Utc::now(),
         }
     }

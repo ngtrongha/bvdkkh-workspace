@@ -1,5 +1,9 @@
 //! Support Tickets (F8), IT Duty Shift Schedule, and scoped Support TV Tokens (`btv_...`).
 
+use super::user_ref::{
+    UserRef, default_compensatory_date, hospital_offset, load_user_directory, monday_of_week,
+    parse_hhmm, resolve_user_ref,
+};
 use super::{
     SUPPORT_TV_TOKEN_PREFIX, admin_ok, require_any_perm, require_perm, validate_safe_device_code,
 };
@@ -9,17 +13,21 @@ use crate::modules::audit::record_audit_event_ex;
 use crate::security::{RequireAuth, sha256_hex};
 use crate::state::AppState;
 use crate::store::DataStore;
-use crate::store::it_ops_memory::{ItDutyShiftRecord, SupportTicketRecord, SupportTvTokenRecord};
+use crate::store::it_ops_memory::{
+    ItDutySettingsRecord, ItDutyShiftRecord, ManualTaskRecord, SupportTicketRecord,
+    SupportTvTokenRecord,
+};
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::{HeaderMap, header},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rand::RngCore;
 use serde::Deserialize;
 use shared_protocol::auth::{AuditCategory, AuditOutcome, AuditSeverity, Permission};
 use sqlx::Row;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 fn extract_bearer(headers: &HeaderMap) -> Option<String> {
@@ -283,18 +291,40 @@ pub async fn list_tickets(
     ))
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct TicketFeedQuery {
+    pub since_id: Option<i64>,
+}
+
 pub async fn ticket_feed(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
+    Query(query): Query<TicketFeedQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::SupportManage).await?;
-    let list: Vec<SupportTicketRecord> = fetch_all_tickets(&state.store)
-        .await?
+    let all = fetch_all_tickets(&state.store).await?;
+    let open_count = all.iter().filter(|t| t.status == "open").count();
+    let max_id = all
+        .iter()
+        .map(|t| t.id)
+        .max()
+        .unwrap_or(0)
+        .max(query.since_id.unwrap_or(0));
+    let list: Vec<SupportTicketRecord> = all
         .into_iter()
-        .filter(|t| matches!(t.status.as_str(), "open" | "assigned" | "in_progress"))
+        .filter(|t| match query.since_id {
+            Some(since) => t.id > since,
+            None => matches!(t.status.as_str(), "open" | "assigned" | "in_progress"),
+        })
         .take(50)
         .collect();
-    Ok(admin_ok(list, "ok"))
+    Ok(Json(serde_json::json!({
+        "code": 200,
+        "data": list,
+        "next_since_id": max_id,
+        "open_count": open_count,
+        "message": "ok",
+    })))
 }
 
 pub async fn ticket_stats(
@@ -502,7 +532,154 @@ pub async fn support_tv_snapshot(
         ));
     }
 
+    let now = Utc::now();
+    let offset = hospital_offset();
+    let hospital_now = now.with_timezone(&offset);
+    let settings = fetch_duty_settings(&state.store).await?;
+    let (sh, sm) = parse_hhmm(&settings.shift_start).unwrap_or((7, 0));
+    let shifted = hospital_now
+        - chrono::Duration::hours(i64::from(sh))
+        - chrono::Duration::minutes(i64::from(sm));
+    let monday = monday_of_week(shifted.date_naive());
+    let week_start_str = monday.format("%Y-%m-%d").to_string();
+    let week_end_date = monday + chrono::Duration::days(7);
+    let week_start_utc = offset
+        .from_local_datetime(&monday.and_hms_opt(0, 0, 0).expect("valid midnight"))
+        .single()
+        .expect("fixed offset is unambiguous")
+        .with_timezone(&Utc);
+    let week_end_utc = offset
+        .from_local_datetime(&week_end_date.and_hms_opt(0, 0, 0).expect("valid midnight"))
+        .single()
+        .expect("fixed offset is unambiguous")
+        .with_timezone(&Utc);
+    let day_str = hospital_now.format("%Y-%m-%d").to_string();
+
+    let dir = load_user_directory(&state.store).await?;
     let tickets = fetch_all_tickets(&state.store).await?;
+    let tasks = fetch_all_manual_tasks(&state.store).await?;
+    let all_shifts = fetch_duty_shifts(&state.store).await?;
+
+    let mut waiting: Vec<serde_json::Value> = Vec::new();
+    let mut active: Vec<serde_json::Value> = Vec::new();
+    let mut completed: Vec<(DateTime<Utc>, serde_json::Value)> = Vec::new();
+
+    for t in &tickets {
+        let name = t
+            .assigned_user_id
+            .and_then(|uid| dir.get(&uid))
+            .map(|u| u.display_name())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| t.assigned_admin.clone());
+        let item = serde_json::json!({
+            "id": t.id,
+            "kind": "support",
+            "task_number": serde_json::Value::Null,
+            "title": t.description,
+            "status": t.status,
+            "name": name,
+            "category": t.category,
+            "priority": t.priority,
+            "created_at": t.created_at,
+            "due_at": serde_json::Value::Null,
+            "assigned_at": t.assigned_at,
+            "started_at": t.started_at,
+            "ended_at": t.ended_at.or_else(|| matches!(t.status.as_str(), "resolved" | "closed").then_some(t.updated_at)),
+        });
+        match t.status.as_str() {
+            "open" => waiting.push(item),
+            "assigned" | "in_progress" => active.push(item),
+            "resolved" | "closed" => {
+                let ended = t.ended_at.unwrap_or(t.updated_at);
+                if ended.with_timezone(&offset).format("%Y-%m-%d").to_string() == day_str {
+                    completed.push((ended, item));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for m in &tasks {
+        let name = m
+            .assignee_user_id
+            .and_then(|uid| dir.get(&uid))
+            .map(|u| u.display_name())
+            .unwrap_or_default();
+        let status = if m.status == "completed" {
+            "resolved"
+        } else {
+            m.status.as_str()
+        };
+        let task_num = format!(
+            "{}-{:02}",
+            m.created_at.with_timezone(&offset).format("%Y%m%d"),
+            m.daily_sequence.max(1)
+        );
+        let item = serde_json::json!({
+            "id": m.id,
+            "kind": "manual",
+            "task_number": task_num,
+            "title": m.title,
+            "status": status,
+            "name": name,
+            "category": "",
+            "priority": m.priority,
+            "created_at": m.created_at,
+            "due_at": m.due_at,
+            "assigned_at": serde_json::Value::Null,
+            "started_at": m.started_at,
+            "ended_at": m.ended_at.or_else(|| matches!(status, "resolved" | "closed").then_some(m.updated_at)),
+        });
+        match status {
+            "open" => waiting.push(item),
+            "assigned" | "in_progress" => active.push(item),
+            "resolved" | "closed" => {
+                let ended = m.ended_at.unwrap_or(m.updated_at);
+                if ended.with_timezone(&offset).format("%Y-%m-%d").to_string() == day_str {
+                    completed.push((ended, item));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    completed.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let completed_items: Vec<serde_json::Value> = completed
+        .into_iter()
+        .take(settings.completed_limit.clamp(1, 200) as usize)
+        .map(|(_, v)| v)
+        .collect();
+
+    let mut week_shifts = Vec::new();
+    let mut compensatory_leaves = Vec::new();
+    let week_end_str = week_end_date.format("%Y-%m-%d").to_string();
+    for s in &all_shifts {
+        let name = dir
+            .get(&s.user_id)
+            .map(|u| u.display_name())
+            .unwrap_or_default();
+        if s.starts_at < week_end_utc && s.ends_at > week_start_utc {
+            week_shifts.push(serde_json::json!({
+                "id": s.id,
+                "name": name,
+                "starts_at": s.starts_at,
+                "ends_at": s.ends_at,
+            }));
+        }
+        let comp = if s.compensatory_date.trim().is_empty() {
+            default_compensatory_date(s.starts_at)
+        } else {
+            s.compensatory_date.trim().to_string()
+        };
+        if comp >= week_start_str && comp < week_end_str {
+            compensatory_leaves.push(serde_json::json!({
+                "name": name,
+                "date": comp,
+            }));
+        }
+    }
+
+    // Preserve legacy keys alongside full WebAdmin SupportTvPage snapshot fields.
     let active_tickets: Vec<SupportTicketRecord> = tickets
         .iter()
         .filter(|t| matches!(t.status.as_str(), "open" | "assigned" | "in_progress"))
@@ -513,17 +690,123 @@ pub async fn support_tv_snapshot(
         .filter(|t| matches!(t.status.as_str(), "resolved" | "closed"))
         .take(20)
         .collect();
-    let shifts = fetch_duty_shifts(&state.store).await?;
 
     Ok(admin_ok(
         serde_json::json!({
+            "server_time": now,
+            "day": day_str,
+            "week_start": week_start_str,
+            "shift_start": settings.shift_start,
+            "waiting": waiting,
+            "active": active,
+            "completed": completed_items,
+            "shifts": week_shifts,
+            "compensatory_leaves": compensatory_leaves,
             "active_tickets": active_tickets,
             "completed_tickets": completed_tickets,
-            "duty_shifts": shifts,
+            "duty_shifts": all_shifts,
             "generated_at": now,
         }),
         "ok",
     ))
+}
+
+async fn fetch_all_manual_tasks(store: &DataStore) -> Result<Vec<ManualTaskRecord>, AppError> {
+    match store {
+        DataStore::Memory(mem) => {
+            let ops = mem.it_ops.read().await;
+            let mut items: Vec<ManualTaskRecord> = ops.manual_tasks.values().cloned().collect();
+            items.sort_by_key(|a| std::cmp::Reverse(a.id));
+            Ok(items)
+        }
+        DataStore::Postgres(pool) => {
+            let rows = sqlx::query(
+                "SELECT id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at FROM manual_tasks ORDER BY id DESC LIMIT 200",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(rows
+                .into_iter()
+                .map(|r| ManualTaskRecord {
+                    id: r.get("id"),
+                    title: r.get("title"),
+                    description: r.get("description"),
+                    status: r.get("status"),
+                    priority: r.get("priority"),
+                    assignee_user_id: r.get("assignee_user_id"),
+                    created_by: r.get("created_by"),
+                    due_at: r.get("due_at"),
+                    daily_sequence: r.get("daily_sequence"),
+                    started_at: r.get("started_at"),
+                    ended_at: r.get("ended_at"),
+                    created_at: r.get("created_at"),
+                    updated_at: r.get("updated_at"),
+                })
+                .collect())
+        }
+    }
+}
+
+async fn fetch_duty_settings(store: &DataStore) -> Result<ItDutySettingsRecord, AppError> {
+    match store {
+        DataStore::Memory(mem) => Ok(mem.it_ops.read().await.it_duty_settings.clone()),
+        DataStore::Postgres(pool) => {
+            let row = sqlx::query(
+                "SELECT shift_start, completed_limit, updated_at FROM it_duty_settings WHERE id = 1",
+            )
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(row
+                .map(|r| ItDutySettingsRecord {
+                    shift_start: r.get("shift_start"),
+                    completed_limit: r.get("completed_limit"),
+                    updated_at: r.get("updated_at"),
+                })
+                .unwrap_or_default())
+        }
+    }
+}
+
+async fn fetch_tv_tokens(store: &DataStore) -> Result<Vec<serde_json::Value>, AppError> {
+    match store {
+        DataStore::Memory(mem) => {
+            let ops = mem.it_ops.read().await;
+            let mut list: Vec<&SupportTvTokenRecord> = ops.support_tv_tokens.values().collect();
+            list.sort_by_key(|t| t.id);
+            Ok(list
+                .into_iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "name": t.name,
+                        "created_at": t.created_at,
+                        "last_used_at": t.last_used_at,
+                    })
+                })
+                .collect())
+        }
+        DataStore::Postgres(pool) => {
+            let rows = sqlx::query(
+                "SELECT id, name, created_at, last_used_at FROM support_tv_tokens ORDER BY id ASC",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(rows
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "id": r.get::<i64, _>("id"),
+                        "name": r.get::<String, _>("name"),
+                        "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+                        "last_used_at": r.get::<Option<DateTime<Utc>>, _>("last_used_at"),
+                    })
+                })
+                .collect())
+        }
+    }
 }
 
 async fn fetch_duty_shifts(store: &DataStore) -> Result<Vec<ItDutyShiftRecord>, AppError> {
@@ -536,7 +819,7 @@ async fn fetch_duty_shifts(store: &DataStore) -> Result<Vec<ItDutyShiftRecord>, 
         }
         DataStore::Postgres(pool) => {
             let rows = sqlx::query(
-                "SELECT id, user_id, starts_at, ends_at, compensatory_date, created_at FROM it_duty_shifts ORDER BY starts_at ASC LIMIT 200",
+                "SELECT id, user_id, starts_at, ends_at, compensatory_date, created_at FROM it_duty_shifts ORDER BY starts_at ASC LIMIT 500",
             )
             .fetch_all(pool)
             .await
@@ -556,27 +839,118 @@ async fn fetch_duty_shifts(store: &DataStore) -> Result<Vec<ItDutyShiftRecord>, 
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ItDutyWeekQuery {
+    pub week: Option<String>,
+}
+
 pub async fn get_it_duty_week(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
+    Query(query): Query<ItDutyWeekQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_any_perm(
+    let access = require_any_perm(
         &state,
         claims.sub,
         &[Permission::ItDutyManage, Permission::SupportManage],
     )
     .await?;
-    let shifts = fetch_duty_shifts(&state.store).await?;
-    Ok(admin_ok(serde_json::json!({ "shifts": shifts }), "ok"))
+
+    let offset = hospital_offset();
+    let target_date = match query
+        .week
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .map_err(|_| AppError::BadRequest("Ngày phải có định dạng YYYY-MM-DD".to_string()))?,
+        None => Utc::now().with_timezone(&offset).date_naive(),
+    };
+    let monday = monday_of_week(target_date);
+    let week_end_date = monday + chrono::Duration::days(7);
+    let week_start_utc = offset
+        .from_local_datetime(&monday.and_hms_opt(0, 0, 0).expect("valid midnight"))
+        .single()
+        .expect("fixed offset is unambiguous")
+        .with_timezone(&Utc);
+    let week_end_utc = offset
+        .from_local_datetime(&week_end_date.and_hms_opt(0, 0, 0).expect("valid midnight"))
+        .single()
+        .expect("fixed offset is unambiguous")
+        .with_timezone(&Utc);
+
+    let settings = fetch_duty_settings(&state.store).await?;
+    let dir: HashMap<Uuid, _> = load_user_directory(&state.store).await?;
+    let mut staff_entries: Vec<_> = dir
+        .values()
+        .filter(|u| u.active && u.it_duty_eligible)
+        .collect();
+    staff_entries.sort_by_key(|u| u.display_name());
+    let staff: Vec<serde_json::Value> = staff_entries
+        .into_iter()
+        .map(|u| serde_json::json!({ "id": u.web_id, "uuid": u.uuid, "name": u.display_name() }))
+        .collect();
+
+    let all_shifts = fetch_duty_shifts(&state.store).await?;
+    let shifts: Vec<serde_json::Value> = all_shifts
+        .into_iter()
+        .filter(|s| s.starts_at < week_end_utc && s.ends_at > week_start_utc)
+        .map(|s| {
+            let entry = dir.get(&s.user_id);
+            let web_id = entry.map(|u| u.web_id).unwrap_or(0);
+            let name = entry.map(|u| u.display_name()).unwrap_or_default();
+            let auto = s.compensatory_date.trim().is_empty();
+            let comp = if auto {
+                default_compensatory_date(s.starts_at)
+            } else {
+                s.compensatory_date.trim().to_string()
+            };
+            serde_json::json!({
+                "id": s.id,
+                "user_id": web_id,
+                "user_uuid": s.user_id,
+                "name": name,
+                "starts_at": s.starts_at,
+                "ends_at": s.ends_at,
+                "compensatory_date": comp,
+                "compensatory_date_automatic": auto,
+            })
+        })
+        .collect();
+
+    let mut payload = serde_json::json!({
+        "week_start": monday.format("%Y-%m-%d").to_string(),
+        "shift_start": if parse_hhmm(&settings.shift_start).is_some() { settings.shift_start } else { "07:00".to_string() },
+        "completed_limit": settings.completed_limit.clamp(5, 10),
+        "staff": staff,
+        "shifts": shifts,
+    });
+    if access.has_permission(Permission::ItDutyManage) {
+        let tokens = fetch_tv_tokens(&state.store).await?;
+        payload["tv_tokens"] = serde_json::Value::Array(tokens);
+    }
+    Ok(admin_ok(payload, "ok"))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct DutyShiftBody {
-    pub user_id: Uuid,
+    pub user_id: UserRef,
     pub starts_at: DateTime<Utc>,
     pub ends_at: DateTime<Utc>,
     #[serde(default)]
     pub compensatory_date: String,
+}
+
+fn validate_compensatory_date(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+        AppError::BadRequest("Ngày nghỉ bù phải có định dạng YYYY-MM-DD".to_string())
+    })?;
+    Ok(trimmed.to_string())
 }
 
 pub async fn create_duty_shift(
@@ -590,40 +964,69 @@ pub async fn create_duty_shift(
             "ends_at must be after starts_at".to_string(),
         ));
     }
+    let comp = validate_compensatory_date(&req.compensatory_date)?;
+    let user = resolve_user_ref(&state.store, &req.user_id).await?;
+    if !user.active {
+        return Err(AppError::BadRequest(
+            "Tài khoản nhân viên không hoạt động".to_string(),
+        ));
+    }
     let now = Utc::now();
     let rec = match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
+            let overlaps = ops.it_duty_shifts.values().any(|s| {
+                s.user_id == user.uuid && s.starts_at < req.ends_at && s.ends_at > req.starts_at
+            });
+            if overlaps {
+                return Err(AppError::Conflict(
+                    "Nhân viên đã có ca trực trùng giờ.".to_string(),
+                ));
+            }
             let id = ops.alloc_id();
             let rec = ItDutyShiftRecord {
                 id,
-                user_id: req.user_id,
+                user_id: user.uuid,
                 starts_at: req.starts_at,
                 ends_at: req.ends_at,
-                compensatory_date: req.compensatory_date,
+                compensatory_date: comp,
                 created_at: now,
             };
             ops.it_duty_shifts.insert(id, rec.clone());
             rec
         }
         DataStore::Postgres(pool) => {
+            let overlaps: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM it_duty_shifts WHERE user_id = $1 AND starts_at < $2 AND ends_at > $3)",
+            )
+            .bind(user.uuid)
+            .bind(req.ends_at)
+            .bind(req.starts_at)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            if overlaps {
+                return Err(AppError::Conflict(
+                    "Nhân viên đã có ca trực trùng giờ.".to_string(),
+                ));
+            }
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO it_duty_shifts (user_id, starts_at, ends_at, compensatory_date, created_at) VALUES ($1,$2,$3,$4,$5) RETURNING id",
             )
-            .bind(req.user_id)
+            .bind(user.uuid)
             .bind(req.starts_at)
             .bind(req.ends_at)
-            .bind(&req.compensatory_date)
+            .bind(&comp)
             .bind(now)
             .fetch_one(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
             ItDutyShiftRecord {
                 id,
-                user_id: req.user_id,
+                user_id: user.uuid,
                 starts_at: req.starts_at,
                 ends_at: req.ends_at,
-                compensatory_date: req.compensatory_date,
+                compensatory_date: comp,
                 created_at: now,
             }
         }
@@ -643,27 +1046,63 @@ pub async fn update_duty_shift(
             "ends_at must be after starts_at".to_string(),
         ));
     }
+    let comp = validate_compensatory_date(&req.compensatory_date)?;
+    let user = resolve_user_ref(&state.store, &req.user_id).await?;
+    if !user.active {
+        return Err(AppError::BadRequest(
+            "Tài khoản nhân viên không hoạt động".to_string(),
+        ));
+    }
     match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
+            if !ops.it_duty_shifts.contains_key(&id) {
+                return Err(AppError::NotFound("shift not found".to_string()));
+            }
+            let overlaps = ops.it_duty_shifts.values().any(|s| {
+                s.id != id
+                    && s.user_id == user.uuid
+                    && s.starts_at < req.ends_at
+                    && s.ends_at > req.starts_at
+            });
+            if overlaps {
+                return Err(AppError::Conflict(
+                    "Nhân viên đã có ca trực trùng giờ.".to_string(),
+                ));
+            }
             let s = ops
                 .it_duty_shifts
                 .get_mut(&id)
                 .ok_or_else(|| AppError::NotFound("shift not found".to_string()))?;
-            s.user_id = req.user_id;
+            s.user_id = user.uuid;
             s.starts_at = req.starts_at;
             s.ends_at = req.ends_at;
-            s.compensatory_date = req.compensatory_date;
+            s.compensatory_date = comp;
             Ok(admin_ok(s.clone(), "shift updated"))
         }
         DataStore::Postgres(pool) => {
+            let overlaps: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM it_duty_shifts WHERE id <> $1 AND user_id = $2 AND starts_at < $3 AND ends_at > $4)",
+            )
+            .bind(id)
+            .bind(user.uuid)
+            .bind(req.ends_at)
+            .bind(req.starts_at)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            if overlaps {
+                return Err(AppError::Conflict(
+                    "Nhân viên đã có ca trực trùng giờ.".to_string(),
+                ));
+            }
             let res = sqlx::query(
                 "UPDATE it_duty_shifts SET user_id=$1, starts_at=$2, ends_at=$3, compensatory_date=$4 WHERE id=$5",
             )
-            .bind(req.user_id)
+            .bind(user.uuid)
             .bind(req.starts_at)
             .bind(req.ends_at)
-            .bind(&req.compensatory_date)
+            .bind(&comp)
             .bind(id)
             .execute(pool)
             .await
@@ -710,6 +1149,11 @@ pub async fn update_duty_settings(
     Json(req): Json<DutySettingsBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::ItDutyManage).await?;
+    if parse_hhmm(&req.shift_start).is_none() {
+        return Err(AppError::BadRequest(
+            "Giờ vào ca phải có định dạng HH:mm".to_string(),
+        ));
+    }
     let limit = req.completed_limit.clamp(1, 200);
     match &state.store {
         DataStore::Memory(mem) => {

@@ -7,6 +7,7 @@ pub mod devices;
 pub mod hub;
 pub mod support_and_duty;
 pub mod tasks;
+pub mod user_ref;
 pub mod users_compat;
 pub mod wallpaper_privacy_settings;
 
@@ -529,4 +530,5 @@ pub fn it_ops_routes() -> Router<AppState> {
             get(tasks::download_task_attachment),
         )
         .route("/api/tasks/assignment-feed", get(tasks::assignment_feed))
+        .layer(axum::extract::DefaultBodyLimit::max(128 * 1024 * 1024))
 }

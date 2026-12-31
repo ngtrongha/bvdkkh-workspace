@@ -1,6 +1,10 @@
-//! Manual IT Tasks, attachments (path-traversal safe), assignment feed, and
-//! LAN-only PDF Document Analysis (`taskpdf` — SenOCR + LAN Ollama with SSRF guard).
+//! Unified IT Tasks (manual tasks + F8 support tickets), multi-assignee workflows,
+//! multipart attachments (path-traversal safe), assignment feed, and LAN-only PDF
+//! Document Analysis (`taskpdf` — SenOCR + LAN Ollama with SSRF guard).
 
+use super::user_ref::{
+    UserDirEntry, UserRef, find_in_directory, hospital_offset, load_user_directory,
+};
 use super::{
     admin_ok, require_any_perm, require_perm, resolve_confined_path, validate_safe_filename,
 };
@@ -9,13 +13,13 @@ use crate::security::RequireAuth;
 use crate::state::AppState;
 use crate::store::DataStore;
 use crate::store::it_ops_memory::{
-    ManualTaskAssigneeRecord, ManualTaskAttachmentRecord, ManualTaskRecord,
+    ManualTaskAssigneeRecord, ManualTaskAttachmentRecord, ManualTaskRecord, SupportTicketRecord,
     TaskAssignmentEventRecord, TaskDocumentAnalysisRecord,
 };
 use axum::{
     Json,
     body::Body,
-    extract::{Path, State},
+    extract::{FromRequest, Multipart, Path, Query, Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -24,10 +28,14 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use shared_protocol::auth::Permission;
 use sqlx::Row;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use uuid::Uuid;
 
+const TASK_PAGE_SIZE: usize = 25;
 const MAX_PDF_BYTES: usize = 10 * 1024 * 1024;
+const MAX_ATTACHMENTS: usize = 20;
+const MAX_ATTACHMENT_BYTES: usize = 100 * 1024 * 1024;
 
 /// Strict SSRF guard for local Ollama/SenOCR HTTP endpoints: allows ONLY loopback,
 /// RFC1918 private LAN IPs, or `.local` internal hostnames over HTTP/HTTPS.
@@ -61,35 +69,399 @@ pub fn validate_lan_ollama_url(raw: &str) -> Result<url::Url, AppError> {
     Ok(parsed)
 }
 
-pub async fn list_tasks(
-    State(state): State<AppState>,
-    RequireAuth(claims): RequireAuth,
-) -> Result<Json<serde_json::Value>, AppError> {
-    require_any_perm(
-        &state,
-        claims.sub,
-        &[Permission::TasksManage, Permission::TasksWork],
-    )
-    .await?;
-    let list = match &state.store {
+fn format_task_number(daily_seq: i32, created_at: DateTime<Utc>) -> String {
+    let local = created_at.with_timezone(&hospital_offset());
+    format!("{}-{:02}", local.format("%Y%m%d"), daily_seq.max(1))
+}
+
+fn normalize_status(raw: &str) -> &str {
+    if raw == "completed" { "resolved" } else { raw }
+}
+
+fn is_closed_status(raw: &str) -> bool {
+    matches!(raw, "resolved" | "closed" | "completed")
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListTasksQuery {
+    pub page: Option<usize>,
+    pub kind: Option<String>,
+    pub scope: Option<String>,
+    pub status: Option<String>,
+    pub overdue: Option<String>,
+}
+
+async fn load_manual_tasks(store: &DataStore) -> Result<Vec<ManualTaskRecord>, AppError> {
+    match store {
         DataStore::Memory(mem) => {
             let ops = mem.it_ops.read().await;
             let mut items: Vec<ManualTaskRecord> = ops.manual_tasks.values().cloned().collect();
             items.sort_by_key(|a| std::cmp::Reverse(a.id));
-            items
+            Ok(items)
         }
         DataStore::Postgres(pool) => {
             let rows = sqlx::query(
-                "SELECT id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at FROM manual_tasks ORDER BY id DESC LIMIT 200",
+                "SELECT id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at FROM manual_tasks ORDER BY id DESC LIMIT 500",
             )
             .fetch_all(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
-            rows.into_iter().map(row_to_task).collect()
+            Ok(rows.into_iter().map(row_to_task).collect())
+        }
+    }
+}
+
+async fn load_task_assignees_map(
+    store: &DataStore,
+) -> Result<HashMap<i64, Vec<ManualTaskAssigneeRecord>>, AppError> {
+    let mut map: HashMap<i64, Vec<ManualTaskAssigneeRecord>> = HashMap::new();
+    match store {
+        DataStore::Memory(mem) => {
+            let ops = mem.it_ops.read().await;
+            for rec in ops.manual_task_assignees.values() {
+                map.entry(rec.task_id).or_default().push(rec.clone());
+            }
+        }
+        DataStore::Postgres(pool) => {
+            let rows = sqlx::query(
+                "SELECT id, task_id, user_id, completed_at FROM manual_task_assignees ORDER BY id ASC",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            for r in rows {
+                let rec = ManualTaskAssigneeRecord {
+                    id: r.get("id"),
+                    task_id: r.get("task_id"),
+                    user_id: r.get("user_id"),
+                    completed_at: r.get("completed_at"),
+                };
+                map.entry(rec.task_id).or_default().push(rec);
+            }
+        }
+    }
+    for list in map.values_mut() {
+        list.sort_by_key(|a| a.id);
+    }
+    Ok(map)
+}
+
+async fn load_support_tickets(store: &DataStore) -> Result<Vec<SupportTicketRecord>, AppError> {
+    match store {
+        DataStore::Memory(mem) => {
+            let ops = mem.it_ops.read().await;
+            let mut list: Vec<SupportTicketRecord> =
+                ops.support_tickets.values().cloned().collect();
+            list.sort_by_key(|t| std::cmp::Reverse(t.id));
+            Ok(list)
+        }
+        DataStore::Postgres(pool) => {
+            let rows = sqlx::query(
+                "SELECT id, device_code, requester_user_id, department_id, hostname, username, ip_address, os, category, priority, description, contact_name, contact_phone, logs, status, assigned_user_id, assigned_admin, assigned_at, session_id, started_at, ended_at, duration_seconds, resolution_note, created_at, updated_at FROM support_tickets ORDER BY id DESC LIMIT 500",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(rows
+                .into_iter()
+                .map(|r| SupportTicketRecord {
+                    id: r.get("id"),
+                    device_code: r.get("device_code"),
+                    requester_user_id: r.get("requester_user_id"),
+                    department_id: r.get("department_id"),
+                    hostname: r.get("hostname"),
+                    username: r.get("username"),
+                    ip_address: r.get("ip_address"),
+                    os: r.get("os"),
+                    category: r.get("category"),
+                    priority: r.get("priority"),
+                    description: r.get("description"),
+                    contact_name: r.get("contact_name"),
+                    contact_phone: r.get("contact_phone"),
+                    logs: r.get("logs"),
+                    status: r.get("status"),
+                    assigned_user_id: r.get("assigned_user_id"),
+                    assigned_admin: r.get("assigned_admin"),
+                    assigned_at: r.get("assigned_at"),
+                    session_id: r.get("session_id"),
+                    started_at: r.get("started_at"),
+                    ended_at: r.get("ended_at"),
+                    duration_seconds: r.get("duration_seconds"),
+                    resolution_note: r.get("resolution_note"),
+                    created_at: r.get("created_at"),
+                    updated_at: r.get("updated_at"),
+                })
+                .collect())
+        }
+    }
+}
+
+pub async fn list_tasks(
+    State(state): State<AppState>,
+    RequireAuth(claims): RequireAuth,
+    Query(query): Query<ListTasksQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let access = require_any_perm(
+        &state,
+        claims.sub,
+        &[
+            Permission::TasksManage,
+            Permission::TasksWork,
+            Permission::SupportManage,
+        ],
+    )
+    .await?;
+
+    let kind = query.kind.as_deref().unwrap_or("all");
+    let scope = query.scope.as_deref().unwrap_or("all");
+    let status_filter = query.status.as_deref().unwrap_or("all");
+    let overdue_only = match query.overdue.as_deref().unwrap_or("false") {
+        "true" | "1" => true,
+        "false" | "0" => false,
+        _ => {
+            return Err(AppError::BadRequest(
+                "Bộ lọc công việc không hợp lệ".to_string(),
+            ));
         }
     };
+    if !matches!(kind, "all" | "manual" | "support")
+        || !matches!(scope, "all" | "mine" | "available")
+        || !matches!(
+            status_filter,
+            "all" | "open" | "assigned" | "in_progress" | "resolved" | "closed"
+        )
+    {
+        return Err(AppError::BadRequest(
+            "Bộ lọc công việc không hợp lệ".to_string(),
+        ));
+    }
+    let page = query.page.unwrap_or(1).max(1);
+    let can_manage = access.has_permission(Permission::TasksManage);
+    let can_work = can_manage || access.has_permission(Permission::TasksWork);
+    let now = Utc::now();
+
+    let dir = load_user_directory(&state.store).await?;
+    let manual_tasks = if kind == "support" {
+        Vec::new()
+    } else {
+        load_manual_tasks(&state.store).await?
+    };
+    let assignees_map = load_task_assignees_map(&state.store).await?;
+    let support_tickets = if kind == "manual" {
+        Vec::new()
+    } else {
+        load_support_tickets(&state.store).await?
+    };
+
+    let mut combined: Vec<(DateTime<Utc>, i64, serde_json::Value)> = Vec::new();
+
+    type ResolvedAssignee = (i64, String, bool, Option<DateTime<Utc>>, Uuid);
+
+    for t in manual_tasks {
+        let status = normalize_status(&t.status);
+        let raw_assignees = assignees_map.get(&t.id).cloned().unwrap_or_default();
+        let assignees_resolved: Vec<ResolvedAssignee> = if !raw_assignees.is_empty() {
+            raw_assignees
+                .into_iter()
+                .map(|a| {
+                    let entry = dir.get(&a.user_id);
+                    (
+                        entry.map(|u| u.web_id).unwrap_or(0),
+                        entry.map(|u| u.display_name()).unwrap_or_default(),
+                        a.completed_at.is_some() || is_closed_status(status),
+                        a.completed_at,
+                        a.user_id,
+                    )
+                })
+                .collect()
+        } else if let Some(uid) = t.assignee_user_id {
+            let entry = dir.get(&uid);
+            vec![(
+                entry.map(|u| u.web_id).unwrap_or(0),
+                entry.map(|u| u.display_name()).unwrap_or_default(),
+                is_closed_status(status),
+                t.ended_at,
+                uid,
+            )]
+        } else {
+            Vec::new()
+        };
+
+        let is_mine = assignees_resolved
+            .iter()
+            .any(|(_, _, _, _, uid)| *uid == claims.sub);
+        let user_completed = assignees_resolved
+            .iter()
+            .any(|(_, _, done, _, uid)| *uid == claims.sub && *done);
+        let assignee_count = assignees_resolved.len();
+        let completed_count = assignees_resolved.iter().filter(|a| a.2).count();
+        let overdue = t
+            .due_at
+            .is_some_and(|d| d < now && !is_closed_status(status));
+
+        if scope == "mine" && !is_mine {
+            continue;
+        }
+        if scope == "available" && (status != "open" || assignee_count > 0) {
+            continue;
+        }
+        if status_filter != "all" && status != status_filter {
+            continue;
+        }
+        if overdue_only && !overdue {
+            continue;
+        }
+
+        let first_id = assignees_resolved.first().map(|a| a.0).unwrap_or(0);
+        let first_name = assignees_resolved
+            .first()
+            .map(|a| a.1.clone())
+            .unwrap_or_default();
+        let assignee_ids: Vec<i64> = assignees_resolved
+            .iter()
+            .map(|a| a.0)
+            .filter(|id| *id > 0)
+            .collect();
+        let assignees_json: Vec<serde_json::Value> = assignees_resolved
+            .iter()
+            .map(|(id, name, completed, completed_at, _)| {
+                serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "completed": completed,
+                    "completed_at": completed_at,
+                })
+            })
+            .collect();
+
+        let can_claim = can_work && status == "open";
+        let can_start = can_work && (is_mine || can_manage) && status == "assigned";
+        let can_complete =
+            can_work && (is_mine || can_manage) && status == "in_progress" && !user_completed;
+
+        combined.push((
+            t.created_at,
+            t.id,
+            serde_json::json!({
+                "id": t.id,
+                "kind": "manual",
+                "task_number": format_task_number(t.daily_sequence, t.created_at),
+                "title": t.title,
+                "description": t.description,
+                "status": status,
+                "priority": t.priority,
+                "assignee_id": first_id,
+                "assignee_name": first_name,
+                "assignee_ids": assignee_ids,
+                "assignees": assignees_json,
+                "assignee_count": assignee_count,
+                "completed_count": completed_count,
+                "user_completed": user_completed,
+                "due_at": t.due_at,
+                "overdue": overdue,
+                "created_at": t.created_at,
+                "started_at": t.started_at,
+                "ended_at": t.ended_at,
+                "can_claim": can_claim,
+                "can_start": can_start,
+                "can_complete": can_complete,
+            }),
+        ));
+    }
+
+    for s in support_tickets {
+        let status = s.status.as_str();
+        let is_mine = s.assigned_user_id == Some(claims.sub);
+        let entry = s.assigned_user_id.and_then(|uid| dir.get(&uid));
+        let assignee_id = entry.map(|u| u.web_id).unwrap_or(0);
+        let assignee_name = entry
+            .map(|u| u.display_name())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| s.assigned_admin.clone());
+        let assignee_count = usize::from(s.assigned_user_id.is_some());
+        let completed_count = usize::from(assignee_count > 0 && is_closed_status(status));
+
+        if scope == "mine" && !is_mine {
+            continue;
+        }
+        if scope == "available" && status != "open" {
+            continue;
+        }
+        if status_filter != "all" && status != status_filter {
+            continue;
+        }
+        if overdue_only {
+            continue;
+        }
+
+        let assignees_json = if assignee_count > 0 {
+            vec![serde_json::json!({
+                "id": assignee_id,
+                "name": assignee_name,
+                "completed": is_closed_status(status),
+                "completed_at": if is_closed_status(status) { s.ended_at } else { None },
+            })]
+        } else {
+            Vec::new()
+        };
+        let title = if !s.hostname.trim().is_empty() {
+            format!("{} — {}", s.hostname.trim(), s.description.trim())
+        } else {
+            s.description.trim().to_string()
+        };
+        combined.push((
+            s.created_at,
+            s.id,
+            serde_json::json!({
+                "id": s.id,
+                "kind": "support",
+                "task_number": serde_json::Value::Null,
+                "title": title,
+                "description": s.description,
+                "status": status,
+                "priority": s.priority,
+                "assignee_id": assignee_id,
+                "assignee_name": assignee_name,
+                "assignee_ids": if assignee_id > 0 { vec![assignee_id] } else { vec![] },
+                "assignees": assignees_json,
+                "assignee_count": assignee_count,
+                "completed_count": completed_count,
+                "user_completed": is_mine && is_closed_status(status),
+                "due_at": serde_json::Value::Null,
+                "overdue": false,
+                "created_at": s.created_at,
+                "started_at": s.started_at,
+                "ended_at": s.ended_at,
+                "can_claim": can_work && status == "open",
+                "can_start": can_work && (is_mine || can_manage) && status == "assigned",
+                "can_complete": can_work && (is_mine || can_manage) && status == "in_progress",
+            }),
+        ));
+    }
+
+    combined.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let total = combined.len();
+    let start = (page - 1) * TASK_PAGE_SIZE;
+    let list: Vec<serde_json::Value> = if start < total {
+        combined
+            .into_iter()
+            .skip(start)
+            .take(TASK_PAGE_SIZE)
+            .map(|(_, _, v)| v)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     Ok(admin_ok(
-        serde_json::json!({ "list": list, "total": list.len() }),
+        serde_json::json!({
+            "list": list,
+            "total": total,
+            "page": page,
+            "page_size": TASK_PAGE_SIZE,
+            "can_manage": can_manage,
+            "document_analysis_enabled": can_manage && state.config.ollama_url.is_some(),
+        }),
         "ok",
     ))
 }
@@ -122,35 +494,228 @@ pub async fn list_task_staff(
         &[Permission::TasksManage, Permission::TasksWork],
     )
     .await?;
-    Ok(admin_ok(serde_json::json!({ "staff": [] }), "ok"))
+    let dir = load_user_directory(&state.store).await?;
+    let mut staff_entries: Vec<&UserDirEntry> =
+        dir.values().filter(|u| u.can_work_tasks()).collect();
+    staff_entries.sort_by_key(|u| u.display_name());
+    let staff: Vec<serde_json::Value> = staff_entries
+        .into_iter()
+        .map(|u| serde_json::json!({ "id": u.web_id, "uuid": u.uuid, "name": u.display_name() }))
+        .collect();
+    Ok(admin_ok(staff, "ok"))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreateTaskBody {
+#[derive(Debug, Default, Deserialize)]
+struct TaskAttachmentInput {
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TaskPayload {
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_priority")]
     pub priority: String,
     pub assignee_user_id: Option<Uuid>,
+    pub assignee_id: Option<UserRef>,
+    pub assignee_ids: Option<Vec<UserRef>>,
     pub due_at: Option<DateTime<Utc>>,
+    pub attachments: Option<Vec<TaskAttachmentInput>>,
+}
+
+struct UploadedFile {
+    file_name: String,
+    bytes: Vec<u8>,
 }
 
 fn default_priority() -> String {
     "normal".to_string()
 }
 
+fn resolve_assignee_uuids(
+    dir: &HashMap<Uuid, UserDirEntry>,
+    payload: &TaskPayload,
+) -> Result<Vec<Uuid>, AppError> {
+    let mut out = Vec::new();
+    let mut push_unique = |uid: Uuid| {
+        if !out.contains(&uid) {
+            out.push(uid);
+        }
+    };
+    if let Some(uid) = payload.assignee_user_id {
+        push_unique(uid);
+    }
+    if let Some(ref refs) = payload.assignee_ids {
+        for r in refs {
+            if r.is_zero() {
+                continue;
+            }
+            let entry = find_in_directory(dir, r).ok_or_else(|| {
+                AppError::BadRequest(
+                    "Tài khoản nhân viên không tồn tại hoặc không hoạt động".to_string(),
+                )
+            })?;
+            push_unique(entry.uuid);
+        }
+    } else if let Some(ref single) = payload.assignee_id
+        && !single.is_zero()
+    {
+        let entry = find_in_directory(dir, single).ok_or_else(|| {
+            AppError::BadRequest(
+                "Tài khoản nhân viên không tồn tại hoặc không hoạt động".to_string(),
+            )
+        })?;
+        push_unique(entry.uuid);
+    }
+    Ok(out)
+}
+
+async fn parse_task_request(req: Request) -> Result<(TaskPayload, Vec<UploadedFile>), AppError> {
+    let ctype = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ctype.starts_with("multipart/form-data") {
+        let mut mp = Multipart::from_request(req, &())
+            .await
+            .map_err(|e| AppError::BadRequest(format!("invalid multipart body: {e}")))?;
+        let mut payload_raw: Option<String> = None;
+        let mut files: Vec<UploadedFile> = Vec::new();
+        let mut total_bytes = 0usize;
+
+        while let Some(field) = mp
+            .next_field()
+            .await
+            .map_err(|e| AppError::BadRequest(format!("multipart field error: {e}")))?
+        {
+            let name = field.name().unwrap_or("").to_string();
+            if name == "task" {
+                let text = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("invalid task JSON field: {e}")))?;
+                payload_raw = Some(text);
+            } else if name == "files" || name == "file" {
+                if files.len() >= MAX_ATTACHMENTS {
+                    return Err(AppError::BadRequest(
+                        "Quá số lượng tệp đính kèm tối đa (20)".to_string(),
+                    ));
+                }
+                let orig_name = field.file_name().unwrap_or("attachment").to_string();
+                let safe_name = validate_safe_filename(&orig_name)?;
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("failed reading upload: {e}")))?;
+                total_bytes = total_bytes.saturating_add(data.len());
+                if total_bytes > MAX_ATTACHMENT_BYTES {
+                    return Err(AppError::BadRequest(
+                        "Tổng dung lượng tệp đính kèm vượt quá 100 MiB".to_string(),
+                    ));
+                }
+                files.push(UploadedFile {
+                    file_name: safe_name,
+                    bytes: data.to_vec(),
+                });
+            }
+        }
+        let raw = payload_raw
+            .ok_or_else(|| AppError::BadRequest("missing 'task' JSON field".to_string()))?;
+        let payload: TaskPayload = serde_json::from_str(&raw)
+            .map_err(|e| AppError::BadRequest(format!("invalid task JSON: {e}")))?;
+        Ok((payload, files))
+    } else {
+        let bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+            .await
+            .map_err(|e| AppError::BadRequest(format!("failed reading body: {e}")))?;
+        let payload: TaskPayload = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::BadRequest(format!("invalid JSON body: {e}")))?;
+        Ok((payload, Vec::new()))
+    }
+}
+
+async fn save_uploaded_task_files(
+    dir: &std::path::Path,
+    files: Vec<UploadedFile>,
+) -> Result<Vec<(String, String)>, AppError> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut saved = Vec::with_capacity(files.len());
+    for f in files {
+        let ext = std::path::Path::new(&f.file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(|e| format!(".{}", e.to_ascii_lowercase()))
+            .unwrap_or_default();
+        let disk_name = format!("{}{ext}", Uuid::now_v7());
+        let path = dir.join(&disk_name);
+        tokio::fs::write(&path, &f.bytes)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        saved.push((f.file_name, disk_name));
+    }
+    Ok(saved)
+}
+
+fn validate_priority(raw: &str) -> Result<String, AppError> {
+    match raw.trim() {
+        "" | "normal" => Ok("normal".to_string()),
+        "urgent" => Ok("urgent".to_string()),
+        "high" => Ok("high".to_string()),
+        _ => Err(AppError::BadRequest("Mức ưu tiên không hợp lệ".to_string())),
+    }
+}
+
 pub async fn create_task(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
-    Json(req): Json<CreateTaskBody>,
+    req: Request,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::TasksManage).await?;
-    if req.title.trim().is_empty() {
+    let (payload, files) = parse_task_request(req).await?;
+    let title = payload.title.trim().to_string();
+    if title.is_empty() {
         return Err(AppError::BadRequest("title is required".to_string()));
     }
+    let priority = validate_priority(&payload.priority)?;
+    let dir = load_user_directory(&state.store).await?;
+    let assignees = resolve_assignee_uuids(&dir, &payload)?;
+    let first_assignee = assignees.first().copied();
+    let status = if assignees.is_empty() {
+        "open"
+    } else {
+        "assigned"
+    };
+    let saved_files = save_uploaded_task_files(&state.config.task_attachments_dir, files).await?;
+    let non_file_atts: Vec<(String, String)> = payload
+        .attachments
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| {
+            matches!(a.kind.as_str(), "url" | "phone" | "text") && !a.value.trim().is_empty()
+        })
+        .map(|a| (a.kind, a.value.trim().to_string()))
+        .collect();
+
     let now = Utc::now();
-    let day = now.format("%Y%m%d").to_string();
+    let day = now
+        .with_timezone(&hospital_offset())
+        .format("%Y%m%d")
+        .to_string();
     let rec = match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
@@ -162,13 +727,13 @@ pub async fn create_task(
             let id = ops.alloc_id();
             let rec = ManualTaskRecord {
                 id,
-                title: req.title.trim().to_string(),
-                description: req.description,
-                status: "open".to_string(),
-                priority: req.priority,
-                assignee_user_id: req.assignee_user_id,
+                title: title.clone(),
+                description: payload.description,
+                status: status.to_string(),
+                priority,
+                assignee_user_id: first_assignee,
                 created_by: Some(claims.sub),
-                due_at: req.due_at,
+                due_at: payload.due_at,
                 daily_sequence: seq,
                 started_at: None,
                 ended_at: None,
@@ -176,14 +741,14 @@ pub async fn create_task(
                 updated_at: now,
             };
             ops.manual_tasks.insert(id, rec.clone());
-            if let Some(uid) = req.assignee_user_id {
+            for uid in &assignees {
                 let aid = ops.alloc_id();
                 ops.manual_task_assignees.insert(
-                    (id, uid),
+                    (id, *uid),
                     ManualTaskAssigneeRecord {
                         id: aid,
                         task_id: id,
-                        user_id: uid,
+                        user_id: *uid,
                         completed_at: None,
                     },
                 );
@@ -191,10 +756,40 @@ pub async fn create_task(
                 ops.task_assignment_events.push(TaskAssignmentEventRecord {
                     id: eid,
                     task_id: id,
-                    user_id: uid,
+                    user_id: *uid,
                     title: rec.title.clone(),
                     created_at: now,
                 });
+            }
+            for (kind, value) in non_file_atts {
+                let att_id = ops.alloc_id();
+                ops.manual_task_attachments.insert(
+                    att_id,
+                    ManualTaskAttachmentRecord {
+                        id: att_id,
+                        task_id: id,
+                        kind,
+                        value,
+                        file_name: String::new(),
+                        disk_name: String::new(),
+                        created_at: now,
+                    },
+                );
+            }
+            for (file_name, disk_name) in saved_files {
+                let att_id = ops.alloc_id();
+                ops.manual_task_attachments.insert(
+                    att_id,
+                    ManualTaskAttachmentRecord {
+                        id: att_id,
+                        task_id: id,
+                        kind: "file".to_string(),
+                        value: String::new(),
+                        file_name,
+                        disk_name,
+                        created_at: now,
+                    },
+                );
             }
             rec
         }
@@ -208,22 +803,23 @@ pub async fn create_task(
             .map_err(|e| AppError::Internal(e.to_string()))?;
             let row = sqlx::query(
                 r#"INSERT INTO manual_tasks (title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, created_at, updated_at)
-                   VALUES ($1,$2,'open',$3,$4,$5,$6,$7,$8,$8)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
                    RETURNING id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at"#,
             )
-            .bind(req.title.trim())
-            .bind(&req.description)
-            .bind(&req.priority)
-            .bind(req.assignee_user_id)
+            .bind(&title)
+            .bind(&payload.description)
+            .bind(status)
+            .bind(&priority)
+            .bind(first_assignee)
             .bind(claims.sub)
-            .bind(req.due_at)
+            .bind(payload.due_at)
             .bind(seq)
             .bind(now)
             .fetch_one(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
             let rec = row_to_task(row);
-            if let Some(uid) = req.assignee_user_id {
+            for uid in &assignees {
                 let _ = sqlx::query(
                     "INSERT INTO manual_task_assignees (task_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
                 )
@@ -241,54 +837,200 @@ pub async fn create_task(
                 .execute(pool)
                 .await;
             }
+            for (kind, value) in non_file_atts {
+                let _ = sqlx::query(
+                    "INSERT INTO manual_task_attachments (task_id, kind, value, file_name, disk_name, created_at) VALUES ($1,$2,$3,'','',$4)",
+                )
+                .bind(rec.id)
+                .bind(&kind)
+                .bind(&value)
+                .bind(now)
+                .execute(pool)
+                .await;
+            }
+            for (file_name, disk_name) in saved_files {
+                let _ = sqlx::query(
+                    "INSERT INTO manual_task_attachments (task_id, kind, value, file_name, disk_name, created_at) VALUES ($1,'file','',$2,$3,$4)",
+                )
+                .bind(rec.id)
+                .bind(&file_name)
+                .bind(&disk_name)
+                .bind(now)
+                .execute(pool)
+                .await;
+            }
             rec
         }
     };
-    Ok(admin_ok(rec, "task created"))
+    let mut val = serde_json::to_value(&rec).unwrap_or_default();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "task_number".to_string(),
+            serde_json::Value::String(format_task_number(rec.daily_sequence, rec.created_at)),
+        );
+    }
+    Ok(admin_ok(val, "task created"))
 }
 
 pub async fn edit_task(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
     Path(id): Path<i64>,
-    Json(req): Json<CreateTaskBody>,
+    req: Request,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::TasksManage).await?;
-    match &state.store {
+    let (payload, files) = parse_task_request(req).await?;
+    let title = payload.title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::BadRequest("title is required".to_string()));
+    }
+    let priority = validate_priority(&payload.priority)?;
+    let saved_files = save_uploaded_task_files(&state.config.task_attachments_dir, files).await?;
+    let now = Utc::now();
+
+    let updated = match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
             let t = ops
                 .manual_tasks
                 .get_mut(&id)
                 .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
-            t.title = req.title.trim().to_string();
-            t.description = req.description;
-            t.priority = req.priority;
-            t.due_at = req.due_at;
-            t.updated_at = Utc::now();
-            Ok(admin_ok(t.clone(), "task updated"))
+            t.title = title;
+            t.description = payload.description;
+            t.priority = priority;
+            t.due_at = payload.due_at;
+            t.updated_at = now;
+            let cloned = t.clone();
+
+            if let Some(atts) = payload.attachments {
+                let keep_ids: HashSet<i64> = atts.iter().filter_map(|a| a.id).collect();
+                let removed_disk: Vec<String> = ops
+                    .manual_task_attachments
+                    .values()
+                    .filter(|a| a.task_id == id && !keep_ids.contains(&a.id))
+                    .map(|a| a.disk_name.clone())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                ops.manual_task_attachments
+                    .retain(|_, a| a.task_id != id || keep_ids.contains(&a.id));
+                for disk in removed_disk {
+                    let _ =
+                        tokio::fs::remove_file(state.config.task_attachments_dir.join(disk)).await;
+                }
+                for a in atts {
+                    if a.id.is_none()
+                        && matches!(a.kind.as_str(), "url" | "phone" | "text")
+                        && !a.value.trim().is_empty()
+                    {
+                        let att_id = ops.alloc_id();
+                        ops.manual_task_attachments.insert(
+                            att_id,
+                            ManualTaskAttachmentRecord {
+                                id: att_id,
+                                task_id: id,
+                                kind: a.kind,
+                                value: a.value.trim().to_string(),
+                                file_name: String::new(),
+                                disk_name: String::new(),
+                                created_at: now,
+                            },
+                        );
+                    }
+                }
+                for (file_name, disk_name) in saved_files {
+                    let att_id = ops.alloc_id();
+                    ops.manual_task_attachments.insert(
+                        att_id,
+                        ManualTaskAttachmentRecord {
+                            id: att_id,
+                            task_id: id,
+                            kind: "file".to_string(),
+                            value: String::new(),
+                            file_name,
+                            disk_name,
+                            created_at: now,
+                        },
+                    );
+                }
+            }
+            cloned
         }
         DataStore::Postgres(pool) => {
             let row = sqlx::query(
                 "UPDATE manual_tasks SET title=$1, description=$2, priority=$3, due_at=$4, updated_at=NOW() WHERE id=$5 RETURNING id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at",
             )
-            .bind(req.title.trim())
-            .bind(&req.description)
-            .bind(&req.priority)
-            .bind(req.due_at)
+            .bind(&title)
+            .bind(&payload.description)
+            .bind(&priority)
+            .bind(payload.due_at)
             .bind(id)
             .fetch_optional(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
             .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
-            Ok(admin_ok(row_to_task(row), "task updated"))
+            let rec = row_to_task(row);
+
+            if let Some(atts) = payload.attachments {
+                let keep_ids: Vec<i64> = atts.iter().filter_map(|a| a.id).collect();
+                let removed: Vec<(i64, String)> = sqlx::query_as(
+                    "SELECT id, disk_name FROM manual_task_attachments WHERE task_id = $1 AND NOT (id = ANY($2))",
+                )
+                .bind(id)
+                .bind(&keep_ids)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                for (att_id, disk_name) in removed {
+                    let _ = sqlx::query("DELETE FROM manual_task_attachments WHERE id = $1")
+                        .bind(att_id)
+                        .execute(pool)
+                        .await;
+                    if !disk_name.is_empty() {
+                        let _ = tokio::fs::remove_file(
+                            state.config.task_attachments_dir.join(disk_name),
+                        )
+                        .await;
+                    }
+                }
+                for a in atts {
+                    if a.id.is_none()
+                        && matches!(a.kind.as_str(), "url" | "phone" | "text")
+                        && !a.value.trim().is_empty()
+                    {
+                        let _ = sqlx::query(
+                            "INSERT INTO manual_task_attachments (task_id, kind, value, file_name, disk_name, created_at) VALUES ($1,$2,$3,'','',$4)",
+                        )
+                        .bind(id)
+                        .bind(&a.kind)
+                        .bind(a.value.trim())
+                        .bind(now)
+                        .execute(pool)
+                        .await;
+                    }
+                }
+                for (file_name, disk_name) in saved_files {
+                    let _ = sqlx::query(
+                        "INSERT INTO manual_task_attachments (task_id, kind, value, file_name, disk_name, created_at) VALUES ($1,'file','',$2,$3,$4)",
+                    )
+                    .bind(id)
+                    .bind(&file_name)
+                    .bind(&disk_name)
+                    .bind(now)
+                    .execute(pool)
+                    .await;
+                }
+            }
+            rec
         }
-    }
+    };
+    Ok(admin_ok(updated, "task updated"))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct AssignTaskBody {
-    pub assignee_user_id: Uuid,
+    pub assignee_user_id: Option<Uuid>,
+    pub assignee_id: Option<UserRef>,
+    pub assignee_ids: Option<Vec<UserRef>>,
 }
 
 pub async fn assign_task(
@@ -298,69 +1040,151 @@ pub async fn assign_task(
     Json(req): Json<AssignTaskBody>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::TasksManage).await?;
+    let dir = load_user_directory(&state.store).await?;
+    let payload = TaskPayload {
+        assignee_user_id: req.assignee_user_id,
+        assignee_id: req.assignee_id,
+        assignee_ids: req.assignee_ids,
+        ..Default::default()
+    };
+    let new_uuids = resolve_assignee_uuids(&dir, &payload)?;
+    let first_uuid = new_uuids.first().copied();
     let now = Utc::now();
+
     match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
-            let title = {
+            let (title, status) = {
                 let t = ops
                     .manual_tasks
-                    .get_mut(&id)
+                    .get(&id)
                     .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
-                t.assignee_user_id = Some(req.assignee_user_id);
-                t.updated_at = now;
-                t.title.clone()
+                (t.title.clone(), t.status.clone())
             };
-            let aid = ops.alloc_id();
-            ops.manual_task_assignees.insert(
-                (id, req.assignee_user_id),
-                ManualTaskAssigneeRecord {
-                    id: aid,
-                    task_id: id,
-                    user_id: req.assignee_user_id,
-                    completed_at: None,
-                },
-            );
-            let eid = ops.alloc_id();
-            ops.task_assignment_events.push(TaskAssignmentEventRecord {
-                id: eid,
-                task_id: id,
-                user_id: req.assignee_user_id,
-                title,
-                created_at: now,
-            });
+            if status == "in_progress" && new_uuids.is_empty() {
+                return Err(AppError::BadRequest(
+                    "Công việc đang xử lý cần có ít nhất 1 người phụ trách".to_string(),
+                ));
+            }
+            let existing: HashSet<Uuid> = ops
+                .manual_task_assignees
+                .keys()
+                .filter(|(tid, _)| *tid == id)
+                .map(|(_, uid)| *uid)
+                .collect();
+            let new_set: HashSet<Uuid> = new_uuids.iter().copied().collect();
+            ops.manual_task_assignees
+                .retain(|(tid, uid), _| *tid != id || new_set.contains(uid));
+            for uid in &new_uuids {
+                if !existing.contains(uid) {
+                    let aid = ops.alloc_id();
+                    ops.manual_task_assignees.insert(
+                        (id, *uid),
+                        ManualTaskAssigneeRecord {
+                            id: aid,
+                            task_id: id,
+                            user_id: *uid,
+                            completed_at: None,
+                        },
+                    );
+                    let eid = ops.alloc_id();
+                    ops.task_assignment_events.push(TaskAssignmentEventRecord {
+                        id: eid,
+                        task_id: id,
+                        user_id: *uid,
+                        title: title.clone(),
+                        created_at: now,
+                    });
+                }
+            }
+            if let Some(t) = ops.manual_tasks.get_mut(&id) {
+                t.assignee_user_id = first_uuid;
+                if status != "in_progress" && !is_closed_status(&status) {
+                    t.status = if new_uuids.is_empty() {
+                        "open".to_string()
+                    } else {
+                        "assigned".to_string()
+                    };
+                }
+                t.updated_at = now;
+            }
         }
         DataStore::Postgres(pool) => {
-            let title: String = sqlx::query_scalar(
-                "UPDATE manual_tasks SET assignee_user_id=$1, updated_at=$2 WHERE id=$3 RETURNING title",
+            let cur: Option<(String, String)> =
+                sqlx::query_as("SELECT title, status FROM manual_tasks WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| AppError::Internal(e.to_string()))?;
+            let (title, status) =
+                cur.ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
+            if status == "in_progress" && new_uuids.is_empty() {
+                return Err(AppError::BadRequest(
+                    "Công việc đang xử lý cần có ít nhất 1 người phụ trách".to_string(),
+                ));
+            }
+            let existing: Vec<Uuid> =
+                sqlx::query_scalar("SELECT user_id FROM manual_task_assignees WHERE task_id = $1")
+                    .bind(id)
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default();
+            let existing_set: HashSet<Uuid> = existing.into_iter().collect();
+            let new_set: HashSet<Uuid> = new_uuids.iter().copied().collect();
+            for old_uid in &existing_set {
+                if !new_set.contains(old_uid) {
+                    let _ = sqlx::query(
+                        "DELETE FROM manual_task_assignees WHERE task_id = $1 AND user_id = $2",
+                    )
+                    .bind(id)
+                    .bind(old_uid)
+                    .execute(pool)
+                    .await;
+                }
+            }
+            for uid in &new_uuids {
+                if !existing_set.contains(uid) {
+                    let _ = sqlx::query(
+                        "INSERT INTO manual_task_assignees (task_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                    )
+                    .bind(id)
+                    .bind(uid)
+                    .execute(pool)
+                    .await;
+                    let _ = sqlx::query(
+                        "INSERT INTO task_assignment_events (task_id, user_id, title, created_at) VALUES ($1,$2,$3,$4)",
+                    )
+                    .bind(id)
+                    .bind(uid)
+                    .bind(&title)
+                    .bind(now)
+                    .execute(pool)
+                    .await;
+                }
+            }
+            let next_status = if status != "in_progress" && !is_closed_status(&status) {
+                if new_uuids.is_empty() {
+                    "open"
+                } else {
+                    "assigned"
+                }
+            } else {
+                status.as_str()
+            };
+            sqlx::query(
+                "UPDATE manual_tasks SET assignee_user_id=$1, status=$2, updated_at=$3 WHERE id=$4",
             )
-            .bind(req.assignee_user_id)
+            .bind(first_uuid)
+            .bind(next_status)
             .bind(now)
             .bind(id)
-            .fetch_optional(pool)
+            .execute(pool)
             .await
-            .map_err(|e| AppError::Internal(e.to_string()))?
-            .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
-            let _ = sqlx::query(
-                "INSERT INTO manual_task_assignees (task_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-            )
-            .bind(id)
-            .bind(req.assignee_user_id)
-            .execute(pool)
-            .await;
-            let _ = sqlx::query(
-                "INSERT INTO task_assignment_events (task_id, user_id, title, created_at) VALUES ($1,$2,$3,$4)",
-            )
-            .bind(id)
-            .bind(req.assignee_user_id)
-            .bind(&title)
-            .bind(now)
-            .execute(pool)
-            .await;
+            .map_err(|e| AppError::Internal(e.to_string()))?;
         }
     }
     Ok(admin_ok(
-        serde_json::json!({ "id": id, "assignee_user_id": req.assignee_user_id }),
+        serde_json::json!({ "id": id, "assignee_user_id": first_uuid, "assignee_uuids": new_uuids }),
         "assigned",
     ))
 }
@@ -386,7 +1210,108 @@ pub async fn complete_task(
     RequireAuth(claims): RequireAuth,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    transition_task(&state, claims.sub, id, "completed", false).await
+    require_any_perm(
+        &state,
+        claims.sub,
+        &[Permission::TasksWork, Permission::TasksManage],
+    )
+    .await?;
+    let now = Utc::now();
+    match &state.store {
+        DataStore::Memory(mem) => {
+            let mut ops = mem.it_ops.write().await;
+            if !ops.manual_tasks.contains_key(&id) {
+                return Err(AppError::NotFound("task not found".to_string()));
+            }
+            let assignee_keys: Vec<(i64, Uuid)> = ops
+                .manual_task_assignees
+                .keys()
+                .filter(|(tid, _)| *tid == id)
+                .copied()
+                .collect();
+            let all_done = if assignee_keys.len() > 1 {
+                if let Some(mine) = ops.manual_task_assignees.get_mut(&(id, claims.sub)) {
+                    mine.completed_at = Some(now);
+                }
+                assignee_keys.iter().all(|k| {
+                    ops.manual_task_assignees
+                        .get(k)
+                        .is_some_and(|a| a.completed_at.is_some())
+                })
+            } else {
+                for k in assignee_keys {
+                    if let Some(a) = ops.manual_task_assignees.get_mut(&k) {
+                        a.completed_at = Some(now);
+                    }
+                }
+                true
+            };
+            let t = ops
+                .manual_tasks
+                .get_mut(&id)
+                .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
+            if all_done {
+                t.status = "resolved".to_string();
+                t.ended_at = Some(now);
+            } else {
+                t.status = "in_progress".to_string();
+            }
+            t.updated_at = now;
+            Ok(admin_ok(t.clone(), "ok"))
+        }
+        DataStore::Postgres(pool) => {
+            let assignee_count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM manual_task_assignees WHERE task_id = $1")
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or(0);
+            let all_done = if assignee_count > 1 {
+                let _ = sqlx::query(
+                    "UPDATE manual_task_assignees SET completed_at = COALESCE(completed_at, $1) WHERE task_id = $2 AND user_id = $3",
+                )
+                .bind(now)
+                .bind(id)
+                .bind(claims.sub)
+                .execute(pool)
+                .await;
+                let remaining: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM manual_task_assignees WHERE task_id = $1 AND completed_at IS NULL",
+                )
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
+                remaining == 0
+            } else {
+                let _ = sqlx::query(
+                    "UPDATE manual_task_assignees SET completed_at = COALESCE(completed_at, $1) WHERE task_id = $2",
+                )
+                .bind(now)
+                .bind(id)
+                .execute(pool)
+                .await;
+                true
+            };
+            let next_status = if all_done { "resolved" } else { "in_progress" };
+            let row = sqlx::query(
+                r#"UPDATE manual_tasks
+                   SET status = $1,
+                       ended_at = CASE WHEN $1 = 'resolved' THEN $2 ELSE ended_at END,
+                       updated_at = $2
+                   WHERE id = $3
+                   RETURNING id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at"#,
+            )
+            .bind(next_status)
+            .bind(now)
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
+            Ok(admin_ok(row_to_task(row), "ok"))
+        }
+    }
 }
 
 async fn transition_task(
@@ -406,6 +1331,18 @@ async fn transition_task(
     match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
+            if set_assignee && !ops.manual_task_assignees.contains_key(&(id, actor_id)) {
+                let aid = ops.alloc_id();
+                ops.manual_task_assignees.insert(
+                    (id, actor_id),
+                    ManualTaskAssigneeRecord {
+                        id: aid,
+                        task_id: id,
+                        user_id: actor_id,
+                        completed_at: None,
+                    },
+                );
+            }
             let t = ops
                 .manual_tasks
                 .get_mut(&id)
@@ -417,9 +1354,6 @@ async fn transition_task(
             if next_status == "in_progress" && t.started_at.is_none() {
                 t.started_at = Some(now);
             }
-            if next_status == "completed" {
-                t.ended_at = Some(now);
-            }
             t.updated_at = now;
             Ok(admin_ok(t.clone(), "ok"))
         }
@@ -429,7 +1363,6 @@ async fn transition_task(
                    SET status = $1,
                        assignee_user_id = CASE WHEN $2 THEN $3 ELSE assignee_user_id END,
                        started_at = CASE WHEN $1 = 'in_progress' THEN COALESCE(started_at, $4) ELSE started_at END,
-                       ended_at = CASE WHEN $1 = 'completed' THEN $4 ELSE ended_at END,
                        updated_at = $4
                    WHERE id = $5
                    RETURNING id, title, description, status, priority, assignee_user_id, created_by, due_at, daily_sequence, started_at, ended_at, created_at, updated_at"#,
@@ -443,6 +1376,15 @@ async fn transition_task(
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
             .ok_or_else(|| AppError::NotFound("task not found".to_string()))?;
+            if set_assignee {
+                let _ = sqlx::query(
+                    "INSERT INTO manual_task_assignees (task_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                )
+                .bind(id)
+                .bind(actor_id)
+                .execute(pool)
+                .await;
+            }
             Ok(admin_ok(row_to_task(row), "ok"))
         }
     }

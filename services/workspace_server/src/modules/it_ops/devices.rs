@@ -417,7 +417,7 @@ pub async fn get_vip_access(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::DevicesView).await?;
     let code = validate_safe_device_code(&id)?;
-    let (is_vip, user_ids) = match &state.store {
+    let (is_vip, user_uuids) = match &state.store {
         DataStore::Memory(mem) => {
             let dev = mem
                 .get_managed_device(&code)
@@ -443,8 +443,25 @@ pub async fn get_vip_access(
             (is_vip, ids)
         }
     };
+    let dir = super::user_ref::load_user_directory(&state.store).await?;
+    let mut user_ids: Vec<i64> = Vec::new();
+    let mut selected_users: Vec<serde_json::Value> = Vec::new();
+    for uid in &user_uuids {
+        if let Some(entry) = dir.get(uid) {
+            if entry.web_id > 0 {
+                user_ids.push(entry.web_id);
+            }
+            selected_users.push(entry.to_webadmin_json());
+        }
+    }
     Ok(admin_ok(
-        serde_json::json!({ "device_code": code, "is_vip": is_vip, "user_ids": user_ids }),
+        serde_json::json!({
+            "device_code": code,
+            "is_vip": is_vip,
+            "user_ids": user_ids,
+            "user_uuids": user_uuids,
+            "selected_users": selected_users,
+        }),
         "ok",
     ))
 }
@@ -453,7 +470,7 @@ pub async fn get_vip_access(
 pub struct SetVipAccessBody {
     pub is_vip: Option<bool>,
     #[serde(default)]
-    pub user_ids: Vec<Uuid>,
+    pub user_ids: Vec<super::user_ref::UserRef>,
 }
 
 pub async fn set_vip_access(
@@ -464,12 +481,24 @@ pub async fn set_vip_access(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::DevicesVipOverride).await?;
     let code = validate_safe_device_code(&id)?;
+    let dir = super::user_ref::load_user_directory(&state.store).await?;
+    let mut resolved_uuids: Vec<Uuid> = Vec::new();
+    for user_ref in &req.user_ids {
+        if user_ref.is_zero() {
+            continue;
+        }
+        let entry = super::user_ref::find_in_directory(&dir, user_ref)
+            .ok_or_else(|| AppError::BadRequest("Tài khoản nhân viên không tồn tại".to_string()))?;
+        if !resolved_uuids.contains(&entry.uuid) {
+            resolved_uuids.push(entry.uuid);
+        }
+    }
     match &state.store {
         DataStore::Memory(mem) => {
             if let Some(is_vip) = req.is_vip {
                 mem.set_device_vip(&code, is_vip).await?;
             }
-            mem.replace_device_vip_allowlist(&code, &req.user_ids)
+            mem.replace_device_vip_allowlist(&code, &resolved_uuids)
                 .await?;
         }
         DataStore::Postgres(pool) => {
@@ -491,7 +520,7 @@ pub async fn set_vip_access(
                 .execute(pool)
                 .await
                 .map_err(|e| AppError::Internal(e.to_string()))?;
-            for uid in &req.user_ids {
+            for uid in &resolved_uuids {
                 sqlx::query(
                     "INSERT INTO device_admin_access (device_code, user_id, granted_by) VALUES ($1, $2, $3)",
                 )
@@ -514,11 +543,11 @@ pub async fn set_vip_access(
         AuditOutcome::Success,
         "device",
         None,
-        serde_json::json!({ "device_code": code, "is_vip": req.is_vip, "user_ids": req.user_ids }),
+        serde_json::json!({ "device_code": code, "is_vip": req.is_vip, "user_ids": resolved_uuids }),
     )
     .await;
     Ok(admin_ok(
-        serde_json::json!({ "device_code": code, "user_ids": req.user_ids }),
+        serde_json::json!({ "device_code": code, "user_ids": resolved_uuids }),
         "vip access updated",
     ))
 }

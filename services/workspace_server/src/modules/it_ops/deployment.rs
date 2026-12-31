@@ -18,7 +18,7 @@ use axum::{
     Json,
     body::Body,
     extract::{
-        Path, Query, State, WebSocketUpgrade,
+        FromRequest, Multipart, Path, Query, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
@@ -27,10 +27,20 @@ use axum::{
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use shared_protocol::auth::{AuditCategory, AuditOutcome, AuditSeverity, Permission};
 use sqlx::Row;
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 use uuid::Uuid;
+
+const MAX_PACKAGE_BYTES: usize = 128 * 1024 * 1024;
+
+fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
 
 fn validate_sha256(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -478,23 +488,45 @@ fn row_to_package(r: sqlx::postgres::PgRow) -> DeploymentPackageRecord {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct PackageUpsertRequest {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub version: String,
+    #[serde(default)]
     pub file_name: String,
     #[serde(default)]
     pub file_size: i64,
+    #[serde(default)]
     pub sha256: String,
     #[serde(default = "default_os")]
     pub os: String,
     #[serde(default = "default_arch")]
     pub architecture: String,
+    #[serde(default)]
     pub install_command: String,
     #[serde(default)]
     pub uninstall_command: String,
     #[serde(default)]
     pub description: String,
+    pub is_active: Option<bool>,
+    #[serde(default)]
+    pub pre_check_reg_key: String,
+    #[serde(default)]
+    pub pre_check_reg_value: String,
+    #[serde(default)]
+    pub pre_check_reg_type: String,
+    #[serde(default)]
+    pub pre_check_reg_compare: String,
+    #[serde(default)]
+    pub pre_check_reg_expected: String,
+    #[serde(default)]
+    pub sample_path: String,
+    #[serde(default)]
+    pub script_content: String,
+    #[serde(default)]
+    pub script_type: String,
 }
 
 fn default_os() -> String {
@@ -505,19 +537,194 @@ fn default_arch() -> String {
     "x64".to_string()
 }
 
+struct ParsedPackageUpload {
+    req: PackageUpsertRequest,
+    file_bytes: Option<(String, Vec<u8>)>,
+    is_multipart: bool,
+}
+
+async fn parse_package_request(req: Request) -> Result<ParsedPackageUpload, AppError> {
+    let ctype = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ctype.starts_with("multipart/form-data") {
+        let mut mp = Multipart::from_request(req, &())
+            .await
+            .map_err(|e| AppError::BadRequest(format!("invalid multipart body: {e}")))?;
+        let mut body = PackageUpsertRequest {
+            os: default_os(),
+            architecture: default_arch(),
+            ..Default::default()
+        };
+        let mut file_bytes: Option<(String, Vec<u8>)> = None;
+
+        while let Some(field) = mp
+            .next_field()
+            .await
+            .map_err(|e| AppError::BadRequest(format!("multipart field error: {e}")))?
+        {
+            let name = field.name().unwrap_or("").to_string();
+            if name == "file" {
+                let raw_name = field.file_name().unwrap_or("").to_string();
+                let safe_name = validate_safe_filename(&raw_name)?;
+                let data = field.bytes().await.map_err(|e| {
+                    AppError::BadRequest(format!("failed reading package file: {e}"))
+                })?;
+                if data.len() > MAX_PACKAGE_BYTES {
+                    return Err(AppError::BadRequest(
+                        "package file exceeds 128 MiB limit".to_string(),
+                    ));
+                }
+                if !data.is_empty() {
+                    file_bytes = Some((safe_name, data.to_vec()));
+                }
+            } else {
+                let text = field.text().await.unwrap_or_default();
+                match name.as_str() {
+                    "name" => body.name = text,
+                    "version" => body.version = text,
+                    "os" => {
+                        if !text.trim().is_empty() {
+                            body.os = text.trim().to_string();
+                        }
+                    }
+                    "architecture" => {
+                        if !text.trim().is_empty() {
+                            body.architecture = text.trim().to_string();
+                        }
+                    }
+                    "install_command" => body.install_command = text,
+                    "uninstall_command" => body.uninstall_command = text,
+                    "description" => body.description = text,
+                    "is_active" => {
+                        if !text.trim().is_empty() {
+                            body.is_active = Some(!matches!(text.trim(), "false" | "0"));
+                        }
+                    }
+                    "pre_check_reg_key" => body.pre_check_reg_key = text,
+                    "pre_check_reg_value" => body.pre_check_reg_value = text,
+                    "pre_check_reg_type" => body.pre_check_reg_type = text,
+                    "pre_check_reg_compare" => body.pre_check_reg_compare = text,
+                    "pre_check_reg_expected" => body.pre_check_reg_expected = text,
+                    "sample_path" => body.sample_path = text,
+                    "script_content" => body.script_content = text,
+                    "script_type" => body.script_type = text,
+                    "file_name" => body.file_name = text,
+                    "sha256" => body.sha256 = text,
+                    _ => {}
+                }
+            }
+        }
+        Ok(ParsedPackageUpload {
+            req: body,
+            file_bytes,
+            is_multipart: true,
+        })
+    } else {
+        let bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+            .await
+            .map_err(|e| AppError::BadRequest(format!("failed reading body: {e}")))?;
+        let parsed: PackageUpsertRequest = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::BadRequest(format!("invalid JSON body: {e}")))?;
+        Ok(ParsedPackageUpload {
+            req: parsed,
+            file_bytes: None,
+            is_multipart: false,
+        })
+    }
+}
+
+async fn persist_package_bytes(
+    packages_dir: &std::path::Path,
+    display_name: &str,
+    bytes: &[u8],
+) -> Result<(String, String, i64, String), AppError> {
+    let safe_name = validate_safe_filename(display_name)?;
+    let ext = std::path::Path::new(&safe_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|e| format!(".{}", e.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let disk_name = format!("{}{ext}", Uuid::now_v7());
+    tokio::fs::create_dir_all(packages_dir)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    tokio::fs::write(packages_dir.join(&disk_name), bytes)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok((
+        safe_name,
+        disk_name,
+        bytes.len() as i64,
+        sha256_bytes_hex(bytes),
+    ))
+}
+
 pub async fn create_package(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
-    Json(req): Json<PackageUpsertRequest>,
+    raw_req: Request,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::PackagesManage).await?;
-    let file_name = validate_safe_filename(&req.file_name)?;
-    let sha256 = validate_sha256(&req.sha256)?;
+    let parsed = parse_package_request(raw_req).await?;
+    let mut req = parsed.req;
     if req.name.trim().is_empty() || req.version.trim().is_empty() {
         return Err(AppError::BadRequest(
             "name and version are required".to_string(),
         ));
     }
+
+    let (file_name, file_path, file_size, sha256) =
+        if let Some((orig_name, bytes)) = parsed.file_bytes {
+            persist_package_bytes(&state.config.packages_dir, &orig_name, &bytes).await?
+        } else if !req.script_content.trim().is_empty() {
+            let st = match req.script_type.trim().to_ascii_lowercase().as_str() {
+                "" | "ps1" => "ps1",
+                "bat" => "bat",
+                "cmd" => "cmd",
+                _ => return Err(AppError::BadRequest("invalid script_type".to_string())),
+            };
+            let short_id = &Uuid::now_v7().simple().to_string()[..8];
+            let name = format!("script_{short_id}.{st}");
+            if req.install_command.trim().is_empty() {
+                req.install_command = if st == "ps1" {
+                    "powershell.exe -ExecutionPolicy Bypass -File \"{FILE}\"".to_string()
+                } else {
+                    "\"{FILE}\"".to_string()
+                };
+            }
+            persist_package_bytes(
+                &state.config.packages_dir,
+                &name,
+                req.script_content.as_bytes(),
+            )
+            .await?
+        } else {
+            if parsed.is_multipart {
+                return Err(AppError::BadRequest(
+                    "package file or script_content is required".to_string(),
+                ));
+            }
+            let fn_clean = validate_safe_filename(&req.file_name)?;
+            let sha_clean = validate_sha256(&req.sha256)?;
+            (fn_clean.clone(), fn_clean, req.file_size.max(0), sha_clean)
+        };
+
+    if req.install_command.trim().is_empty() {
+        let lower = file_name.to_ascii_lowercase();
+        req.install_command = if lower.ends_with(".bat") || lower.ends_with(".cmd") {
+            "{FILE}".to_string()
+        } else {
+            file_name.clone()
+        };
+    }
+
+    let is_active = req.is_active.unwrap_or(true);
     let now = Utc::now();
     let rec = match &state.store {
         DataStore::Memory(mem) => {
@@ -527,22 +734,22 @@ pub async fn create_package(
                 id,
                 name: req.name.trim().to_string(),
                 version: req.version.trim().to_string(),
-                file_name: file_name.clone(),
-                file_path: file_name,
-                file_size: req.file_size.max(0),
+                file_name,
+                file_path,
+                file_size,
                 sha256,
                 os: req.os,
                 architecture: req.architecture,
                 install_command: req.install_command,
                 uninstall_command: req.uninstall_command,
                 description: req.description,
-                is_active: true,
-                pre_check_reg_key: String::new(),
-                pre_check_reg_value: String::new(),
-                pre_check_reg_type: String::new(),
-                pre_check_reg_compare: String::new(),
-                pre_check_reg_expected: String::new(),
-                sample_path: String::new(),
+                is_active,
+                pre_check_reg_key: req.pre_check_reg_key,
+                pre_check_reg_value: req.pre_check_reg_value,
+                pre_check_reg_type: req.pre_check_reg_type,
+                pre_check_reg_compare: req.pre_check_reg_compare,
+                pre_check_reg_expected: req.pre_check_reg_expected,
+                sample_path: req.sample_path,
                 created_by: Some(claims.sub),
                 created_at: now,
                 updated_at: now,
@@ -554,8 +761,11 @@ pub async fn create_package(
             let row = sqlx::query(
                 r#"INSERT INTO deployment_packages (
                     name, version, file_name, file_path, file_size, sha256, os, architecture,
-                    install_command, uninstall_command, description, created_by, created_at, updated_at
-                ) VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+                    install_command, uninstall_command, description, is_active,
+                    pre_check_reg_key, pre_check_reg_value, pre_check_reg_type,
+                    pre_check_reg_compare, pre_check_reg_expected, sample_path,
+                    created_by, created_at, updated_at
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20)
                 RETURNING id, name, version, file_name, file_path, file_size, sha256, os, architecture,
                           install_command, uninstall_command, description, is_active, pre_check_reg_key,
                           pre_check_reg_value, pre_check_reg_type, pre_check_reg_compare, pre_check_reg_expected,
@@ -564,13 +774,21 @@ pub async fn create_package(
             .bind(req.name.trim())
             .bind(req.version.trim())
             .bind(&file_name)
-            .bind(req.file_size.max(0))
+            .bind(&file_path)
+            .bind(file_size)
             .bind(&sha256)
             .bind(&req.os)
             .bind(&req.architecture)
             .bind(&req.install_command)
             .bind(&req.uninstall_command)
             .bind(&req.description)
+            .bind(is_active)
+            .bind(&req.pre_check_reg_key)
+            .bind(&req.pre_check_reg_value)
+            .bind(&req.pre_check_reg_type)
+            .bind(&req.pre_check_reg_compare)
+            .bind(&req.pre_check_reg_expected)
+            .bind(&req.sample_path)
             .bind(claims.sub)
             .bind(now)
             .fetch_one(pool)
@@ -619,44 +837,106 @@ pub async fn update_package(
     State(state): State<AppState>,
     RequireAuth(claims): RequireAuth,
     Path(id): Path<i64>,
-    Json(req): Json<PackageUpsertRequest>,
+    raw_req: Request,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::PackagesManage).await?;
-    let file_name = validate_safe_filename(&req.file_name)?;
-    let sha256 = validate_sha256(&req.sha256)?;
+    let mut existing = load_package(&state.store, id).await?;
+    let parsed = parse_package_request(raw_req).await?;
+    let req = parsed.req;
+
+    if !req.name.trim().is_empty() {
+        existing.name = req.name.trim().to_string();
+    }
+    if !req.version.trim().is_empty() {
+        existing.version = req.version.trim().to_string();
+    }
+    if !req.os.trim().is_empty() {
+        existing.os = req.os.trim().to_string();
+    }
+    if !req.architecture.trim().is_empty() {
+        existing.architecture = req.architecture.trim().to_string();
+    }
+    if !req.install_command.trim().is_empty() {
+        existing.install_command = req.install_command;
+    }
+    if !req.uninstall_command.trim().is_empty() {
+        existing.uninstall_command = req.uninstall_command;
+    }
+    if !req.description.trim().is_empty() {
+        existing.description = req.description;
+    }
+    if let Some(active) = req.is_active {
+        existing.is_active = active;
+    }
+    if parsed.is_multipart {
+        existing.pre_check_reg_key = req.pre_check_reg_key;
+        existing.pre_check_reg_value = req.pre_check_reg_value;
+        existing.pre_check_reg_type = req.pre_check_reg_type;
+        existing.pre_check_reg_compare = req.pre_check_reg_compare;
+        existing.pre_check_reg_expected = req.pre_check_reg_expected;
+        existing.sample_path = req.sample_path;
+    }
+
+    if let Some((orig_name, bytes)) = parsed.file_bytes {
+        let (fn_clean, disk_name, fsize, sha) =
+            persist_package_bytes(&state.config.packages_dir, &orig_name, &bytes).await?;
+        existing.file_name = fn_clean;
+        existing.file_path = disk_name;
+        existing.file_size = fsize;
+        existing.sha256 = sha;
+    } else if !parsed.is_multipart {
+        if !req.file_name.trim().is_empty() {
+            let fn_clean = validate_safe_filename(&req.file_name)?;
+            existing.file_name = fn_clean.clone();
+            existing.file_path = fn_clean;
+        }
+        if !req.sha256.trim().is_empty() {
+            existing.sha256 = validate_sha256(&req.sha256)?;
+        }
+    }
+    existing.updated_at = Utc::now();
+
     match &state.store {
         DataStore::Memory(mem) => {
             let mut ops = mem.it_ops.write().await;
-            let rec = ops
-                .deployment_packages
-                .get_mut(&id)
-                .ok_or_else(|| AppError::NotFound("package not found".to_string()))?;
-            rec.name = req.name.trim().to_string();
-            rec.version = req.version.trim().to_string();
-            rec.file_name = file_name.clone();
-            rec.file_path = file_name;
-            rec.sha256 = sha256;
-            rec.install_command = req.install_command;
-            rec.updated_at = Utc::now();
-            Ok(admin_ok(rec.clone(), "package updated"))
+            ops.deployment_packages.insert(id, existing.clone());
+            Ok(admin_ok(existing, "package updated"))
         }
         DataStore::Postgres(pool) => {
-            let res = sqlx::query(
-                "UPDATE deployment_packages SET name=$1, version=$2, file_name=$3, file_path=$3, sha256=$4, install_command=$5, updated_at=NOW() WHERE id=$6",
+            sqlx::query(
+                r#"UPDATE deployment_packages
+                   SET name=$1, version=$2, file_name=$3, file_path=$4, file_size=$5, sha256=$6,
+                       os=$7, architecture=$8, install_command=$9, uninstall_command=$10,
+                       description=$11, is_active=$12, pre_check_reg_key=$13,
+                       pre_check_reg_value=$14, pre_check_reg_type=$15,
+                       pre_check_reg_compare=$16, pre_check_reg_expected=$17,
+                       sample_path=$18, updated_at=$19
+                   WHERE id=$20"#,
             )
-            .bind(req.name.trim())
-            .bind(req.version.trim())
-            .bind(&file_name)
-            .bind(&sha256)
-            .bind(&req.install_command)
+            .bind(&existing.name)
+            .bind(&existing.version)
+            .bind(&existing.file_name)
+            .bind(&existing.file_path)
+            .bind(existing.file_size)
+            .bind(&existing.sha256)
+            .bind(&existing.os)
+            .bind(&existing.architecture)
+            .bind(&existing.install_command)
+            .bind(&existing.uninstall_command)
+            .bind(&existing.description)
+            .bind(existing.is_active)
+            .bind(&existing.pre_check_reg_key)
+            .bind(&existing.pre_check_reg_value)
+            .bind(&existing.pre_check_reg_type)
+            .bind(&existing.pre_check_reg_compare)
+            .bind(&existing.pre_check_reg_expected)
+            .bind(&existing.sample_path)
+            .bind(existing.updated_at)
             .bind(id)
             .execute(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
-            if res.rows_affected() == 0 {
-                return Err(AppError::NotFound("package not found".to_string()));
-            }
-            Ok(admin_ok(serde_json::json!({ "id": id }), "package updated"))
+            Ok(admin_ok(existing, "package updated"))
         }
     }
 }
@@ -690,7 +970,12 @@ pub async fn download_package(
 ) -> Result<Response, AppError> {
     require_machine_or_admin_package_download(&state, &headers).await?;
     let pkg = load_package(&state.store, package_id).await?;
-    let safe_path = resolve_confined_path(&state.config.packages_dir, &pkg.file_name)?;
+    let disk_name = if pkg.file_path.is_empty() {
+        &pkg.file_name
+    } else {
+        &pkg.file_path
+    };
+    let safe_path = resolve_confined_path(&state.config.packages_dir, disk_name)?;
     let bytes = tokio::fs::read(&safe_path)
         .await
         .map_err(|_| AppError::NotFound("package file missing on disk".to_string()))?;
@@ -914,35 +1199,91 @@ pub async fn list_jobs(
     RequireAuth(claims): RequireAuth,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::JobsManage).await?;
-    let list = match &state.store {
+    let list: Vec<serde_json::Value> = match &state.store {
         DataStore::Memory(mem) => {
             let ops = mem.it_ops.read().await;
             let mut items: Vec<DeploymentJobRecord> =
                 ops.deployment_jobs.values().cloned().collect();
             items.sort_by_key(|a| std::cmp::Reverse(a.id));
             items
+                .into_iter()
+                .map(|j| {
+                    let pkg_name = ops
+                        .deployment_packages
+                        .get(&j.package_id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    let (mut total, mut succ, mut fail, mut run, mut pend) =
+                        (0i64, 0i64, 0i64, 0i64, 0i64);
+                    for r in ops.deployment_results.values().filter(|r| r.job_id == j.id) {
+                        total += 1;
+                        match r.status.as_str() {
+                            "success" => succ += 1,
+                            "failed" => fail += 1,
+                            "running" => run += 1,
+                            "pending" => pend += 1,
+                            _ => {}
+                        }
+                    }
+                    let mut val = serde_json::to_value(&j).unwrap_or_default();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "package_name".to_string(),
+                            serde_json::Value::String(pkg_name),
+                        );
+                        obj.insert("target_count".to_string(), serde_json::json!(total));
+                        obj.insert("success_count".to_string(), serde_json::json!(succ));
+                        obj.insert("failed_count".to_string(), serde_json::json!(fail));
+                        obj.insert("running_count".to_string(), serde_json::json!(run));
+                        obj.insert("pending_count".to_string(), serde_json::json!(pend));
+                    }
+                    val
+                })
+                .collect()
         }
         DataStore::Postgres(pool) => {
             let rows = sqlx::query(
-                "SELECT id, name, package_id, target_type, status, scheduled_at, timeout_seconds, retry_count, reboot_policy, created_by, created_at, updated_at FROM deployment_jobs ORDER BY id DESC LIMIT 200",
+                r#"SELECT j.id, j.name, j.package_id, j.target_type, j.status, j.scheduled_at,
+                          j.timeout_seconds, j.retry_count, j.reboot_policy, j.created_by,
+                          j.created_at, j.updated_at,
+                          COALESCE(p.name, '') AS package_name,
+                          COUNT(r.id)::BIGINT AS target_count,
+                          COUNT(r.id) FILTER (WHERE r.status = 'success')::BIGINT AS success_count,
+                          COUNT(r.id) FILTER (WHERE r.status = 'failed')::BIGINT AS failed_count,
+                          COUNT(r.id) FILTER (WHERE r.status = 'running')::BIGINT AS running_count,
+                          COUNT(r.id) FILTER (WHERE r.status = 'pending')::BIGINT AS pending_count
+                   FROM deployment_jobs j
+                   LEFT JOIN deployment_packages p ON p.id = j.package_id
+                   LEFT JOIN deployment_results r ON r.job_id = j.id
+                   GROUP BY j.id, p.name
+                   ORDER BY j.id DESC
+                   LIMIT 200"#,
             )
             .fetch_all(pool)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
             rows.into_iter()
-                .map(|r| DeploymentJobRecord {
-                    id: r.get("id"),
-                    name: r.get("name"),
-                    package_id: r.get("package_id"),
-                    target_type: r.get("target_type"),
-                    status: r.get("status"),
-                    scheduled_at: r.get("scheduled_at"),
-                    timeout_seconds: r.get("timeout_seconds"),
-                    retry_count: r.get("retry_count"),
-                    reboot_policy: r.get("reboot_policy"),
-                    created_by: r.get("created_by"),
-                    created_at: r.get("created_at"),
-                    updated_at: r.get("updated_at"),
+                .map(|r| {
+                    serde_json::json!({
+                        "id": r.get::<i64, _>("id"),
+                        "name": r.get::<String, _>("name"),
+                        "package_id": r.get::<i64, _>("package_id"),
+                        "package_name": r.get::<String, _>("package_name"),
+                        "target_type": r.get::<String, _>("target_type"),
+                        "status": r.get::<String, _>("status"),
+                        "scheduled_at": r.get::<Option<chrono::DateTime<Utc>>, _>("scheduled_at"),
+                        "timeout_seconds": r.get::<i32, _>("timeout_seconds"),
+                        "retry_count": r.get::<i32, _>("retry_count"),
+                        "reboot_policy": r.get::<String, _>("reboot_policy"),
+                        "created_by": r.get::<Option<Uuid>, _>("created_by"),
+                        "created_at": r.get::<chrono::DateTime<Utc>, _>("created_at"),
+                        "updated_at": r.get::<chrono::DateTime<Utc>, _>("updated_at"),
+                        "target_count": r.get::<i64, _>("target_count"),
+                        "success_count": r.get::<i64, _>("success_count"),
+                        "failed_count": r.get::<i64, _>("failed_count"),
+                        "running_count": r.get::<i64, _>("running_count"),
+                        "pending_count": r.get::<i64, _>("pending_count"),
+                    })
                 })
                 .collect()
         }
@@ -1005,7 +1346,7 @@ pub async fn get_job(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_perm(&state, claims.sub, Permission::JobsManage).await?;
-    match &state.store {
+    let (job, results, logs, dev_info) = match &state.store {
         DataStore::Memory(mem) => {
             let ops = mem.it_ops.read().await;
             let job = ops
@@ -1025,10 +1366,17 @@ pub async fn get_job(
                 .filter(|l| l.job_id == id)
                 .cloned()
                 .collect();
-            Ok(admin_ok(
-                serde_json::json!({ "job": job, "results": results, "logs": logs }),
-                "ok",
-            ))
+            drop(ops);
+            let devs: HashMap<String, (String, String, String, bool)> = mem
+                .list_managed_devices()
+                .await
+                .into_iter()
+                .map(|d| {
+                    let online = d.is_online || state.agent_hub.is_connected(&d.device_code);
+                    (d.device_code, (d.hostname, d.username, d.os, online))
+                })
+                .collect();
+            (job, results, logs, devs)
         }
         DataStore::Postgres(pool) => {
             let row = sqlx::query(
@@ -1053,9 +1401,148 @@ pub async fn get_job(
                 created_at: row.get("created_at"),
                 updated_at: row.get("updated_at"),
             };
-            Ok(admin_ok(serde_json::json!({ "job": job }), "ok"))
+            let res_rows = sqlx::query(
+                "SELECT id, job_id, device_code, status, exit_code, message, need_reboot, started_at, finished_at, retry_count FROM deployment_results WHERE job_id = $1 ORDER BY id ASC",
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            let results: Vec<DeploymentResultRecord> = res_rows
+                .into_iter()
+                .map(|r| DeploymentResultRecord {
+                    id: r.get("id"),
+                    job_id: r.get("job_id"),
+                    device_code: r.get("device_code"),
+                    status: r.get("status"),
+                    exit_code: r.get("exit_code"),
+                    message: r.get("message"),
+                    need_reboot: r.get("need_reboot"),
+                    started_at: r.get("started_at"),
+                    finished_at: r.get("finished_at"),
+                    retry_count: r.get("retry_count"),
+                })
+                .collect();
+            let log_rows = sqlx::query(
+                "SELECT id, job_id, device_code, log_type, content, created_at FROM deployment_logs WHERE job_id = $1 ORDER BY created_at ASC",
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            let logs: Vec<DeploymentLogRecord> = log_rows
+                .into_iter()
+                .map(|r| DeploymentLogRecord {
+                    id: r.get("id"),
+                    job_id: r.get("job_id"),
+                    device_code: r.get("device_code"),
+                    log_type: r.get("log_type"),
+                    content: r.get("content"),
+                    created_at: r.get("created_at"),
+                })
+                .collect();
+            let dev_rows = sqlx::query(
+                "SELECT device_code, COALESCE(hostname,'') AS hostname, COALESCE(username,'') AS username, COALESCE(os,'') AS os, is_online FROM devices",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            let devs: HashMap<String, (String, String, String, bool)> = dev_rows
+                .into_iter()
+                .map(|r| {
+                    let code: String = r.get("device_code");
+                    let online =
+                        r.get::<bool, _>("is_online") || state.agent_hub.is_connected(&code);
+                    (
+                        code,
+                        (r.get("hostname"), r.get("username"), r.get("os"), online),
+                    )
+                })
+                .collect();
+            (job, results, logs, devs)
         }
+    };
+
+    let package = load_package(&state.store, job.package_id).await.ok();
+    let mut logs_by_device: HashMap<String, Vec<String>> = HashMap::new();
+    for l in &logs {
+        logs_by_device
+            .entry(l.device_code.clone())
+            .or_default()
+            .push(format!("[{}] {}", l.log_type, l.content));
     }
+
+    let (mut succ, mut fail, mut run, mut cancel, mut pend) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    let targets: Vec<serde_json::Value> = results
+        .iter()
+        .map(|r| {
+            match r.status.as_str() {
+                "success" => succ += 1,
+                "failed" => fail += 1,
+                "running" => run += 1,
+                "cancelled" => cancel += 1,
+                _ => pend += 1,
+            }
+            let (hostname, username, os, is_online) =
+                dev_info.get(&r.device_code).cloned().unwrap_or_default();
+            let dur_sec = match (r.started_at, r.finished_at) {
+                (Some(s), Some(e)) if e > s => (e - s).num_seconds().max(0),
+                _ => 0,
+            };
+            let log_text = logs_by_device
+                .get(&r.device_code)
+                .map(|lines| lines.join("\n"))
+                .unwrap_or_default();
+            serde_json::json!({
+                "id": r.id,
+                "job_id": r.job_id,
+                "device_id": r.device_code,
+                "hostname": hostname,
+                "username": username,
+                "os": os,
+                "status": r.status,
+                "exit_code": r.exit_code,
+                "duration_seconds": dur_sec,
+                "log": log_text,
+                "message": r.message,
+                "started_at": r.started_at,
+                "finished_at": r.finished_at,
+                "is_online": is_online,
+            })
+        })
+        .collect();
+
+    let total = results.len();
+    let mut job_val = serde_json::to_value(&job).unwrap_or_default();
+    if let Some(obj) = job_val.as_object_mut() {
+        obj.insert(
+            "package_name".to_string(),
+            serde_json::Value::String(package.as_ref().map(|p| p.name.clone()).unwrap_or_default()),
+        );
+        obj.insert("target_count".to_string(), serde_json::json!(total));
+        obj.insert("success_count".to_string(), serde_json::json!(succ));
+        obj.insert("failed_count".to_string(), serde_json::json!(fail));
+        obj.insert("running_count".to_string(), serde_json::json!(run));
+        obj.insert("pending_count".to_string(), serde_json::json!(pend));
+    }
+
+    Ok(admin_ok(
+        serde_json::json!({
+            "job": job_val,
+            "package": package,
+            "targets": targets,
+            "results": results,
+            "logs": logs,
+            "total_count": total,
+            "success_count": succ,
+            "failed_count": fail,
+            "running_count": run,
+            "pending_count": pend,
+            "cancelled_count": cancel,
+        }),
+        "ok",
+    ))
 }
 
 pub async fn cancel_job(
