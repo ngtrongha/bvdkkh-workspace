@@ -2,12 +2,12 @@
 abstract final class AppBuildInfo {
   static const String version = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '0.1.0',
+    defaultValue: '1.0.0',
   );
 
   static const int buildNumber = int.fromEnvironment(
     'APP_BUILD_NUMBER',
-    defaultValue: 1,
+    defaultValue: 4,
   );
 
   static const String productName = 'BVDKKH Workspace';

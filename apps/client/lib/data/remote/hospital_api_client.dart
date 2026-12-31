@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../core/config/app_build_info.dart';
 import '../../core/services/client_log_service.dart';
 import '../../domain/models/conversation.dart';
 import '../../domain/models/department.dart';

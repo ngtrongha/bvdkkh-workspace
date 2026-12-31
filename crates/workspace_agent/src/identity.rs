@@ -328,8 +328,9 @@ pub fn verify_session_password_with_temp(
 }
 
 pub fn load_host_settings(config_dir: &Path) -> HostSettings {
-    let path = config_dir.join("bvdkkh_settings.json");
-    let mut settings = std::fs::read_to_string(path)
+    let settings_path = config_dir.join("bvdkkh_settings.json");
+    let settings_meta = std::fs::metadata(&settings_path).ok();
+    let mut settings = std::fs::read_to_string(&settings_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<HostSettings>(&raw).ok())
         .unwrap_or_default();
@@ -337,6 +338,37 @@ pub fn load_host_settings(config_dir: &Path) -> HostSettings {
         settings.proxy_password =
             crate::win_acl::unprotect_secret_dpapi(&settings.proxy_password).unwrap_or_default();
     }
+
+    // Sync installer-written workspace_config.json when bvdkkh_settings.json is absent or older.
+    let ws_cfg_path = config_dir.join("workspace_config.json");
+    if let (Ok(ws_raw), Ok(ws_meta)) = (
+        std::fs::read_to_string(&ws_cfg_path),
+        std::fs::metadata(&ws_cfg_path),
+    ) {
+        let should_sync = match (
+            settings_meta.and_then(|m| m.modified().ok()),
+            ws_meta.modified().ok(),
+        ) {
+            (None, _) => true,
+            (Some(s_mtime), Some(w_mtime)) => w_mtime > s_mtime,
+            (Some(_), None) => false,
+        };
+        if should_sync && let Ok(val) = serde_json::from_str::<serde_json::Value>(&ws_raw) {
+            if let Some(api) = val.get("internal_api").and_then(|v| v.as_str()) {
+                let trimmed = api.trim().trim_end_matches('/');
+                if trimmed.starts_with("https://") {
+                    settings.api_internal = trimmed.to_string();
+                }
+            }
+            if let Some(relay_host) = val.get("relay_host").and_then(|v| v.as_str()) {
+                let trimmed = relay_host.trim();
+                if !trimmed.is_empty() {
+                    settings.relay_host = trimmed.to_string();
+                }
+            }
+        }
+    }
+
     settings
 }
 
@@ -655,5 +687,47 @@ mod tests {
             verify_session_password("190313878", &pw, &policy),
             PasswordVerifyResult::BlockedByVipLock
         );
+    }
+
+    #[test]
+    fn load_host_settings_syncs_newer_workspace_config_and_rejects_http() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bvdkkh_ws_cfg_{nonce}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let settings_path = dir.join("bvdkkh_settings.json");
+        std::fs::write(
+            &settings_path,
+            r#"{"api_internal":"https://10.0.2.251:8443","relay_host":"10.0.2.251","allow_keyboard":false}"#,
+        )
+        .unwrap();
+        // Ensure workspace_config.json has a strictly newer mtime.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let ws_cfg_path = dir.join("workspace_config.json");
+        std::fs::write(
+            &ws_cfg_path,
+            r#"{"internal_api":"https://10.0.2.209","relay_host":"10.0.2.209"}"#,
+        )
+        .unwrap();
+
+        let loaded = load_host_settings(&dir);
+        assert_eq!(loaded.api_internal, "https://10.0.2.209");
+        assert_eq!(loaded.relay_host, "10.0.2.209");
+        assert!(!loaded.allow_keyboard);
+
+        // Cleartext HTTP in workspace_config.json must be ignored (fail-closed).
+        std::fs::write(
+            &ws_cfg_path,
+            r#"{"internal_api":"http://10.0.2.209","relay_host":"10.0.2.210"}"#,
+        )
+        .unwrap();
+        let loaded_http = load_host_settings(&dir);
+        assert_eq!(loaded_http.api_internal, "https://10.0.2.251:8443");
+        assert_eq!(loaded_http.relay_host, "10.0.2.210");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

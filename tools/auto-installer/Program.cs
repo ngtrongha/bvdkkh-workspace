@@ -1093,12 +1093,17 @@ namespace BVDKKH.Workspace.AutoInstaller
                     "}\n";
                 File.WriteAllText(hostSettingsPath, settingsJson, new UTF8Encoding(false));
             }
-            else if (!string.Equals(validated, "https://172.16.3.28", StringComparison.OrdinalIgnoreCase))
+            else
             {
                 string existing = File.ReadAllText(hostSettingsPath, Encoding.UTF8);
-                string updated = existing
-                    .Replace("\"https://172.16.3.28\"", "\"" + validated + "\"")
-                    .Replace("\"172.16.3.28\"", "\"" + host + "\"");
+                string updated = Regex.Replace(
+                    existing,
+                    "(\"api_internal\"\\s*:\\s*\")[^\"]*(\")",
+                    "${1}" + validated + "${2}");
+                updated = Regex.Replace(
+                    updated,
+                    "(\"relay_host\"\\s*:\\s*\")[^\"]*(\")",
+                    "${1}" + host + "${2}");
                 if (!string.Equals(existing, updated, StringComparison.Ordinal))
                     File.WriteAllText(hostSettingsPath, updated, new UTF8Encoding(false));
             }

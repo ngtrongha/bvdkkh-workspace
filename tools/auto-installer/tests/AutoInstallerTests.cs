@@ -176,13 +176,13 @@ namespace BVDKKH.Workspace.AutoInstaller
                 Assert(hostCfg.Contains("\"api_internal\": \"https://10.0.2.209\""), "bvdkkh_settings api_internal");
                 Assert(hostCfg.Contains("\"relay_host\": \"10.0.2.209\""), "bvdkkh_settings relay_host");
 
-                // Existing custom settings preserved; stale default replaced
+                // Existing non-endpoint fields preserved; previous api_internal synced to new installer origin
                 string cfgCustom = Path.Combine(tmp, "cfg_custom");
                 Directory.CreateDirectory(cfgCustom);
                 File.WriteAllText(Path.Combine(cfgCustom, "bvdkkh_settings.json"), "{\"api_internal\": \"https://192.168.10.5\", \"custom\": true}");
                 Program.WriteWorkspaceConfig(cfgCustom, "https://10.0.2.209");
                 string customAfter = File.ReadAllText(Path.Combine(cfgCustom, "bvdkkh_settings.json"), Encoding.UTF8);
-                Assert(customAfter.Contains("https://192.168.10.5") && customAfter.Contains("\"custom\": true"), "Custom host settings preserved");
+                Assert(customAfter.Contains("\"https://10.0.2.209\"") && customAfter.Contains("\"custom\": true"), "Custom host preferences preserved while syncing server origin");
 
                 string cfgStale = Path.Combine(tmp, "cfg_stale");
                 Directory.CreateDirectory(cfgStale);
@@ -249,6 +249,23 @@ namespace BVDKKH.Workspace.AutoInstaller
                 ExpectThrows<ArgumentException>(() => Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.209", "workspace.bvdkkh.local.evil.com"), "Reject spoof domain in hosts");
                 ExpectThrows<ArgumentException>(() => Program.EnsureManagedHostsEntry(hostsPath, "10.0.2.209", "workspace.bvdkkh.local\r\n1.2.3.4 evil.com"), "Reject CRLF in hosts");
 
+                // 15. WriteWorkspaceConfig updates stale api_internal/relay_host while preserving PIN and preferences
+                string cfgSyncDir = Path.Combine(tmp, "ws_cfg_sync");
+                Directory.CreateDirectory(cfgSyncDir);
+                string staleSettings = "{\n" +
+                    "  \"api_internal\": \"https://10.0.2.251:8443\",\n" +
+                    "  \"relay_host\": \"10.0.2.251\",\n" +
+                    "  \"tech_pin_sha256\": \"keep-this-pin\",\n" +
+                    "  \"allow_keyboard\": false\n" +
+                    "}\n";
+                File.WriteAllText(Path.Combine(cfgSyncDir, "bvdkkh_settings.json"), staleSettings, new UTF8Encoding(false));
+                Program.WriteWorkspaceConfig(cfgSyncDir, "https://10.0.2.209");
+                string updatedSettings = File.ReadAllText(Path.Combine(cfgSyncDir, "bvdkkh_settings.json"), new UTF8Encoding(false));
+                Assert(updatedSettings.Contains("\"api_internal\": \"https://10.0.2.209\""), "Updated stale api_internal");
+                Assert(updatedSettings.Contains("\"relay_host\": \"10.0.2.209\""), "Updated stale relay_host");
+                Assert(updatedSettings.Contains("\"tech_pin_sha256\": \"keep-this-pin\""), "Preserved tech_pin_sha256");
+                Assert(updatedSettings.Contains("\"allow_keyboard\": false"), "Preserved allow_keyboard");
+
                 string aclDir = Path.Combine(tmp, "acl_test");
                 Program.HardenDirectoryAcl(aclDir, false);
                 Assert(Directory.Exists(aclDir), "HardenDirectoryAcl created dir");
@@ -268,7 +285,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 try { Directory.Delete(tmp, true); } catch { }
             }
 
-            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (13/13)");
+            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (15/15)");
         }
     }
 }

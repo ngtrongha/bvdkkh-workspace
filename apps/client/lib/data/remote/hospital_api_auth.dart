@@ -51,7 +51,7 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
           'device_id': deviceId,
           'machine_name': Platform.localHostname,
           'os_platform': Platform.operatingSystem,
-          'app_version': '0.1.0',
+          'app_version': AppBuildInfo.version,
         },
       },
     );
@@ -91,7 +91,7 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
           'device_id': deviceId,
           'machine_name': Platform.localHostname,
           'os_platform': Platform.operatingSystem,
-          'app_version': '0.1.0',
+          'app_version': AppBuildInfo.version,
         },
       },
     );
@@ -136,7 +136,7 @@ mixin _HospitalApiAuthMixin on _HospitalApiClientBase {
           'device_id': deviceId,
           'machine_name': Platform.localHostname,
           'os_platform': Platform.operatingSystem,
-          'app_version': '0.1.0',
+          'app_version': AppBuildInfo.version,
         },
       },
     );
