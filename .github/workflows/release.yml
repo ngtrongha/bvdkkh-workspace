@@ -87,13 +87,25 @@ jobs:
           $caHash = $null
           try {
             if (-not [string]::IsNullOrWhiteSpace($env:BVDKKH_ROOT_CA_B64)) {
-              $cleanB64 = ($env:BVDKKH_ROOT_CA_B64 -replace '\s+', '')
-              $caBytes = [Convert]::FromBase64String($cleanB64)
+              $rawSecret = $env:BVDKKH_ROOT_CA_B64.Trim()
+              if ($rawSecret -match '-----BEGIN CERTIFICATE-----') {
+                $caBytes = [System.Text.Encoding]::UTF8.GetBytes(($rawSecret -replace "`r`n", "`n") + "`n")
+              } else {
+                $cleanB64 = ($rawSecret -replace '\s+', '')
+                $caBytes = [Convert]::FromBase64String($cleanB64)
+              }
               $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($caBytes)
               try {
                 $bc = $cert.Extensions | Where-Object { $_ -is [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension] } | Select-Object -First 1
                 if (-not $bc -or -not $bc.CertificateAuthority) {
                   throw "BVDKKH_ROOT_CA_B64 does not contain a valid CA certificate (BasicConstraints CA:TRUE required)."
+                }
+                $decodedText = [System.Text.Encoding]::UTF8.GetString($caBytes)
+                if ($decodedText -match '-----BEGIN CERTIFICATE-----') {
+                  $caBytes = [System.Text.Encoding]::UTF8.GetBytes(($decodedText.Trim() -replace "`r`n", "`n") + "`n")
+                } else {
+                  $pemText = "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($cert.RawData, [System.Base64FormattingOptions]::InsertLineBreaks) + "`n-----END CERTIFICATE-----`n"
+                  $caBytes = [System.Text.Encoding]::UTF8.GetBytes(($pemText -replace "`r`n", "`n"))
                 }
               } finally {
                 $cert.Dispose()
