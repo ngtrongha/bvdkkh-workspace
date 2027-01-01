@@ -80,22 +80,16 @@ echo "==> Copy complete! Original HDD volumes were NOT deleted (safe rollback):"
 echo "    - ${PG_VOLUME} (${PG_SRC})"
 echo "    - ${VK_VOLUME} (${VK_SRC})"
 echo
-echo "==> Next step: add the following block to ${DEPLOY_DIR}/docker-compose.override.yml:"
+echo "==> Next step: add the following overrides under 'services:' in ${DEPLOY_DIR}/docker-compose.override.yml:"
 cat <<'EOF'
 
-volumes:
-  postgres_data:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: /var/lib/bvdkkh-ssd/postgres
-  valkey_data:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: /var/lib/bvdkkh-ssd/valkey
+  postgres:
+    volumes: !override
+      - /var/lib/bvdkkh-ssd/postgres:/var/lib/postgresql/data
+
+  valkey:
+    volumes: !override
+      - /var/lib/bvdkkh-ssd/valkey:/data
 EOF
 echo
 echo "==> Then recreate the stack with the 8 GiB override profile:"

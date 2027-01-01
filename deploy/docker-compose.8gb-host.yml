@@ -53,20 +53,14 @@ services:
   coturn:
     mem_limit: 128m
 
-# After running deploy/scripts/migrate-db-to-ssd.sh with sudo, uncomment these
-# bind-mount volumes (in docker-compose.override.yml or below) so PostgreSQL
-# and Valkey AOF run on SSD instead of HDD:
+# After running deploy/scripts/migrate-db-to-ssd.sh with sudo, add these
+# service-level bind-mount overrides in docker-compose.override.yml so
+# PostgreSQL and Valkey AOF run on SSD instead of HDD (without colliding with
+# the existing named HDD volumes kept for instant rollback):
 #
-# volumes:
-#   postgres_data:
-#     driver: local
-#     driver_opts:
-#       type: none
-#       o: bind
-#       device: /var/lib/bvdkkh-ssd/postgres
-#   valkey_data:
-#     driver: local
-#     driver_opts:
-#       type: none
-#       o: bind
-#       device: /var/lib/bvdkkh-ssd/valkey
+#   postgres:
+#     volumes: !override
+#       - /var/lib/bvdkkh-ssd/postgres:/var/lib/postgresql/data
+#   valkey:
+#     volumes: !override
+#       - /var/lib/bvdkkh-ssd/valkey:/data
