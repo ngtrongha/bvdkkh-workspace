@@ -130,7 +130,7 @@ class ConversationInfoPanel extends HookConsumerWidget {
     required this.staffList,
     required this.onNotify,
     required this.onFocusSearch,
-    required this.onCreateGroupWithPeer,
+    this.onCreateGroupWithPeer,
     this.width = 320,
   });
 
@@ -139,7 +139,7 @@ class ConversationInfoPanel extends HookConsumerWidget {
   final List<StaffUser> staffList;
   final void Function(String message, {bool isError}) onNotify;
   final VoidCallback onFocusSearch;
-  final Future<void> Function(String? peerUserId) onCreateGroupWithPeer;
+  final Future<void> Function(String? peerUserId)? onCreateGroupWithPeer;
   final double width;
 
   @override
@@ -806,16 +806,16 @@ class ConversationInfoPanel extends HookConsumerWidget {
                               active: conversation.pinned,
                               onTap: togglePin,
                             ),
-                            if (!isGroupLike)
+                            if (!isGroupLike && onCreateGroupWithPeer != null)
                               _QuickCircleAction(
                                 key: const Key('info_panel_create_group_btn'),
                                 icon: Icons.group_add_outlined,
                                 label: 'Tạo nhóm trò chuyện',
-                                onTap: () => onCreateGroupWithPeer(
+                                onTap: () => onCreateGroupWithPeer!(
                                   conversation.peerUserId,
                                 ),
                               )
-                            else ...[
+                            else if (isGroupLike) ...[
                               _QuickCircleAction(
                                 key: const Key('drawer_add_members_btn'),
                                 icon: Icons.person_add_outlined,

@@ -44,6 +44,8 @@ abstract interface class DesktopSystemPlatformAdapter {
 
   void setOnOpenSupportDialog(void Function()? callback);
 
+  void clearOnOpenSupportDialog(void Function() callback);
+
   void setOnTogglePrivacyCurtain(void Function()? callback);
 }
 
@@ -222,6 +224,13 @@ final class MethodChannelDesktopSystemAdapter
   }
 
   @override
+  void clearOnOpenSupportDialog(void Function() callback) {
+    if (identical(_onOpenSupportDialog, callback)) {
+      _onOpenSupportDialog = null;
+    }
+  }
+
+  @override
   void setOnTogglePrivacyCurtain(void Function()? callback) {
     _onTogglePrivacyCurtain = callback;
   }
@@ -281,6 +290,9 @@ final class NoopDesktopSystemAdapter implements DesktopSystemPlatformAdapter {
 
   @override
   void setOnOpenSupportDialog(void Function()? callback) {}
+
+  @override
+  void clearOnOpenSupportDialog(void Function() callback) {}
 
   @override
   void setOnTogglePrivacyCurtain(void Function()? callback) {}
@@ -367,6 +379,10 @@ class DesktopSystemService {
 
   void setOnOpenSupportDialog(void Function()? callback) {
     _adapter.setOnOpenSupportDialog(callback);
+  }
+
+  void clearOnOpenSupportDialog(void Function() callback) {
+    _adapter.clearOnOpenSupportDialog(callback);
   }
 
   void setOnTogglePrivacyCurtain(void Function()? callback) {

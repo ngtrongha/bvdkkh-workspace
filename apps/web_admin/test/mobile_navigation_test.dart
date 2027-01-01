@@ -137,9 +137,10 @@ void main() {
           permissions: [AppPermissions.supportManage],
         ));
     expect(find.text('Tổng quan'), findsNothing);
+    expect(find.text('Thiết bị'), findsNothing);
     expect(find.text('Lập lịch'), findsNothing);
     expect(find.text('Người dùng'), findsNothing);
-    expect(find.byType(NavigationDestination), findsNWidgets(3));
+    expect(find.byType(NavigationDestination), findsNWidgets(2));
     expect(find.text('Công việc'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

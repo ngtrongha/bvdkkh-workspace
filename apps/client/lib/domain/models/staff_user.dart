@@ -216,17 +216,34 @@ extension StaffUserAccessX on StaffUser {
   bool get canViewDevices =>
       canControlRemoteDevices || hasPermission(AppPermission.devicesView);
 
+  bool get canCreateGroupChat => hasPermission(AppPermission.chatCreateGroup);
+
+  bool get canCreateDepartmentRoom =>
+      hasPermission(AppPermission.chatCreateDeptRoom);
+
+  bool get canCreateAnyRoom => canCreateGroupChat || canCreateDepartmentRoom;
+
+  bool get canSendUrgent => hasPermission(AppPermission.chatSendUrgent);
+
+  bool get canManageRemoteSettings =>
+      canControlRemoteDevices || hasPermission(AppPermission.settingsManage);
+
   bool get canOpenAdminPortal =>
       hasPermission(AppPermission.usersManage) ||
       hasPermission(AppPermission.departmentsManage) ||
       hasPermission(AppPermission.positionsManage) ||
       hasPermission(AppPermission.auditView) ||
       hasPermission(AppPermission.settingsManage) ||
+      hasPermission(AppPermission.wallpaperManage) ||
       hasPermission(AppPermission.dashboardView) ||
       hasPermission(AppPermission.devicesView) ||
+      hasPermission(AppPermission.devicesControl) ||
+      hasPermission(AppPermission.deviceGroupsManage) ||
+      hasPermission(AppPermission.sessionsView) ||
       hasPermission(AppPermission.supportManage) ||
       hasPermission(AppPermission.jobsManage) ||
       hasPermission(AppPermission.packagesManage) ||
       hasPermission(AppPermission.itDutyManage) ||
-      hasPermission(AppPermission.tasksManage);
+      hasPermission(AppPermission.tasksManage) ||
+      hasPermission(AppPermission.tasksWork);
 }

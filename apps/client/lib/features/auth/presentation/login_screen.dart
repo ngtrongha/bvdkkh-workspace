@@ -3,10 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../../core/services/desktop_system_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/hospital_brand_widgets.dart';
 import '../../chat/providers/chat_providers.dart';
-import '../../remote/presentation/local_workstation_remote_card.dart';
+import '../../remote/presentation/support_ticket_dialog.dart';
 import '../providers/auth_providers.dart';
 
 class LoginScreen extends HookConsumerWidget {
@@ -31,6 +32,42 @@ class LoginScreen extends HookConsumerWidget {
     );
     final activationCodeController = useTextEditingController();
     final totpCodeController = useTextEditingController();
+    final supportDialogOpenRef = useRef<bool>(false);
+
+    void openSupportDialogOnce() {
+      if (supportDialogOpenRef.value || !context.mounted) return;
+      supportDialogOpenRef.value = true;
+      showSupportTicketDialog(context, ref).whenComplete(() {
+        supportDialogOpenRef.value = false;
+      });
+    }
+
+    useEffect(() {
+      bool handleGlobalKey(KeyEvent event) {
+        if (event is! KeyDownEvent || !context.mounted) return false;
+        final kb = HardwareKeyboard.instance;
+        final isCtrl = kb.isControlPressed;
+        final isAlt = kb.isAltPressed;
+        final isShift = kb.isShiftPressed;
+        final isMeta = kb.isMetaPressed;
+        final key = event.logicalKey;
+        final triggered =
+            (key == LogicalKeyboardKey.f8 && !isCtrl && !isAlt && !isMeta) ||
+            (isCtrl && isAlt && key == LogicalKeyboardKey.keyH) ||
+            (isCtrl && isShift && key == LogicalKeyboardKey.keyH);
+        if (!triggered) return false;
+        openSupportDialogOnce();
+        return true;
+      }
+
+      HardwareKeyboard.instance.addHandler(handleGlobalKey);
+      final desktopSystem = ref.read(desktopSystemServiceProvider);
+      desktopSystem.setOnOpenSupportDialog(openSupportDialogOnce);
+      return () {
+        HardwareKeyboard.instance.removeHandler(handleGlobalKey);
+        desktopSystem.clearOnOpenSupportDialog(openSupportDialogOnce);
+      };
+    }, const []);
 
     Future<void> handleSubmit() async {
       final notifier = ref.read(authControllerProvider.notifier);
@@ -106,8 +143,14 @@ class LoginScreen extends HookConsumerWidget {
       urlController.dispose();
     }
 
-    return Scaffold(
-      backgroundColor: p.surface,
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f8): openSupportDialogOnce,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: p.surface,
       body: Row(
         children: [
           // Left institutional brand panel (Deep Navy #0E2346)
@@ -172,7 +215,7 @@ class LoginScreen extends HookConsumerWidget {
                           const SizedBox(height: 12),
                           const Text(
                             'Vận hành hoàn toàn trong mạng LAN bệnh viện. '
-                            'Chia sẻ mã máy để Phòng CNTT hỗ trợ hoặc đăng nhập để trao đổi nội bộ.',
+                            'Đăng nhập bằng mã nhân viên hoặc nhấn F8 để báo sự cố CNTT.',
                             style: TextStyle(
                               color: AppTheme.onRail,
                               fontSize: 13,
@@ -180,7 +223,28 @@ class LoginScreen extends HookConsumerWidget {
                             ),
                           ),
                           const SizedBox(height: 20),
-                          const LocalWorkstationRemoteCard(onDarkSurface: true),
+                          OutlinedButton.icon(
+                            key: const Key('login_f8_support_button'),
+                            onPressed: openSupportDialogOnce,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            icon: const Icon(
+                              Icons.support_agent_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Báo sự cố CNTT (F8)'),
+                          ),
                         ],
                       ),
                     ),
@@ -668,6 +732,8 @@ class LoginScreen extends HookConsumerWidget {
             ),
           ),
         ],
+      ),
+      ),
       ),
     );
   }

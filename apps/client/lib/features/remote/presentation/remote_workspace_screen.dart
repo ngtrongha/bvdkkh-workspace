@@ -45,6 +45,7 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
     final clientPrefsCtrl = ref.read(remoteClientPrefsProvider.notifier);
     final hostCtrl = ref.read(localHostProvider.notifier);
     final isAuthenticated = auth.isAuthenticated;
+    final canViewDevices = auth.user?.canViewDevices ?? false;
     final canControl = auth.user?.canControlRemoteDevices ?? false;
     final hairline = RemoteStitchColors.hairlineOf(context);
     final canvas = RemoteStitchColors.canvasOf(context);
@@ -59,13 +60,13 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
     }, const []);
 
     useEffect(() {
-      if (isAuthenticated && canControl) {
+      if (isAuthenticated && canViewDevices) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           ref.read(remoteDirectoryProvider.notifier).refreshDevices();
         });
       }
       return null;
-    }, [isAuthenticated, canControl]);
+    }, [isAuthenticated, canViewDevices]);
 
     final showingHome = useState(true);
     final connectMode = useState('desktop');
@@ -340,6 +341,7 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
                                 Expanded(
                                   child: _StitchDirectoryCards(
                                     isAuthenticated: isAuthenticated,
+                                    canViewDevices: canViewDevices,
                                     canControl: canControl,
                                     quickCtrl: quickCtrl,
                                     connectMode: connectMode.value,
@@ -662,6 +664,7 @@ class _StitchFooterBar extends StatelessWidget {
 class _StitchDirectoryCards extends HookConsumerWidget {
   const _StitchDirectoryCards({
     required this.isAuthenticated,
+    required this.canViewDevices,
     required this.canControl,
     required this.quickCtrl,
     required this.connectMode,
@@ -673,6 +676,7 @@ class _StitchDirectoryCards extends HookConsumerWidget {
   });
 
   final bool isAuthenticated;
+  final bool canViewDevices;
   final bool canControl;
   final TextEditingController quickCtrl;
   final String connectMode;
@@ -692,7 +696,18 @@ class _StitchDirectoryCards extends HookConsumerWidget {
     final dir = ref.watch(remoteDirectoryProvider);
     final prefs = ref.watch(remoteClientPrefsProvider);
     final prefsCtrl = ref.read(remoteClientPrefsProvider.notifier);
-    final category = useState(isAuthenticated && canControl ? 0 : 1);
+    final category = useState(
+      isAuthenticated && canViewDevices ? 0 : (canControl ? 1 : 2),
+    );
+
+    useEffect(() {
+      if (category.value == 0 && !canViewDevices) {
+        category.value = canControl ? 1 : 2;
+      } else if (category.value == 1 && !canControl) {
+        category.value = canViewDevices ? 0 : 2;
+      }
+      return null;
+    }, [canViewDevices, canControl]);
 
     final isDark = RemoteStitchColors.isDark(context);
     final hairline = RemoteStitchColors.hairlineOf(context);
@@ -709,7 +724,8 @@ class _StitchDirectoryCards extends HookConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Card 1: KẾT NỐI ĐẾN MÁY TRẠM KHÁC / REMOTE CONNECTION
+          // Card 1: KẾT NỐI ĐẾN MÁY TRẠM KHÁC / REMOTE CONNECTION (only with devices:control)
+          if (canControl) ...[
           Container(
             decoration: BoxDecoration(
               color: surface,
@@ -1050,6 +1066,7 @@ class _StitchDirectoryCards extends HookConsumerWidget {
             ),
           ),
           const SizedBox(height: 14),
+          ],
 
           // Card 2: DANH SÁCH MÁY TRẠM & PHIÊN LÀM VIỆC / WORKSTATION DIRECTORY
           Expanded(
@@ -1108,43 +1125,45 @@ class _StitchDirectoryCards extends HookConsumerWidget {
                           runSpacing: 4,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor:
-                                    RemoteStitchColors.clinicalTeal,
-                                side: BorderSide(
-                                  color: RemoteStitchColors.clinicalTeal
-                                      .withValues(alpha: 0.45),
-                                ),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              onPressed: prefs.isScanningLan
-                                  ? null
-                                  : () {
-                                      category.value = 1;
-                                      prefsCtrl.scanLanPeers();
-                                    },
-                              icon: prefs.isScanningLan
-                                  ? const SizedBox(
-                                      width: 13,
-                                      height: 13,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: RemoteStitchColors.clinicalTeal,
-                                      ),
-                                    )
-                                  : const Icon(
-                                      Icons.wifi_find_outlined,
-                                      size: 15,
-                                    ),
-                              label: Text(
-                                prefs.isScanningLan
-                                    ? 'Đang quét...'
-                                    : 'Quét LAN',
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                            ),
                             if (canControl)
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor:
+                                      RemoteStitchColors.clinicalTeal,
+                                  side: BorderSide(
+                                    color: RemoteStitchColors.clinicalTeal
+                                        .withValues(alpha: 0.45),
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: prefs.isScanningLan
+                                    ? null
+                                    : () {
+                                        category.value = 1;
+                                        prefsCtrl.scanLanPeers();
+                                      },
+                                icon: prefs.isScanningLan
+                                    ? const SizedBox(
+                                        width: 13,
+                                        height: 13,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color:
+                                              RemoteStitchColors.clinicalTeal,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.wifi_find_outlined,
+                                        size: 15,
+                                      ),
+                                label: Text(
+                                  prefs.isScanningLan
+                                      ? 'Đang quét...'
+                                      : 'Quét LAN',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            if (canViewDevices)
                               IconButton(
                                 tooltip: 'Làm mới danh sách',
                                 visualDensity: VisualDensity.compact,
@@ -1186,7 +1205,7 @@ class _StitchDirectoryCards extends HookConsumerWidget {
                           spacing: 6,
                           runSpacing: 4,
                           children: [
-                            if (canControl)
+                            if (canViewDevices)
                               ChoiceChip(
                                 label: Text('Máy trạm (${dir.devices.length})'),
                                 selected: category.value == 0,
@@ -1194,15 +1213,16 @@ class _StitchDirectoryCards extends HookConsumerWidget {
                                     .withValues(alpha: 0.18),
                                 onSelected: (_) => category.value = 0,
                               ),
-                            ChoiceChip(
-                              label: Text(
-                                'Đã quét LAN (${prefs.lanPeers.length})',
+                            if (canControl)
+                              ChoiceChip(
+                                label: Text(
+                                  'Đã quét LAN (${prefs.lanPeers.length})',
+                                ),
+                                selected: category.value == 1,
+                                selectedColor: RemoteStitchColors.clinicalTeal
+                                    .withValues(alpha: 0.18),
+                                onSelected: (_) => category.value = 1,
                               ),
-                              selected: category.value == 1,
-                              selectedColor: RemoteStitchColors.clinicalTeal
-                                  .withValues(alpha: 0.18),
-                              onSelected: (_) => category.value = 1,
-                            ),
                             ChoiceChip(
                               label: Text(
                                 'Yêu thích (${prefs.favoriteCodes.length})',
@@ -1223,7 +1243,7 @@ class _StitchDirectoryCards extends HookConsumerWidget {
                             ),
                           ],
                         ),
-                        if (category.value == 0 && canControl)
+                        if (category.value == 0 && canViewDevices)
                           FilterChip(
                             label: const Text('Chỉ Online'),
                             selected: dir.onlineOnly,
@@ -1236,7 +1256,7 @@ class _StitchDirectoryCards extends HookConsumerWidget {
                       ],
                     ),
                   ),
-                  if (category.value == 0 && canControl)
+                  if (category.value == 0 && canViewDevices)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
                       child: TextField(
@@ -1379,10 +1399,10 @@ class _StitchDirectoryCards extends HookConsumerWidget {
       return _buildPeerCollection(context, items, prefs, prefsCtrl);
     }
 
-    if (!canControl) {
+    if (!canViewDevices) {
       return Center(
         child: Text(
-          'Cần đăng nhập tài khoản có quyền devices:control để xem danh sách máy trạm quản lý.',
+          'Cần đăng nhập tài khoản có quyền devices:view để xem danh sách máy trạm quản lý.',
           style: TextStyle(color: textSecondary, fontSize: 13),
           textAlign: TextAlign.center,
         ),
@@ -1899,8 +1919,8 @@ class _WorkstationPeerCard extends StatelessWidget {
                               ),
                             ),
                     ),
-                    const SizedBox(width: 4),
-                    if (canControl)
+                    if (canControl) ...[
+                      const SizedBox(width: 4),
                       IconButton(
                         tooltip: 'Truyền tệp',
                         visualDensity: VisualDensity.compact,
@@ -1916,21 +1936,22 @@ class _WorkstationPeerCard extends StatelessWidget {
                         ),
                         onPressed: () => onAction('file_transfer'),
                       ),
-                    IconButton(
-                      tooltip: 'Bật máy (WOL)',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 30,
-                        minHeight: 30,
+                      IconButton(
+                        tooltip: 'Bật máy (WOL)',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(
+                          Icons.power_settings_new_rounded,
+                          size: 16,
+                          color: RemoteStitchColors.clinicalTeal,
+                        ),
+                        onPressed: () => onAction('wol'),
                       ),
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(
-                        Icons.power_settings_new_rounded,
-                        size: 16,
-                        color: RemoteStitchColors.clinicalTeal,
-                      ),
-                      onPressed: () => onAction('wol'),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -2221,12 +2242,12 @@ class _PeerContextMenu extends ConsumerWidget {
             value: 'file_transfer',
             child: Text('Truyền tệp tin'),
           ),
+          const PopupMenuItem(value: 'wol', child: Text('Bật máy từ xa (WOL)')),
         ],
         PopupMenuItem(
           value: 'favorite',
           child: Text(isFav ? 'Bỏ yêu thích' : 'Thêm vào yêu thích'),
         ),
-        const PopupMenuItem(value: 'wol', child: Text('Bật máy từ xa (WOL)')),
         const PopupMenuItem(value: 'copy_id', child: Text('Sao chép ID')),
         if (item.ipAddress.isNotEmpty)
           const PopupMenuItem(value: 'copy_ip', child: Text('Sao chép IP')),

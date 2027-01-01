@@ -5,8 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:bvdkkh_workspace_admin/core/di/injection.dart';
 import 'package:bvdkkh_workspace_admin/core/network/dio_client.dart';
+import 'package:bvdkkh_workspace_admin/core/security/app_permissions.dart';
 import 'package:bvdkkh_workspace_admin/core/theme/app_theme.dart';
 import 'package:bvdkkh_workspace_admin/core/theme/theme_cubit.dart';
+import 'package:bvdkkh_workspace_admin/features/auth/data/models/login_model.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/data/repositories/auth_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/models/org_rbac_models.dart';
@@ -120,7 +122,21 @@ void main() {
           providers: [
             BlocProvider<ThemeCubit>(create: (_) => ThemeCubit()),
             BlocProvider<AuthBloc>(
-              create: (_) => AuthBloc(AuthRepository(DioClient(baseUrl: ''))),
+              create: (_) => AuthBloc(AuthRepository(DioClient(baseUrl: '')))
+                ..emit(AuthAuthenticated(
+                  userInfo: UserInfo(
+                    userId: 1,
+                    userName: 'admin',
+                    isAdmin: true,
+                    roles: [],
+                    buttons: [],
+                    permissions: [
+                      AppPermissions.usersManage,
+                      AppPermissions.departmentsManage,
+                      AppPermissions.positionsManage,
+                    ],
+                  ),
+                )),
             ),
           ],
           child: MaterialApp(

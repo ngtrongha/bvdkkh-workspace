@@ -677,10 +677,10 @@ class _DevicesPageState extends State<DevicesPage> {
     final colors = AppColors.of(context);
     final authState = context.watch<AuthBloc>().state;
     final isAdmin =
-        authState is AuthAuthenticated ? authState.userInfo.isAdmin : true;
+        authState is AuthAuthenticated ? authState.userInfo.isAdmin : false;
     final canControl = authState is AuthAuthenticated
         ? authState.userInfo.hasPermission(AppPermissions.devicesControl)
-        : true;
+        : false;
 
     return BlocProvider(
       create: (context) =>

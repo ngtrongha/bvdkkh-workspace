@@ -559,7 +559,7 @@ void main() {
     expect(postedBody, contains('Khong in duoc'));
   });
 
-  testWidgets('ChatShellScreen shows local Remote host card for Doctor without outbound control', (
+  testWidgets('ChatShellScreen hides unpermitted Remote/Admin/Chat actions for Doctor', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1400, 900);
@@ -589,17 +589,77 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byTooltip('Điều khiển từ xa'), findsNothing);
+    expect(find.byTooltip('Tạo nhóm / phòng mới'), findsNothing);
+    expect(
+      find.byTooltip('Đánh dấu Tin nhắn Khẩn / Hội chẩn'),
+      findsNothing,
+    );
+    expect(find.byTooltip('Mở WebAdmin (Trình duyệt)'), findsNothing);
+    expect(find.byKey(const Key('local_remote_device_code')), findsNothing);
+    expect(find.text('Nhập mã máy (device_code)'), findsNothing);
+    expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Cài đặt (Ctrl+,)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remote — Chung & Dịch vụ'), findsNothing);
+    expect(find.text('Remote — Bảo mật & Quyền'), findsNothing);
+    expect(find.text('Remote — Hiển thị, Mạng & Máy in'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets('ChatShellScreen shows read-only workstation directory for devicesView without devicesControl', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          rustCoreServiceProvider.overrideWithValue(_FakeRustCore()),
+          appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
+          appDatabaseProvider.overrideWithValue(db),
+          initialAuthSessionProvider.overrideWithValue(
+            AuthSession(
+              user: _makeUser(
+                role: UserRole.staff,
+                code: 'VIEW001',
+                perms: const [AppPermission.devicesView],
+              ),
+              accessToken: 'tok',
+              isLiveServerMode: false,
+              isLocked: false,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: ChatShellScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
     expect(find.byTooltip('Điều khiển từ xa'), findsOneWidget);
     expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
-    expect(find.text('102 938 475'), findsOneWidget);
-    expect(find.text('Nhập mã máy (device_code)'), findsNothing);
     expect(
-      find.text(
-        'Tài khoản của bạn chưa được cấp quyền điều khiển máy trạm từ xa (devices:control).',
-      ),
-      findsOneWidget,
+      find.text('KẾT NỐI ĐẾN MÁY TRẠM KHÁC / REMOTE CONNECTION'),
+      findsNothing,
     );
-    expect(find.byTooltip('Báo sự cố CNTT (F8)'), findsOneWidget);
+    expect(find.text('Nhập mã máy (device_code)'), findsNothing);
+    expect(find.text('Quét LAN'), findsNothing);
+    expect(find.textContaining('Đã quét LAN'), findsNothing);
+    expect(find.textContaining('Máy trạm ('), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Cài đặt (Ctrl+,)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remote — Chung & Dịch vụ'), findsNothing);
+    expect(find.text('Remote — Bảo mật & Quyền'), findsNothing);
+    expect(find.text('Remote — Hiển thị, Mạng & Máy in'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
@@ -666,6 +726,18 @@ void main() {
           rustCoreServiceProvider.overrideWithValue(fakeRust),
           appPreferencesProvider.overrideWithValue(MemoryAppPreferences()),
           appDatabaseProvider.overrideWithValue(db),
+          initialAuthSessionProvider.overrideWithValue(
+            AuthSession(
+              user: _makeUser(
+                role: UserRole.staff,
+                code: 'IT001',
+                perms: const [AppPermission.devicesControl],
+              ),
+              accessToken: 'tok',
+              isLiveServerMode: false,
+              isLocked: false,
+            ),
+          ),
         ],
         child: const MaterialApp(home: ChatShellScreen()),
       ),
@@ -716,7 +788,11 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           initialAuthSessionProvider.overrideWithValue(
             AuthSession(
-              user: _makeUser(role: UserRole.doctor, code: 'BS001'),
+              user: _makeUser(
+                role: UserRole.staff,
+                code: 'IT001',
+                perms: const [AppPermission.devicesControl],
+              ),
               accessToken: 'tok',
               isLiveServerMode: false,
               isLocked: false,

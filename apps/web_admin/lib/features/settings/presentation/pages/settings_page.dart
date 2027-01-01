@@ -1,10 +1,12 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../../core/responsive/responsive.dart';
+import '../../../../core/security/app_permissions.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/theme_cubit.dart';
 import '../../../../shared/widgets/responsive_page_header.dart';
+import '../../../auth/presentation/bloc/auth_bloc.dart';
 import '../widgets/privacy_screen_settings_card.dart';
 import '../widgets/session_security_settings_card.dart';
 import '../widgets/wallpaper_settings_card.dart';
@@ -15,6 +17,12 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final authState = context.watch<AuthBloc>().state;
+    final userInfo = authState is AuthAuthenticated ? authState.userInfo : null;
+    final canManageSettings =
+        userInfo?.hasPermission(AppPermissions.settingsManage) ?? false;
+    final canManageWallpaper =
+        userInfo?.hasPermission(AppPermissions.wallpaperManage) ?? false;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -95,18 +103,23 @@ class SettingsPage extends StatelessWidget {
             ),
             const SizedBox(height: 20),
 
-            // Session Duration & Security Section
-            const SessionSecuritySettingsCard(),
-            const SizedBox(height: 20),
+            if (canManageSettings) ...[
+              // Session Duration & Security Section
+              const SessionSecuritySettingsCard(),
+              const SizedBox(height: 20),
 
-            // Privacy Screen Curtain Configuration Section
-            const PrivacyScreenSettingsCard(),
-            const SizedBox(height: 20),
+              // Privacy Screen Curtain Configuration Section
+              const PrivacyScreenSettingsCard(),
+              const SizedBox(height: 20),
+            ],
 
-            // Hospital Wallpaper & Coordinate Positioning Section
-            const WallpaperSettingsCard(),
-            const SizedBox(height: 20),
+            if (canManageWallpaper) ...[
+              // Hospital Wallpaper & Coordinate Positioning Section
+              const WallpaperSettingsCard(),
+              const SizedBox(height: 20),
+            ],
 
+            if (canManageSettings) ...[
             // Database Section
             _buildSection(
               colors: colors,
@@ -164,6 +177,7 @@ class SettingsPage extends StatelessWidget {
                     isSuccess: true),
               ],
             ),
+            ],
           ],
         ),
       ),

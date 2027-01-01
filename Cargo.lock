@@ -533,7 +533,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "client_core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "shared_protocol"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "chrono",
  "serde",
@@ -3571,7 +3571,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workspace-agent"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3592,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-audio"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "bytes",
  "thiserror",
@@ -3602,7 +3602,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-capture"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "thiserror",
  "windows",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-codec"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "openh264",
  "thiserror",
@@ -3621,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-crypto"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -3640,7 +3640,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-host"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3672,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-input"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "thiserror",
  "windows",
@@ -3681,7 +3681,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-migrator"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3704,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-proto"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "bytes",
  "serde",
@@ -3715,7 +3715,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-relay"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3741,7 +3741,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-server"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -3782,7 +3782,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-transport"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "axum",
  "bytes",

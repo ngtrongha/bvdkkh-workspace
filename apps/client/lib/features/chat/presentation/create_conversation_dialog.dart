@@ -77,6 +77,12 @@ class _CreateConversationDialogState
   @override
   void initState() {
     super.initState();
+    final user = ref.read(authControllerProvider).user;
+    if (user?.canCreateGroupChat == true) {
+      _type = ConversationType.group;
+    } else if (user?.canCreateDepartmentRoom == true) {
+      _type = ConversationType.department;
+    }
     for (final id in widget.initialSelectedUserIds) {
       if (id.isNotEmpty && id != widget.currentUserId) {
         _selectedIds.add(id);
@@ -107,6 +113,15 @@ class _CreateConversationDialogState
   }
 
   Future<void> _submit() async {
+    final user = ref.read(authControllerProvider).user;
+    final canGroup = user?.canCreateGroupChat ?? false;
+    final canDept = user?.canCreateDepartmentRoom ?? false;
+    if ((_type == ConversationType.group && !canGroup) ||
+        (_type == ConversationType.department && !canDept) ||
+        (!canGroup && !canDept)) {
+      setState(() => _error = 'Bạn không có quyền tạo loại phòng này.');
+      return;
+    }
     final title = _titleController.text.trim();
     if (title.isEmpty) {
       setState(() => _error = 'Vui lòng nhập tên nhóm hoặc phòng hội chẩn.');
@@ -175,6 +190,28 @@ class _CreateConversationDialogState
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final user = ref.watch(authControllerProvider).user;
+    final canGroup = user?.canCreateGroupChat ?? false;
+    final canDept = user?.canCreateDepartmentRoom ?? false;
+    final allowedTypes = <DropdownMenuItem<ConversationType>>[
+      if (canGroup)
+        const DropdownMenuItem(
+          value: ConversationType.group,
+          child: Text('Nhóm trao đổi / Hội chẩn'),
+        ),
+      if (canDept)
+        const DropdownMenuItem(
+          value: ConversationType.department,
+          child: Text('Nhóm Khoa / Phòng'),
+        ),
+    ];
+    final effectiveType = switch (_type) {
+      ConversationType.group when canGroup => ConversationType.group,
+      ConversationType.department when canDept => ConversationType.department,
+      _ when canGroup => ConversationType.group,
+      _ when canDept => ConversationType.department,
+      _ => null,
+    };
     final liveStaff = ref.watch(staffDirectoryProvider).value;
     final candidates = _filteredCandidates(
       (liveStaff != null && liveStaff.isNotEmpty) ? liveStaff : widget.staff,
@@ -196,32 +233,28 @@ class _CreateConversationDialogState
               ),
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<ConversationType>(
-              initialValue: _type == ConversationType.secretE2ee
-                  ? ConversationType.group
-                  : _type,
-              decoration: const InputDecoration(
-                labelText: 'Loại phòng (TLS 1.3 & AES-256-GCM)',
+            if (allowedTypes.isEmpty)
+              Text(
+                'Tài khoản của bạn chưa được cấp quyền tạo nhóm hoặc phòng mới.',
+                style: TextStyle(fontSize: 12, color: p.crimsonInk),
+              )
+            else
+              DropdownButtonFormField<ConversationType>(
+                key: ValueKey(effectiveType),
+                initialValue: effectiveType,
+                decoration: const InputDecoration(
+                  labelText: 'Loại phòng (TLS 1.3 & AES-256-GCM)',
+                ),
+                items: allowedTypes,
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() {
+                      _type = v;
+                      _isE2ee = false;
+                    });
+                  }
+                },
               ),
-              items: const [
-                DropdownMenuItem(
-                  value: ConversationType.group,
-                  child: Text('Nhóm trao đổi / Hội chẩn'),
-                ),
-                DropdownMenuItem(
-                  value: ConversationType.department,
-                  child: Text('Nhóm Khoa / Phòng'),
-                ),
-              ],
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() {
-                    _type = v;
-                    _isE2ee = false;
-                  });
-                }
-              },
-            ),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -344,7 +377,7 @@ class _CreateConversationDialogState
         ),
         FilledButton(
           key: const Key('create_conv_submit_btn'),
-          onPressed: _submitting ? null : _submit,
+          onPressed: (_submitting || allowedTypes.isEmpty) ? null : _submit,
           child: _submitting
               ? const SizedBox(
                   width: 16,

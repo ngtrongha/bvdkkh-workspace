@@ -68,16 +68,39 @@ bool _isAllowedLanWebAdminUri(Uri uri) {
 
 enum _ConvFilter { all, unread, department, urgent }
 
-class ChatShellScreen extends HookConsumerWidget {
+class ChatShellScreen extends ConsumerWidget {
   const ChatShellScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isAuthenticated = ref.watch(
+      authControllerProvider.select((s) => s.isAuthenticated),
+    );
+    if (!isAuthenticated) {
+      return const LoginScreen();
+    }
+    return const _AuthenticatedChatShell();
+  }
+}
+
+class _AuthenticatedChatShell extends HookConsumerWidget {
+  const _AuthenticatedChatShell();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
     final auth = ref.watch(authControllerProvider);
+    final user = auth.user;
+    final canViewRemote = user?.canViewDevices ?? false;
+    final canRemote = user?.canControlRemoteDevices ?? false;
+    final canCreateAnyRoom = user?.canCreateAnyRoom ?? false;
+    final canSendUrgent = user?.canSendUrgent ?? false;
+    final isAdmin = user?.canOpenAdminPortal ?? false;
     final settings = ref.watch(settingsControllerProvider);
     final p = context.palette;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final navTab = useState(6); // 6=Remote (primary), 0=Chat, 1=Directory, 2=Calls, 3=Admin, 4=Settings, 5=Documents
+    final navTab = useState(
+      canViewRemote ? 6 : 0,
+    ); // 6=Remote (when permitted), 0=Chat, 1=Directory, 2=Calls, 4=Settings, 5=Documents
     final filter = useState(_ConvFilter.all);
     final showInfoDrawer = useState(settings.showRoomInfoByDefault);
     final conversationsAsync = ref.watch(conversationsProvider);
@@ -137,10 +160,20 @@ class ChatShellScreen extends HookConsumerWidget {
       });
       return () {
         HardwareKeyboard.instance.removeHandler(handleGlobalKey);
-        desktopSystem.setOnOpenSupportDialog(null);
+        desktopSystem.clearOnOpenSupportDialog(openSupportDialogOnce);
         desktopSystem.setOnTogglePrivacyCurtain(null);
       };
     }, const []);
+
+    useEffect(() {
+      if (navTab.value == 6 && !canViewRemote) {
+        navTab.value = 0;
+      }
+      if (!canSendUrgent && isUrgent.value) {
+        isUrgent.value = false;
+      }
+      return null;
+    }, [canViewRemote, canSendUrgent]);
 
     useEffect(() {
       return () {
@@ -227,7 +260,8 @@ class ChatShellScreen extends HookConsumerWidget {
       final text = composerController.text;
       if (text.trim().isEmpty) return;
 
-      if (isUrgent.value && settings.confirmBeforeUrgentSend) {
+      final sendAsUrgent = canSendUrgent && isUrgent.value;
+      if (sendAsUrgent && settings.confirmBeforeUrgentSend) {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -264,7 +298,7 @@ class ChatShellScreen extends HookConsumerWidget {
             senderId: user.id,
             senderName: user.fullName,
             text: text,
-            isUrgent: isUrgent.value,
+            isUrgent: sendAsUrgent,
             replyToId: replyId,
             liveApi: auth.isLiveServerMode
                 ? ref.read(hospitalApiClientProvider)
@@ -709,8 +743,6 @@ class ChatShellScreen extends HookConsumerWidget {
     }
 
     final rustInfo = ref.watch(rustCoreServiceProvider).ping();
-    final isAdmin = auth.user?.canOpenAdminPortal ?? false;
-    final canRemote = auth.user?.canControlRemoteDevices ?? false;
     final staffList =
         ref.watch(staffDirectoryProvider).value ?? const <StaffUser>[];
     final staffById = <String, StaffUser>{
@@ -720,7 +752,7 @@ class ChatShellScreen extends HookConsumerWidget {
     final isAuthenticated = auth.isAuthenticated;
     final bodyContent = switch (navTab.value) {
       4 => const SettingsScreen(),
-      6 => RemoteWorkspaceScreen(
+      6 when canViewRemote => RemoteWorkspaceScreen(
         onRequestLogin: () => navTab.value = 0,
         onOpenSettings: () => navTab.value = 4,
       ),
@@ -785,22 +817,24 @@ class ChatShellScreen extends HookConsumerWidget {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            IconButton(
-                              tooltip: 'Tạo nhóm / phòng mới',
-                              onPressed: openCreateConversationDialog,
-                              style: IconButton.styleFrom(
-                                backgroundColor: p.surfaceSubtle,
-                                foregroundColor: p.primary,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                            if (canCreateAnyRoom) ...[
+                              const SizedBox(width: 8),
+                              IconButton(
+                                tooltip: 'Tạo nhóm / phòng mới',
+                                onPressed: openCreateConversationDialog,
+                                style: IconButton.styleFrom(
+                                  backgroundColor: p.surfaceSubtle,
+                                  foregroundColor: p.primary,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 18,
                                 ),
                               ),
-                              icon: const Icon(
-                                Icons.edit_outlined,
-                                size: 18,
-                              ),
-                            ),
+                            ],
                           ],
                         ),
                       ),
@@ -1365,31 +1399,32 @@ class ChatShellScreen extends HookConsumerWidget {
                                   )
                                 : Row(
                                     children: [
-                                      IconButton(
-                                        tooltip: isUrgent.value
-                                            ? 'Đang bật Tin nhắn Khẩn'
-                                            : 'Đánh dấu Tin nhắn Khẩn / Hội chẩn',
-                                        onPressed: () =>
-                                            isUrgent.value = !isUrgent.value,
-                                        style: IconButton.styleFrom(
-                                          backgroundColor: isUrgent.value
-                                              ? p.crimsonSoft
-                                              : p.surfaceSubtle,
-                                          foregroundColor: isUrgent.value
-                                              ? p.crimsonInk
-                                              : p.inkSecondary,
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              8,
+                                      if (canSendUrgent) ...[
+                                        IconButton(
+                                          tooltip: isUrgent.value
+                                              ? 'Đang bật Tin nhắn Khẩn'
+                                              : 'Đánh dấu Tin nhắn Khẩn / Hội chẩn',
+                                          onPressed: () =>
+                                              isUrgent.value = !isUrgent.value,
+                                          style: IconButton.styleFrom(
+                                            backgroundColor: isUrgent.value
+                                                ? p.crimsonSoft
+                                                : p.surfaceSubtle,
+                                            foregroundColor: isUrgent.value
+                                                ? p.crimsonInk
+                                                : p.inkSecondary,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
                                             ),
                                           ),
+                                          icon: const Icon(
+                                            Icons.warning_amber_outlined,
+                                            size: 18,
+                                          ),
                                         ),
-                                        icon: const Icon(
-                                          Icons.warning_amber_outlined,
-                                          size: 18,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
+                                        const SizedBox(width: 4),
+                                      ],
                                       IconButton(
                                         tooltip: 'Gửi hình ảnh',
                                         onPressed: isUploadingMedia.value
@@ -1726,12 +1761,13 @@ class ChatShellScreen extends HookConsumerWidget {
                   width: constraints.maxWidth >= 1320 ? 320 : 296,
                   onNotify: showChatSnack,
                   onFocusSearch: () => searchFocus.requestFocus(),
-                  onCreateGroupWithPeer: (peerId) =>
-                      openCreateConversationDialog(
-                        initialSelectedUserIds: {
-                          if (peerId != null && peerId.isNotEmpty) peerId,
-                        },
-                      ),
+                  onCreateGroupWithPeer: canCreateAnyRoom
+                      ? (peerId) => openCreateConversationDialog(
+                          initialSelectedUserIds: {
+                            if (peerId != null && peerId.isNotEmpty) peerId,
+                          },
+                        )
+                      : null,
                 ),
               ],
             ],
@@ -1781,13 +1817,14 @@ class ChatShellScreen extends HookConsumerWidget {
                           color: Colors.white.withValues(alpha: 0.12),
                         ),
                         const SizedBox(height: 16),
-                        _RailIcon(
-                          icon: Icons.desktop_windows_outlined,
-                          selectedIcon: Icons.desktop_windows_rounded,
-                          tooltip: 'Điều khiển từ xa',
-                          selected: navTab.value == 6,
-                          onTap: () => navTab.value = 6,
-                        ),
+                        if (canViewRemote)
+                          _RailIcon(
+                            icon: Icons.desktop_windows_outlined,
+                            selectedIcon: Icons.desktop_windows_rounded,
+                            tooltip: 'Điều khiển từ xa',
+                            selected: navTab.value == 6,
+                            onTap: () => navTab.value = 6,
+                          ),
                         _RailIcon(
                           icon: Icons.chat_bubble_outline_rounded,
                           selectedIcon: Icons.chat_bubble_rounded,

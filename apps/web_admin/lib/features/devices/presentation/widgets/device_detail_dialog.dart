@@ -49,8 +49,8 @@ class _DeviceDetailDialogState extends State<DeviceDetailDialog>
   late String _currentNote;
 
   bool _isCurrentUserSuperAdmin = false;
-  bool _isCurrentUserAdmin = true;
-  bool _canControlDevices = true;
+  bool _isCurrentUserAdmin = false;
+  bool _canControlDevices = false;
 
   @override
   void initState() {

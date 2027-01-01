@@ -29,8 +29,8 @@ class DeviceMobileCard extends StatelessWidget {
     required this.onEditNote,
     required this.onAssignGroup,
     required this.onDelete,
-    this.isAdmin = true,
-    this.canControl = true,
+    this.isAdmin = false,
+    this.canControl = false,
   });
 
   @override

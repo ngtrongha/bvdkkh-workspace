@@ -9,8 +9,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:bvdkkh_workspace_admin/core/di/injection.dart';
 import 'package:bvdkkh_workspace_admin/core/network/dio_client.dart';
 import 'package:bvdkkh_workspace_admin/core/network/auth_interceptor.dart';
+import 'package:bvdkkh_workspace_admin/core/security/app_permissions.dart';
 import 'package:bvdkkh_workspace_admin/core/theme/app_theme.dart';
 import 'package:bvdkkh_workspace_admin/core/theme/theme_cubit.dart';
+import 'package:bvdkkh_workspace_admin/features/auth/data/models/login_model.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/data/repositories/auth_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/presentation/pages/login_page.dart';
@@ -63,8 +65,26 @@ void main() {
       client.dio.httpClientAdapter = _SettingsAdapter();
       getIt.registerSingleton<DioClient>(client);
       addTearDown(getIt.reset);
-      await tester.pumpWidget(BlocProvider(
-        create: (_) => ThemeCubit(),
+      final authBloc = AuthBloc(LoginRepository())
+        ..emit(AuthAuthenticated(
+          userInfo: UserInfo(
+            userId: 1,
+            userName: 'admin',
+            isAdmin: true,
+            roles: [],
+            buttons: [],
+            permissions: [
+              AppPermissions.settingsManage,
+              AppPermissions.wallpaperManage,
+            ],
+          ),
+        ));
+      addTearDown(authBloc.close);
+      await tester.pumpWidget(MultiBlocProvider(
+        providers: [
+          BlocProvider(create: (_) => ThemeCubit()),
+          BlocProvider<AuthBloc>.value(value: authBloc),
+        ],
         child: MaterialApp(
           theme: AppTheme.lightTheme,
           builder: (context, child) => MediaQuery(

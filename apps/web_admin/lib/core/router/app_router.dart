@@ -45,6 +45,33 @@ final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>();
 final GlobalKey<NavigatorState> _shellNavigatorKey =
     GlobalKey<NavigatorState>();
 
+String firstAllowedAdminRoute(UserInfo? userInfo) {
+  if (userInfo == null) return '/login';
+  bool hasPerm(String p) => userInfo.hasPermission(p);
+  if (hasPerm(AppPermissions.dashboardView)) return '/dashboard';
+  if (hasPerm(AppPermissions.devicesView) ||
+      hasPerm(AppPermissions.devicesControl)) {
+    return '/devices';
+  }
+  if (userInfo.canAccessTasks) return '/tasks';
+  if (hasPerm(AppPermissions.itDutyManage)) return '/it-duty';
+  if (hasPerm(AppPermissions.deviceGroupsManage)) return '/device-groups';
+  if (hasPerm(AppPermissions.usersManage) ||
+      hasPerm(AppPermissions.departmentsManage) ||
+      hasPerm(AppPermissions.positionsManage)) {
+    return '/users';
+  }
+  if (hasPerm(AppPermissions.packagesManage)) return '/packages';
+  if (hasPerm(AppPermissions.jobsManage)) return '/jobs';
+  if (hasPerm(AppPermissions.sessionsView)) return '/sessions';
+  if (hasPerm(AppPermissions.auditView)) return '/audit';
+  if (hasPerm(AppPermissions.settingsManage) ||
+      hasPerm(AppPermissions.wallpaperManage)) {
+    return '/settings';
+  }
+  return '/login';
+}
+
 final appRouter = GoRouter(
   navigatorKey: _rootNavigatorKey,
   initialLocation: '/login',
@@ -75,69 +102,66 @@ final appRouter = GoRouter(
       return '/login';
     }
     if (isLoggedIn && isGoingToLogin) {
-      if (userInfo?.hasPermission(AppPermissions.dashboardView) ?? false) {
-        return '/dashboard';
-      }
-      return '/devices';
+      final target = firstAllowedAdminRoute(userInfo);
+      return target == '/login' ? null : target;
     }
     if (isLoggedIn) {
       final loc = state.matchedLocation;
+      bool hasPerm(String p) => userInfo?.hasPermission(p) ?? false;
+      String? redirectIfDenied(bool allowed) {
+        if (allowed) return null;
+        final fallback = firstAllowedAdminRoute(userInfo);
+        return fallback == loc ? '/login' : fallback;
+      }
+
       if (loc == '/web-client') {
-        if (!(userInfo?.hasPermission(AppPermissions.devicesControl) ?? false)) {
-          return '/devices';
-        }
-        return null;
+        return redirectIfDenied(hasPerm(AppPermissions.devicesControl));
       }
       if (loc == '/devices') {
-        if (userInfo?.hasPermission(AppPermissions.devicesView) ?? false) {
-          return null;
-        }
-        if (userInfo?.hasPermission(AppPermissions.dashboardView) ?? false) {
-          return '/dashboard';
-        }
-        if (userInfo?.canAccessTasks ?? false) {
-          return '/tasks';
-        }
-        if (userInfo?.hasPermission(AppPermissions.jobsManage) ?? false) {
-          return '/jobs';
-        }
-        if (userInfo?.hasPermission(AppPermissions.packagesManage) ?? false) {
-          return '/packages';
-        }
-        return null;
+        return redirectIfDenied(
+          hasPerm(AppPermissions.devicesView) ||
+              hasPerm(AppPermissions.devicesControl),
+        );
       }
-      if (loc == '/dashboard' && !(userInfo?.hasPermission(AppPermissions.dashboardView) ?? false)) {
-        return '/devices';
+      if (loc == '/dashboard') {
+        return redirectIfDenied(hasPerm(AppPermissions.dashboardView));
       }
-      if (loc == '/support' && !(userInfo?.hasPermission(AppPermissions.supportManage) ?? false)) {
-        return '/devices';
+      if (loc == '/support') {
+        return redirectIfDenied(hasPerm(AppPermissions.supportManage));
       }
-      if (loc == '/it-duty' && !(userInfo?.hasPermission(AppPermissions.itDutyManage) ?? false)) {
-        return '/devices';
+      if (loc == '/it-duty') {
+        return redirectIfDenied(hasPerm(AppPermissions.itDutyManage));
       }
-      if (loc == '/tasks' && !(userInfo?.canAccessTasks ?? false)) {
-        return '/devices';
+      if (loc == '/tasks') {
+        return redirectIfDenied(userInfo?.canAccessTasks ?? false);
       }
-      if (loc == '/device-groups' && !(userInfo?.hasPermission(AppPermissions.deviceGroupsManage) ?? false)) {
-        return '/devices';
+      if (loc == '/device-groups') {
+        return redirectIfDenied(hasPerm(AppPermissions.deviceGroupsManage));
       }
-      if (loc == '/jobs' && !(userInfo?.hasPermission(AppPermissions.jobsManage) ?? false)) {
-        return '/devices';
+      if (loc == '/jobs') {
+        return redirectIfDenied(hasPerm(AppPermissions.jobsManage));
       }
-      if (loc == '/packages' && !(userInfo?.hasPermission(AppPermissions.packagesManage) ?? false)) {
-        return '/devices';
+      if (loc == '/packages') {
+        return redirectIfDenied(hasPerm(AppPermissions.packagesManage));
       }
-      if (loc == '/sessions' && !(userInfo?.hasPermission(AppPermissions.sessionsView) ?? false)) {
-        return '/devices';
+      if (loc == '/sessions') {
+        return redirectIfDenied(hasPerm(AppPermissions.sessionsView));
       }
-      if (loc == '/audit' && !(userInfo?.hasPermission(AppPermissions.auditView) ?? false)) {
-        return '/devices';
+      if (loc == '/audit') {
+        return redirectIfDenied(hasPerm(AppPermissions.auditView));
       }
-      if (loc == '/users' && !(userInfo?.hasPermission(AppPermissions.usersManage) ?? false)) {
-        return '/devices';
+      if (loc == '/users') {
+        return redirectIfDenied(
+          hasPerm(AppPermissions.usersManage) ||
+              hasPerm(AppPermissions.departmentsManage) ||
+              hasPerm(AppPermissions.positionsManage),
+        );
       }
-      if (loc == '/settings' && !(userInfo?.hasPermission(AppPermissions.settingsManage) ?? false)) {
-        return '/devices';
+      if (loc == '/settings') {
+        return redirectIfDenied(
+          hasPerm(AppPermissions.settingsManage) ||
+              hasPerm(AppPermissions.wallpaperManage),
+        );
       }
     }
     return null;
@@ -178,7 +202,8 @@ final appRouter = GoRouter(
           pageBuilder: (context, state) => NoTransitionPage(
             child: BlocBuilder<AuthBloc, AuthState>(
               builder: (context, auth) => ItDutyPage(
-                canConfigure: auth is AuthAuthenticated && auth.userInfo.isAdmin,
+                canConfigure: auth is AuthAuthenticated &&
+                    auth.userInfo.hasPermission(AppPermissions.itDutyManage),
               ),
             ),
           ),

@@ -11,9 +11,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   );
 
   return GoRouter(
-    initialLocation: '/workspace',
+    initialLocation: '/login',
     redirect: (context, state) {
       final isLogin = state.matchedLocation == '/login';
+      if (!isAuthenticated && !isLogin) {
+        return '/login';
+      }
       if (isAuthenticated && isLogin) {
         return '/workspace';
       }

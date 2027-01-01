@@ -28,23 +28,52 @@ import 'remote_settings_tabs.dart';
 class SettingsScreen extends HookConsumerWidget {
   const SettingsScreen({super.key});
 
-  static const List<({IconData icon, String label})> _categories = [
-    (icon: Icons.badge_outlined, label: 'Hồ sơ & Ca trực'),
-    (icon: Icons.tune_outlined, label: 'Giao diện & Tin nhắn'),
-    (icon: Icons.notifications_active_outlined, label: 'Thông báo & Khẩn cấp'),
-    (icon: Icons.headset_mic_outlined, label: 'Âm thanh & Cuộc gọi'),
-    (icon: Icons.shield_outlined, label: 'Bảo mật & Khóa nhanh'),
-    (icon: Icons.lan_outlined, label: 'Mạng LAN & Lưu trữ'),
-    (icon: Icons.system_update_alt_outlined, label: 'Hệ thống & Cập nhật'),
-    (icon: Icons.desktop_windows_outlined, label: 'Remote — Chung & Dịch vụ'),
-    (icon: Icons.admin_panel_settings_outlined, label: 'Remote — Bảo mật & Quyền'),
-    (icon: Icons.display_settings_outlined, label: 'Remote — Hiển thị, Mạng & Máy in'),
+  static const List<({int id, IconData icon, String label})> _categories = [
+    (id: 0, icon: Icons.badge_outlined, label: 'Hồ sơ & Ca trực'),
+    (id: 1, icon: Icons.tune_outlined, label: 'Giao diện & Tin nhắn'),
+    (
+      id: 2,
+      icon: Icons.notifications_active_outlined,
+      label: 'Thông báo & Khẩn cấp',
+    ),
+    (id: 3, icon: Icons.headset_mic_outlined, label: 'Âm thanh & Cuộc gọi'),
+    (id: 4, icon: Icons.shield_outlined, label: 'Bảo mật & Khóa nhanh'),
+    (id: 5, icon: Icons.lan_outlined, label: 'Mạng LAN & Lưu trữ'),
+    (id: 6, icon: Icons.system_update_alt_outlined, label: 'Hệ thống & Cập nhật'),
+    (
+      id: 7,
+      icon: Icons.desktop_windows_outlined,
+      label: 'Remote — Chung & Dịch vụ',
+    ),
+    (
+      id: 8,
+      icon: Icons.admin_panel_settings_outlined,
+      label: 'Remote — Bảo mật & Quyền',
+    ),
+    (
+      id: 9,
+      icon: Icons.display_settings_outlined,
+      label: 'Remote — Hiển thị, Mạng & Máy in',
+    ),
   ];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final auth = ref.watch(authControllerProvider);
-    final sectionIndex = useState(auth.isAuthenticated ? 0 : 7);
+    final canManageRemoteSettings =
+        auth.user?.canManageRemoteSettings ?? false;
+    final visibleCategories = _categories
+        .where((c) => c.id < 7 || canManageRemoteSettings)
+        .toList();
+    final sectionIndex = useState(
+      auth.isAuthenticated ? 0 : (canManageRemoteSettings ? 7 : 1),
+    );
+    useEffect(() {
+      if (sectionIndex.value >= 7 && !canManageRemoteSettings) {
+        sectionIndex.value = auth.isAuthenticated ? 0 : 1;
+      }
+      return null;
+    }, [canManageRemoteSettings, auth.isAuthenticated]);
     final settings = ref.watch(settingsControllerProvider);
     final settingsCtrl = ref.read(settingsControllerProvider.notifier);
     final prefs = ref.watch(appPreferencesProvider);
@@ -2051,9 +2080,15 @@ class SettingsScreen extends HookConsumerWidget {
       4 => buildSecuritySection(),
       5 => buildNetworkSection(),
       6 => buildSystemAndUpdateSection(),
-      7 => RemoteGeneralSettingsTab(onNotify: showMessage),
-      8 => RemoteSecuritySettingsTab(onNotify: showMessage),
-      9 => RemoteDisplayNetworkPrinterTab(onNotify: showMessage),
+      7 when canManageRemoteSettings => RemoteGeneralSettingsTab(
+        onNotify: showMessage,
+      ),
+      8 when canManageRemoteSettings => RemoteSecuritySettingsTab(
+        onNotify: showMessage,
+      ),
+      9 when canManageRemoteSettings => RemoteDisplayNetworkPrinterTab(
+        onNotify: showMessage,
+      ),
       _ when !auth.isAuthenticated => _SettingsCard(
         child: Text(
           'Vui lòng đăng nhập tài khoản nhân viên ở mục Tin nhắn để quản lý Hồ sơ & Ca trực.',
@@ -2100,10 +2135,10 @@ class SettingsScreen extends HookConsumerWidget {
                   Expanded(
                     child: ListView.builder(
                       padding: const EdgeInsets.all(12),
-                      itemCount: _categories.length,
+                      itemCount: visibleCategories.length,
                       itemBuilder: (_, index) {
-                        final item = _categories[index];
-                        final selected = sectionIndex.value == index;
+                        final item = visibleCategories[index];
+                        final selected = sectionIndex.value == item.id;
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 4),
                           child: Material(
@@ -2113,7 +2148,7 @@ class SettingsScreen extends HookConsumerWidget {
                             borderRadius: BorderRadius.circular(8),
                             child: InkWell(
                               borderRadius: BorderRadius.circular(8),
-                              onTap: () => sectionIndex.value = index,
+                              onTap: () => sectionIndex.value = item.id,
                               child: Container(
                                 height: 36,
                                 padding: const EdgeInsets.symmetric(

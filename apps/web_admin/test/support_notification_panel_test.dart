@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bvdkkh_workspace_admin/core/di/injection.dart';
 import 'package:bvdkkh_workspace_admin/core/network/dio_client.dart';
+import 'package:bvdkkh_workspace_admin/core/security/app_permissions.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/data/models/login_model.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/data/repositories/auth_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/auth/presentation/bloc/auth_bloc.dart';
@@ -60,7 +61,17 @@ class PanelAuthBloc extends AuthBloc {
           userName: admin ? 'it' : 'staff',
           isAdmin: admin,
           roles: const [],
-          buttons: const [])));
+          buttons: const [],
+          permissions: admin
+              ? const [
+                  AppPermissions.usersManage,
+                  AppPermissions.departmentsManage,
+                  AppPermissions.positionsManage,
+                  AppPermissions.supportManage,
+                  AppPermissions.devicesView,
+                  AppPermissions.devicesControl,
+                ]
+              : const [])));
   void signOut() => emit(AuthUnauthenticated());
 }
 

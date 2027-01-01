@@ -49,6 +49,8 @@ void main() {
           onEditNote: (_) {},
           onAssignGroup: (_) {},
           onDelete: (_) {},
+          isAdmin: true,
+          canControl: true,
         ),
       ),
     ));

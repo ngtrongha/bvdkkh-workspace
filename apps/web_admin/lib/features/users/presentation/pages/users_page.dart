@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/responsive/responsive.dart';
+import '../../../../core/security/app_permissions.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/app_table.dart';
@@ -12,6 +13,7 @@ import '../../../../shared/widgets/app_dropdown.dart';
 import '../../../../shared/widgets/responsive_layouts.dart';
 import '../../../../shared/widgets/responsive_page_header.dart';
 import '../../../../shared/widgets/sliver_adaptive_body.dart';
+import '../../../auth/presentation/bloc/auth_bloc.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/user_repository.dart';
 import '../bloc/user_bloc.dart';
@@ -331,11 +333,18 @@ class _UsersPageState extends State<UsersPage> {
     );
   }
 
-  Widget _buildTabBar(BuildContext context, AppColorPalette colors) {
-    final tabs = const [
-      (0, Icons.people_alt_rounded, 'Tài khoản'),
-      (1, Icons.apartment_rounded, 'Khoa / Phòng'),
-      (2, Icons.admin_panel_settings_rounded, 'Chức vụ RBAC'),
+  Widget _buildTabBar(
+    BuildContext context,
+    AppColorPalette colors, {
+    required bool canUsers,
+    required bool canDepartments,
+    required bool canPositions,
+    required int effectiveTab,
+  }) {
+    final tabs = <(int, IconData, String)>[
+      if (canUsers) (0, Icons.people_alt_rounded, 'Tài khoản'),
+      if (canDepartments) (1, Icons.apartment_rounded, 'Khoa / Phòng'),
+      if (canPositions) (2, Icons.admin_panel_settings_rounded, 'Chức vụ RBAC'),
     ];
     return Wrap(
       spacing: 8,
@@ -347,15 +356,15 @@ class _UsersPageState extends State<UsersPage> {
             avatar: Icon(
               icon,
               size: 16,
-              color: _activeTab == idx
+              color: effectiveTab == idx
                   ? colors.primaryButtonText
                   : colors.textSecondary,
             ),
             label: Text(label),
-            selected: _activeTab == idx,
+            selected: effectiveTab == idx,
             selectedColor: colors.primary,
             labelStyle: TextStyle(
-              color: _activeTab == idx
+              color: effectiveTab == idx
                   ? colors.primaryButtonText
                   : colors.textPrimary,
               fontWeight: FontWeight.w600,
@@ -363,7 +372,7 @@ class _UsersPageState extends State<UsersPage> {
             ),
             onSelected: (_) => setState(() => _activeTab = idx),
           ),
-        if (_activeTab == 0)
+        if (effectiveTab == 0 && canUsers)
           OutlinedButton.icon(
             icon: const Icon(Icons.upload_file_rounded, size: 16),
             label: const Text('Nhập CSV'),
@@ -578,10 +587,44 @@ class _UsersPageState extends State<UsersPage> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final authState = context.watch<AuthBloc>().state;
+    final userInfo = authState is AuthAuthenticated ? authState.userInfo : null;
+    final canUsers = userInfo?.hasPermission(AppPermissions.usersManage) ?? false;
+    final canDepartments =
+        userInfo?.hasPermission(AppPermissions.departmentsManage) ?? false;
+    final canPositions =
+        userInfo?.hasPermission(AppPermissions.positionsManage) ?? false;
+    final allowedTabIds = <int>[
+      if (canUsers) 0,
+      if (canDepartments) 1,
+      if (canPositions) 2,
+    ];
+    final effectiveTab = allowedTabIds.isEmpty
+        ? -1
+        : (allowedTabIds.contains(_activeTab)
+            ? _activeTab
+            : allowedTabIds.first);
+
+    if (allowedTabIds.isEmpty) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Center(
+          child: Text(
+            'Bạn không có quyền truy cập quản lý người dùng.',
+            style: TextStyle(color: colors.textSecondary, fontSize: 14),
+          ),
+        ),
+      );
+    }
 
     return BlocProvider(
-      create: (context) =>
-          UserBloc(getIt())..add(UserFetchRequested(size: _pageSize)),
+      create: (context) {
+        final bloc = UserBloc(getIt());
+        if (canUsers) {
+          bloc.add(UserFetchRequested(size: _pageSize));
+        }
+        return bloc;
+      },
       child: Builder(
         builder: (context) {
           final isDesktop = context.isDesktop;
@@ -596,11 +639,18 @@ class _UsersPageState extends State<UsersPage> {
                   children: [
                     _buildHeader(context, colors),
                     const SizedBox(height: 10),
-                    _buildTabBar(context, colors),
+                    _buildTabBar(
+                      context,
+                      colors,
+                      canUsers: canUsers,
+                      canDepartments: canDepartments,
+                      canPositions: canPositions,
+                      effectiveTab: effectiveTab,
+                    ),
                     const SizedBox(height: 12),
-                    if (_activeTab == 1)
+                    if (effectiveTab == 1)
                       const Expanded(child: DepartmentsTab())
-                    else if (_activeTab == 2)
+                    else if (effectiveTab == 2)
                       const Expanded(child: PositionsTab())
                     else ...[
                       _buildToolbar(context, colors),
@@ -639,7 +689,7 @@ class _UsersPageState extends State<UsersPage> {
             );
           }
 
-          if (_activeTab == 1 || _activeTab == 2) {
+          if (effectiveTab == 1 || effectiveTab == 2) {
             return Scaffold(
               backgroundColor: Colors.transparent,
               body: Padding(
@@ -649,10 +699,17 @@ class _UsersPageState extends State<UsersPage> {
                   children: [
                     _buildHeader(context, colors),
                     const SizedBox(height: 10),
-                    _buildTabBar(context, colors),
+                    _buildTabBar(
+                      context,
+                      colors,
+                      canUsers: canUsers,
+                      canDepartments: canDepartments,
+                      canPositions: canPositions,
+                      effectiveTab: effectiveTab,
+                    ),
                     const SizedBox(height: 12),
                     Expanded(
-                      child: _activeTab == 1
+                      child: effectiveTab == 1
                           ? const DepartmentsTab()
                           : const PositionsTab(),
                     ),
@@ -677,7 +734,14 @@ class _UsersPageState extends State<UsersPage> {
                       children: [
                         _buildHeader(context, colors),
                         const SizedBox(height: 10),
-                        _buildTabBar(context, colors),
+                        _buildTabBar(
+                          context,
+                          colors,
+                          canUsers: canUsers,
+                          canDepartments: canDepartments,
+                          canPositions: canPositions,
+                          effectiveTab: effectiveTab,
+                        ),
                       ],
                     ),
                   ),

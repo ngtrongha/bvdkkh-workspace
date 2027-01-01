@@ -29,22 +29,31 @@ class MobileBottomNav extends StatelessWidget {
     final userInfo = authState is AuthAuthenticated ? authState.userInfo : null;
     bool hasPerm(String p) => userInfo?.hasPermission(p) ?? false;
 
+    final hasDevices = hasPerm(AppPermissions.devicesView) ||
+        hasPerm(AppPermissions.devicesControl);
+    final hasUsersSection = hasPerm(AppPermissions.usersManage) ||
+        hasPerm(AppPermissions.departmentsManage) ||
+        hasPerm(AppPermissions.positionsManage);
+    final hasSettingsSection = hasPerm(AppPermissions.settingsManage) ||
+        hasPerm(AppPermissions.wallpaperManage);
+
     return [
       if (hasPerm(AppPermissions.dashboardView))
         const _NavDestination(
             '/dashboard', Icons.dashboard_rounded, 'Tổng quan'),
       if (userInfo?.canAccessTasks ?? false)
         const _NavDestination('/tasks', Icons.assignment_rounded, 'Công việc'),
-      const _NavDestination('/devices', Icons.devices_rounded, 'Thiết bị'),
+      if (hasDevices)
+        const _NavDestination('/devices', Icons.devices_rounded, 'Thiết bị'),
       if (hasPerm(AppPermissions.jobsManage))
         const _NavDestination('/jobs', Icons.schedule_send_rounded, 'Lập lịch'),
       if (hasPerm(AppPermissions.packagesManage) &&
           !hasPerm(AppPermissions.jobsManage))
         const _NavDestination(
             '/packages', Icons.inventory_2_rounded, 'Phần mềm'),
-      if (hasPerm(AppPermissions.usersManage))
+      if (hasUsersSection)
         const _NavDestination('/users', Icons.people_alt_rounded, 'Người dùng'),
-      if (hasPerm(AppPermissions.settingsManage))
+      if (hasSettingsSection)
         const _NavDestination('/settings', Icons.settings_rounded, 'Cấu hình'),
     ];
   }

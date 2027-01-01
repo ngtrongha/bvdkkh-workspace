@@ -104,6 +104,10 @@ void main() {
       departmentId: 'dept-cntt',
       role: UserRole.admin,
       presence: PresenceStatus.onDuty,
+      permissions: [
+        AppPermission.chatCreateGroup,
+        AppPermission.chatCreateDeptRoom,
+      ],
     );
 
     await tester.runAsync(() async {
@@ -127,9 +131,6 @@ void main() {
         child: const HospitalChatApp(),
       ),
     );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Tạo nhóm / phòng mới'));
@@ -204,9 +205,6 @@ void main() {
         child: const HospitalChatApp(),
       ),
     );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('Tin nhắn'));
     await tester.pumpAndSettle();
 
     // Right-click conversation tile (conv-cc-team is pinned in seed data)

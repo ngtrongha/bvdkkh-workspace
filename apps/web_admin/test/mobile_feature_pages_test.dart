@@ -125,6 +125,8 @@ void main() {
                 onEditNote: () {},
                 onAssignGroup: () {},
                 onDelete: () {},
+                isAdmin: true,
+                canControl: true,
               ),
             ));
         expect(tester.takeException(), isNull);

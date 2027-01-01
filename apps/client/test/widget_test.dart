@@ -42,13 +42,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Launches directly into Remote Desktop workspace without a blocking login wall.
-    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
-    expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
-
-    await tester.tap(find.byTooltip('Tin nhắn'));
-    await tester.pumpAndSettle();
-
+    // Unauthenticated client shows ONLY LoginScreen + F8 IT Support.
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsNothing);
+    expect(find.byKey(const Key('local_remote_device_code')), findsNothing);
+    expect(find.text('Điều khiển từ xa — Máy này'), findsNothing);
+    expect(find.byTooltip('Tin nhắn'), findsNothing);
+    expect(find.byTooltip('Điều khiển từ xa'), findsNothing);
     expect(find.byKey(const Key('employee_code_field')), findsOneWidget);
     expect(find.byKey(const Key('password_field')), findsOneWidget);
     expect(find.textContaining('Google'), findsNothing);
@@ -58,8 +57,11 @@ void main() {
       find.bySemanticsLabel('Huy hiệu Bệnh viện Đa khoa Khánh Hòa'),
       findsOneWidget,
     );
-    expect(find.byKey(const Key('local_remote_device_code')), findsOneWidget);
-    expect(find.text('Điều khiển từ xa — Máy này'), findsOneWidget);
+    expect(find.byKey(const Key('login_f8_support_button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('login_f8_support_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('BÁO SỰ CỐ KỸ THUẬT IT'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
@@ -104,9 +106,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
-    await tester.tap(find.byTooltip('Tin nhắn'));
-    await tester.pumpAndSettle();
+    // NV001 lacks devices:view/devices:control, so lands directly on Chat without Remote icon.
+    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsNothing);
+    expect(find.byTooltip('Điều khiển từ xa'), findsNothing);
 
     expect(find.text('Khoa Cấp cứu — Trực 24/7'), findsWidgets);
     expect(find.text('Giao ban Khoa Nội Tổng hợp'), findsOneWidget);
@@ -436,13 +438,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
+    expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
+    expect(find.byKey(const Key('login_f8_support_button')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
   });
 
   testWidgets(
-      'default bootstrap runner executes all 5 stages without errors and opens remote workspace',
+      'default bootstrap runner executes all 5 stages without errors and opens login screen',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -465,7 +468,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Khởi động gặp sự cố'), findsNothing);
-    expect(find.text('THIẾT BỊ NÀY / YOUR DESK'), findsOneWidget);
+    expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
+    expect(find.byKey(const Key('login_f8_support_button')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
   });

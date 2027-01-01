@@ -127,11 +127,12 @@ class _AdminScaffoldState extends State<AdminScaffold> {
       AppColorPalette colors, bool isDark, UserInfo? userInfo) {
     final isAdmin = userInfo?.isAdmin ?? false;
     final hasControlPerm =
-        userInfo?.hasPermission(AppPermissions.devicesControl) ?? isAdmin;
+        userInfo?.hasPermission(AppPermissions.devicesControl) ?? false;
     final hasSupportPerm =
-        userInfo?.hasPermission(AppPermissions.supportManage) ?? isAdmin;
+        userInfo?.hasPermission(AppPermissions.supportManage) ?? false;
     final hasSettingsPerm =
-        userInfo?.hasPermission(AppPermissions.settingsManage) ?? isAdmin;
+        (userInfo?.hasPermission(AppPermissions.settingsManage) ?? false) ||
+        (userInfo?.hasPermission(AppPermissions.wallpaperManage) ?? false);
     return AppBar(
       toolbarHeight: 56,
       backgroundColor: colors.surfaceDark,
@@ -208,7 +209,7 @@ class _AdminScaffoldState extends State<AdminScaffold> {
         ],
       ),
       actions: [
-        const SupportNotificationPanel(),
+        if (hasSupportPerm) const SupportNotificationPanel(),
         // Support Ticket Notification Bell
         if (hasSupportPerm)
           ListenableBuilder(
@@ -452,11 +453,12 @@ class _AdminScaffoldState extends State<AdminScaffold> {
       AppColorPalette colors, UserInfo? userInfo) {
     final isAdmin = userInfo?.isAdmin ?? false;
     final hasControlPerm =
-        userInfo?.hasPermission(AppPermissions.devicesControl) ?? isAdmin;
+        userInfo?.hasPermission(AppPermissions.devicesControl) ?? false;
     final hasSupportPerm =
-        userInfo?.hasPermission(AppPermissions.supportManage) ?? isAdmin;
+        userInfo?.hasPermission(AppPermissions.supportManage) ?? false;
     final hasSettingsPerm =
-        userInfo?.hasPermission(AppPermissions.settingsManage) ?? isAdmin;
+        (userInfo?.hasPermission(AppPermissions.settingsManage) ?? false) ||
+        (userInfo?.hasPermission(AppPermissions.wallpaperManage) ?? false);
     return AppBar(
       backgroundColor: colors.surfaceDark,
       elevation: 0,
@@ -518,7 +520,7 @@ class _AdminScaffoldState extends State<AdminScaffold> {
         ],
       ),
       actions: [
-        const SupportNotificationPanel(),
+        if (hasSupportPerm) const SupportNotificationPanel(),
         // Support ticket bell
         if (hasSupportPerm)
           ListenableBuilder(
@@ -738,13 +740,21 @@ class _AdminScaffoldState extends State<AdminScaffold> {
     final hasOperations = hasPerm(AppPermissions.dashboardView) ||
         hasPerm(AppPermissions.itDutyManage) ||
         (userInfo?.canAccessTasks ?? false);
-    final hasManagement = hasPerm(AppPermissions.deviceGroupsManage) ||
-        hasPerm(AppPermissions.usersManage);
+    final hasDevices = hasPerm(AppPermissions.devicesView) ||
+        hasPerm(AppPermissions.devicesControl);
+    final hasUsersSection = hasPerm(AppPermissions.usersManage) ||
+        hasPerm(AppPermissions.departmentsManage) ||
+        hasPerm(AppPermissions.positionsManage);
+    final hasManagement =
+        hasPerm(AppPermissions.deviceGroupsManage) || hasUsersSection;
+    final hasAssets = hasDevices || hasManagement;
     final hasDeployment = hasPerm(AppPermissions.packagesManage) ||
         hasPerm(AppPermissions.jobsManage);
+    final hasSettingsSection = hasPerm(AppPermissions.settingsManage) ||
+        hasPerm(AppPermissions.wallpaperManage);
     final hasMonitoring = hasPerm(AppPermissions.sessionsView) ||
         hasPerm(AppPermissions.auditView) ||
-        hasPerm(AppPermissions.settingsManage);
+        hasSettingsSection;
 
     return AnimatedContainer(
       duration: AppDesignTokens.medium,
@@ -778,13 +788,15 @@ class _AdminScaffoldState extends State<AdminScaffold> {
                   )
                 : _buildNavItem(
                     colors, Icons.assignment_rounded, 'Công việc', '/tasks'),
-          _buildSectionLabel(colors, 'Tài sản', first: !hasOperations),
-          _buildNavItem(colors, Icons.devices_rounded, 'Thiết bị', '/devices'),
-          if (hasManagement) ...[
+          if (hasAssets) ...[
+            _buildSectionLabel(colors, 'Tài sản', first: !hasOperations),
+            if (hasDevices)
+              _buildNavItem(
+                  colors, Icons.devices_rounded, 'Thiết bị', '/devices'),
             if (hasPerm(AppPermissions.deviceGroupsManage))
               _buildNavItem(colors, Icons.folder_shared_rounded,
                   'Nhóm thiết bị', '/device-groups'),
-            if (hasPerm(AppPermissions.usersManage))
+            if (hasUsersSection)
               _buildNavItem(
                   colors, Icons.people_alt_rounded, 'Người dùng', '/users'),
           ],
@@ -805,7 +817,7 @@ class _AdminScaffoldState extends State<AdminScaffold> {
             if (hasPerm(AppPermissions.auditView))
               _buildNavItem(
                   colors, Icons.shield_rounded, 'Nhật ký & Kiểm toán', '/audit'),
-            if (hasPerm(AppPermissions.settingsManage))
+            if (hasSettingsSection)
               _buildNavItem(
                   colors, Icons.settings_rounded, 'Cấu hình Server', '/settings'),
           ],
@@ -934,13 +946,17 @@ class _AdminScaffoldState extends State<AdminScaffold> {
                 : _buildNavItem(
                     colors, Icons.assignment_rounded, 'Công việc', '/tasks',
                     isDrawer: true),
-          _buildNavItem(colors, Icons.devices_rounded, 'Thiết bị', '/devices',
-              isDrawer: true),
+          if (hasPerm(AppPermissions.devicesView) ||
+              hasPerm(AppPermissions.devicesControl))
+            _buildNavItem(colors, Icons.devices_rounded, 'Thiết bị', '/devices',
+                isDrawer: true),
           if (hasPerm(AppPermissions.deviceGroupsManage))
             _buildNavItem(colors, Icons.folder_shared_rounded, 'Nhóm thiết bị',
                 '/device-groups',
                 isDrawer: true),
-          if (hasPerm(AppPermissions.usersManage))
+          if (hasPerm(AppPermissions.usersManage) ||
+              hasPerm(AppPermissions.departmentsManage) ||
+              hasPerm(AppPermissions.positionsManage))
             _buildNavItem(
                 colors, Icons.people_alt_rounded, 'Người dùng', '/users',
                 isDrawer: true),
@@ -960,7 +976,8 @@ class _AdminScaffoldState extends State<AdminScaffold> {
             _buildNavItem(
                 colors, Icons.shield_rounded, 'Nhật ký & Kiểm toán', '/audit',
                 isDrawer: true),
-          if (hasPerm(AppPermissions.settingsManage))
+          if (hasPerm(AppPermissions.settingsManage) ||
+              hasPerm(AppPermissions.wallpaperManage))
             _buildNavItem(
                 colors, Icons.settings_rounded, 'Cấu hình Server', '/settings',
                 isDrawer: true),

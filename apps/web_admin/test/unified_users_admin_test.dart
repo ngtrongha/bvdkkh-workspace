@@ -1,10 +1,15 @@
 import 'package:bvdkkh_workspace_admin/core/di/injection.dart';
 import 'package:bvdkkh_workspace_admin/core/network/dio_client.dart';
+import 'package:bvdkkh_workspace_admin/core/security/app_permissions.dart';
+import 'package:bvdkkh_workspace_admin/features/auth/data/models/login_model.dart';
+import 'package:bvdkkh_workspace_admin/features/auth/data/repositories/auth_repository.dart';
+import 'package:bvdkkh_workspace_admin/features/auth/presentation/bloc/auth_bloc.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/models/org_rbac_models.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/models/user_model.dart';
 import 'package:bvdkkh_workspace_admin/features/users/data/repositories/user_repository.dart';
 import 'package:bvdkkh_workspace_admin/features/users/presentation/pages/users_page.dart';
 import 'package:bvdkkh_workspace_admin/shared/models/paginated_records.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_localizations/flutter_localizations.dart' as fl;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -127,16 +132,36 @@ void main() {
       }
     });
 
+    final authBloc = AuthBloc(AuthRepository(DioClient()))
+      ..emit(AuthAuthenticated(
+        userInfo: UserInfo(
+          userId: 1,
+          userName: 'admin',
+          isAdmin: true,
+          roles: [],
+          buttons: [],
+          permissions: [
+            AppPermissions.usersManage,
+            AppPermissions.departmentsManage,
+            AppPermissions.positionsManage,
+          ],
+        ),
+      ));
+    addTearDown(authBloc.close);
+
     await tester.pumpWidget(
-      const MaterialApp(
-        localizationsDelegates: [
-          ...GlobalMaterialLocalizations.delegates,
-          fl.GlobalMaterialLocalizations.delegate,
-          fl.GlobalWidgetsLocalizations.delegate,
-          fl.GlobalCupertinoLocalizations.delegate,
-        ],
-        supportedLocales: [Locale('vi'), Locale('en')],
-        home: UsersPage(),
+      BlocProvider<AuthBloc>.value(
+        value: authBloc,
+        child: const MaterialApp(
+          localizationsDelegates: [
+            ...GlobalMaterialLocalizations.delegates,
+            fl.GlobalMaterialLocalizations.delegate,
+            fl.GlobalWidgetsLocalizations.delegate,
+            fl.GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: [Locale('vi'), Locale('en')],
+          home: UsersPage(),
+        ),
       ),
     );
     await tester.pumpAndSettle();
