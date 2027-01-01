@@ -357,6 +357,10 @@ async fn apply_wol_result(
     Ok(())
 }
 
+const MAX_AGENT_WS_MESSAGE_BYTES: usize = 256 * 1024;
+const AGENT_WS_READ_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+const AGENT_DB_HEARTBEAT_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(45);
+
 pub async fn agent_ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -373,17 +377,19 @@ pub async fn agent_ws(
     let hostname = query.hostname.trim().to_string();
     let os = query.os.trim().to_string();
     let agent_version = query.agent_version.trim().to_string();
-    Ok(ws.on_upgrade(move |socket| {
-        handle_agent_ws(
-            socket,
-            state,
-            device_code,
-            ip_address,
-            agent_version,
-            hostname,
-            os,
-        )
-    }))
+    Ok(ws
+        .max_message_size(MAX_AGENT_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| {
+            handle_agent_ws(
+                socket,
+                state,
+                device_code,
+                ip_address,
+                agent_version,
+                hostname,
+                os,
+            )
+        }))
 }
 
 async fn handle_agent_ws(
@@ -396,14 +402,16 @@ async fn handle_agent_ws(
     os: String,
 ) {
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    state.agent_hub.register_agent_with_meta(
+    let (tx, mut rx) =
+        mpsc::channel::<String>(crate::modules::it_ops::hub::AGENT_WS_OUTBOUND_QUEUE_CAP);
+    let conn_id = state.agent_hub.register_agent_with_meta(
         device_code.clone(),
         tx.clone(),
         ip_address.clone(),
         agent_version.clone(),
         hostname.clone(),
     );
+    let mut last_db_heartbeat = std::time::Instant::now();
 
     if let DataStore::Memory(mem) = &state.store {
         mem.update_device_telemetry(
@@ -449,7 +457,15 @@ async fn handle_agent_ws(
         }
     });
 
-    while let Some(Ok(msg)) = stream.next().await {
+    loop {
+        let msg = match tokio::time::timeout(AGENT_WS_READ_IDLE_TIMEOUT, stream.next()).await {
+            Ok(Some(Ok(msg))) => msg,
+            Ok(Some(Err(_))) | Ok(None) => break,
+            Err(_) => {
+                tracing::debug!(device_code = %device_code, %conn_id, "agent websocket idle timeout; closing zombie socket");
+                break;
+            }
+        };
         match msg {
             Message::Close(_) => break,
             Message::Text(text) => {
@@ -464,14 +480,17 @@ async fn handle_agent_ws(
                     let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     match msg_type {
                         "ping" | "heartbeat" => {
-                            let _ = tx.send(r#"{"type":"pong"}"#.to_string());
-                            if let DataStore::Postgres(pool) = &state.store {
-                                let _ = sqlx::query(
-                                    "UPDATE devices SET is_online = TRUE, last_seen_at = NOW(), updated_at = NOW() WHERE device_code = $1",
-                                )
-                                .bind(&device_code)
-                                .execute(pool)
-                                .await;
+                            let _ = tx.try_send(r#"{"type":"pong"}"#.to_string());
+                            if last_db_heartbeat.elapsed() >= AGENT_DB_HEARTBEAT_MIN_INTERVAL {
+                                last_db_heartbeat = std::time::Instant::now();
+                                if let DataStore::Postgres(pool) = &state.store {
+                                    let _ = sqlx::query(
+                                        "UPDATE devices SET is_online = TRUE, last_seen_at = NOW(), updated_at = NOW() WHERE device_code = $1",
+                                    )
+                                    .bind(&device_code)
+                                    .execute(pool)
+                                    .await;
+                                }
                             }
                         }
                         "wol_result" => {
@@ -552,8 +571,10 @@ async fn handle_agent_ws(
         }
     }
 
-    state.agent_hub.unregister_agent(&device_code);
-    if !state.agent_hub.is_connected(&device_code) {
+    let removed_current = state
+        .agent_hub
+        .unregister_agent_if_same(&device_code, conn_id);
+    if removed_current && !state.agent_hub.is_connected(&device_code) {
         if let DataStore::Memory(mem) = &state.store {
             let _ = mem.set_device_online(&device_code, false).await;
         } else if let DataStore::Postgres(pool) = &state.store {

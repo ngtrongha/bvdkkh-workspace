@@ -10,14 +10,19 @@ use workspace_proto::{Channel, FrameCodec, SignalingMsg};
 
 pub async fn serve_tcp_signaling(state: Arc<RelayState>, listener: TcpListener) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            break;
-        };
-        let state = state.clone();
-        tokio::spawn(async move {
-            let _ = stream.set_nodelay(true);
-            handle_tcp_signaling(state, stream).await;
-        });
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let _ = stream.set_nodelay(true);
+                    handle_tcp_signaling(state, stream).await;
+                });
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "tcp signaling accept error; backing off");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
     }
 }
 
@@ -53,15 +58,20 @@ async fn handle_tcp_signaling(state: Arc<RelayState>, stream: TcpStream) {
 
 pub async fn serve_tcp_relay(state: Arc<RelayState>, listener: TcpListener) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            break;
-        };
-        let state = state.clone();
-        tokio::spawn(async move {
-            let _ = stream.set_nodelay(true);
-            let framed = Framed::new(stream, FrameCodec);
-            run_binary_relay_loop(state, framed).await;
-        });
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let _ = stream.set_nodelay(true);
+                    let framed = Framed::new(stream, FrameCodec);
+                    run_binary_relay_loop(state, framed).await;
+                });
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "tcp relay accept error; backing off");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
     }
 }
 

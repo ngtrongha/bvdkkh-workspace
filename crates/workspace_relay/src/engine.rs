@@ -14,9 +14,18 @@ where
 {
     let mut registered: Option<(String, Uuid)> = None;
     let (tx, mut rx) = mpsc::channel::<Frame>(state.config.max_queue_frames);
+    let idle_dur = Duration::from_secs(state.config.host_timeout_secs.max(1));
+    let idle_sleep = tokio::time::sleep(idle_dur);
+    tokio::pin!(idle_sleep);
 
     loop {
         tokio::select! {
+            _ = &mut idle_sleep => {
+                if let Some((ref dev, _)) = registered {
+                    tracing::debug!(device_code = %dev, "host signaling idle timeout; closing zombie socket");
+                }
+                break;
+            }
             Some(outbound) = rx.recv() => {
                 if stream.send(outbound).await.is_err() {
                     break;
@@ -24,6 +33,7 @@ where
             }
             incoming = stream.next() => {
                 let Some(Ok(frame)) = incoming else { break; };
+                idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_dur);
                 if frame.channel != Channel::Signaling {
                     continue;
                 }

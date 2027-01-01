@@ -952,3 +952,87 @@ async fn ed25519_relay_accepts_signed_tokens_and_rejects_hs256_confusion() {
 
     srv.shutdown();
 }
+
+#[tokio::test]
+async fn idle_host_signaling_socket_disconnects_and_unregisters() {
+    let cfg = RelayConfig {
+        ws_addr: "127.0.0.1:0".parse().unwrap(),
+        tcp_signal_addr: "127.0.0.1:0".parse().unwrap(),
+        tcp_media_addr: "127.0.0.1:0".parse().unwrap(),
+        internal_addr: "127.0.0.1:0".parse().unwrap(),
+        signing_secret: SIGNING_SECRET.to_vec(),
+        ed25519_verifying_key: None,
+        internal_secret: INTERNAL_SECRET.to_string(),
+        max_queue_frames: 64,
+        session_idle_secs: 5,
+        host_timeout_secs: 1,
+    };
+    let srv = start_relay_servers(cfg).await.unwrap();
+    let now = now_unix();
+    let dev_tok = sign_hs256(
+        &DeviceAuthClaims {
+            device_code: "900000001".into(),
+            machine_guid: "guid-idle".into(),
+            is_vip: false,
+            iat: now,
+            exp: now + 60,
+        },
+        SIGNING_SECRET,
+    )
+    .unwrap();
+
+    let (mut host_ws, _) = connect_async(format!("ws://{}/ws/bvdkkh/host", srv.ws_addr))
+        .await
+        .unwrap();
+    let reg = Frame::json(
+        Channel::Signaling,
+        &SignalingMsg::HostRegister {
+            device_code: "900000001".into(),
+            device_token: dev_tok,
+            hostname: "PC-IDLE".into(),
+            os: "windows".into(),
+            arch: "x64".into(),
+            agent_version: "1.0.0".into(),
+            is_vip: false,
+            lan_ips: vec!["10.0.99.1".into()],
+        },
+    )
+    .unwrap();
+    host_ws
+        .send(Message::Binary(reg.encode().unwrap()))
+        .await
+        .unwrap();
+    let ack_msg = host_ws.next().await.unwrap().unwrap();
+    assert!(matches!(ack_msg, Message::Binary(_)));
+    assert_eq!(srv.state.stats().0, 1);
+
+    // Without sending heartbeats, server must close and unregister after ~host_timeout_secs.
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(3), host_ws.next()).await;
+    assert!(
+        matches!(closed, Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_)))),
+        "expected idle host WS to close, got: {closed:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(srv.state.stats().0, 0);
+
+    srv.shutdown();
+}
+
+#[tokio::test]
+async fn signaling_ws_rejects_oversized_frame() {
+    let srv = start_relay_servers(test_config()).await.unwrap();
+    let (mut host_ws, _) = connect_async(format!("ws://{}/ws/bvdkkh/host", srv.ws_addr))
+        .await
+        .unwrap();
+
+    // Exceeds MAX_SIGNALING_WS_MESSAGE_BYTES (256 KiB).
+    let oversized = vec![0u8; 300 * 1024];
+    let _ = host_ws.send(Message::Binary(oversized.into())).await;
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(3), host_ws.next()).await;
+    assert!(
+        matches!(resp, Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_))))),
+        "expected oversized signaling WS frame to be rejected, got: {resp:?}"
+    );
+
+    srv.shutdown();
+}

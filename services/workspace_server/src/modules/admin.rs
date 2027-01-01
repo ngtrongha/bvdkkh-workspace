@@ -289,7 +289,7 @@ async fn provision_user_inner(
     )
     .await;
 
-    notify_directory_updated(&state, Some(&[req.department_id]), "user_provisioned").await;
+    notify_directory_updated(state, Some(&[req.department_id]), "user_provisioned").await;
 
     Ok(resp)
 }

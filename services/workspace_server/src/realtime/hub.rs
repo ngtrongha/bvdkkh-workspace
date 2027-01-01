@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 const PRESENCE_TTL_SECONDS: u64 = 120;
 const WS_OUTBOUND_QUEUE_CAP: usize = 256;
+pub const MAX_SOCKETS_PER_USER: usize = 5;
 
 /// Cached access/visibility metadata for an online user so presence/avatar
 /// fan-out executes entirely in memory without N+1 SQL queries.
@@ -32,7 +33,7 @@ impl ConnectedUserMeta {
 struct ConnectionEntry {
     conn_id: Uuid,
     device_id: Uuid,
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<Arc<str>>,
 }
 
 /// Manages active multi-device WebSocket connections, bounded outbound queues,
@@ -41,7 +42,7 @@ struct ConnectionEntry {
 pub struct RealtimeHub {
     connections: Arc<RwLock<HashMap<Uuid, Vec<ConnectionEntry>>>>,
     preferred_presence: Arc<RwLock<HashMap<Uuid, PresenceStatus>>>,
-    user_meta: Arc<RwLock<HashMap<Uuid, ConnectedUserMeta>>>,
+    user_meta: Arc<RwLock<HashMap<Uuid, Arc<ConnectedUserMeta>>>>,
     departments_cache: Arc<RwLock<Option<Vec<DepartmentDto>>>>,
     valkey: Arc<RwLock<Option<Arc<ValkeyClient>>>>,
 }
@@ -72,7 +73,7 @@ impl RealtimeHub {
     }
 
     pub async fn update_user_meta(&self, user_id: Uuid, meta: ConnectedUserMeta) {
-        self.user_meta.write().await.insert(user_id, meta);
+        self.user_meta.write().await.insert(user_id, Arc::new(meta));
     }
 
     pub async fn clear_user_meta(&self, user_id: Uuid) {
@@ -85,7 +86,7 @@ impl RealtimeHub {
         device_id: Uuid,
         preferred: PresenceStatus,
         meta: Option<ConnectedUserMeta>,
-    ) -> (Uuid, mpsc::Receiver<String>, bool, PresenceStatus) {
+    ) -> (Uuid, mpsc::Receiver<Arc<str>>, bool, PresenceStatus) {
         let conn_id = Uuid::now_v7();
         let (tx, rx) = mpsc::channel(WS_OUTBOUND_QUEUE_CAP);
         let became_online = {
@@ -94,6 +95,10 @@ impl RealtimeHub {
             let was_empty = list.is_empty();
             // Replace any stale connection from the exact same device to prevent double delivery.
             list.retain(|e| e.device_id != device_id);
+            while list.len() >= MAX_SOCKETS_PER_USER {
+                let evicted = list.remove(0);
+                tracing::debug!(user_id = %user_id, evicted_conn_id = %evicted.conn_id, "evicting oldest WebSocket exceeding MAX_SOCKETS_PER_USER");
+            }
             list.push(ConnectionEntry {
                 conn_id,
                 device_id,
@@ -106,7 +111,7 @@ impl RealtimeHub {
             .await
             .insert(user_id, preferred);
         if let Some(m) = meta {
-            self.user_meta.write().await.insert(user_id, m);
+            self.user_meta.write().await.insert(user_id, Arc::new(m));
         }
 
         if let Some(vk) = self.valkey().await {
@@ -126,7 +131,7 @@ impl RealtimeHub {
         user_id: Uuid,
         device_id: Uuid,
         preferred: PresenceStatus,
-    ) -> (Uuid, mpsc::Receiver<String>, bool, PresenceStatus) {
+    ) -> (Uuid, mpsc::Receiver<Arc<str>>, bool, PresenceStatus) {
         self.register_with_meta(user_id, device_id, preferred, None)
             .await
     }
@@ -157,7 +162,7 @@ impl RealtimeHub {
 
     pub async fn connected_users_snapshot(
         &self,
-    ) -> Vec<(Uuid, PresenceStatus, Option<ConnectedUserMeta>)> {
+    ) -> Vec<(Uuid, PresenceStatus, Option<Arc<ConnectedUserMeta>>)> {
         let connected: Vec<Uuid> = self.connections.read().await.keys().copied().collect();
         let prefs = self.preferred_presence.read().await;
         let metas = self.user_meta.read().await;
@@ -251,7 +256,7 @@ impl RealtimeHub {
             .collect()
     }
 
-    fn try_send_entry(entry: &ConnectionEntry, payload: String) -> bool {
+    fn try_send_entry(entry: &ConnectionEntry, payload: Arc<str>) -> bool {
         match entry.tx.try_send(payload) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
@@ -263,13 +268,14 @@ impl RealtimeHub {
     }
 
     pub async fn deliver_local_users(&self, user_ids: &[Uuid], json: &str) {
+        let payload: Arc<str> = Arc::from(json);
         let mut stale: Vec<(Uuid, Uuid)> = Vec::new();
         {
             let guard = self.connections.read().await;
             for uid in user_ids {
                 if let Some(entries) = guard.get(uid) {
                     for entry in entries {
-                        if !Self::try_send_entry(entry, json.to_string()) {
+                        if !Self::try_send_entry(entry, Arc::clone(&payload)) {
                             stale.push((*uid, entry.conn_id));
                         }
                     }
@@ -310,12 +316,13 @@ impl RealtimeHub {
         let Ok(json) = serde_json::to_string(event) else {
             return;
         };
+        let payload: Arc<str> = Arc::from(json);
         let mut stale: Vec<(Uuid, Uuid)> = Vec::new();
         {
             let guard = self.connections.read().await;
             for (uid, entries) in guard.iter() {
                 for entry in entries {
-                    if !Self::try_send_entry(entry, json.clone()) {
+                    if !Self::try_send_entry(entry, Arc::clone(&payload)) {
                         stale.push((*uid, entry.conn_id));
                     }
                 }
@@ -335,17 +342,19 @@ impl RealtimeHub {
     }
 
     pub async fn force_logout_local_user(&self, user_id: Uuid, reason: &str) -> usize {
-        let payload = serde_json::to_string(&ServerWsEvent::ForceLogout {
-            reason: reason.to_string(),
-        })
-        .unwrap_or_default();
+        let payload: Arc<str> = Arc::from(
+            serde_json::to_string(&ServerWsEvent::ForceLogout {
+                reason: reason.to_string(),
+            })
+            .unwrap_or_default(),
+        );
         self.user_meta.write().await.remove(&user_id);
         let mut guard = self.connections.write().await;
         if let Some(entries) = guard.remove(&user_id) {
             let count = entries.len();
             for entry in entries {
                 if !payload.is_empty() {
-                    let _ = entry.tx.try_send(payload.clone());
+                    let _ = entry.tx.try_send(Arc::clone(&payload));
                 }
             }
             count
@@ -380,5 +389,56 @@ impl RealtimeHub {
                 vk.clear_presence(uid).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn enforces_max_sockets_per_user_evicting_oldest() {
+        let hub = RealtimeHub::new();
+        let user_id = Uuid::now_v7();
+        let mut receivers = Vec::new();
+        let mut conn_ids = Vec::new();
+
+        for _ in 0..=MAX_SOCKETS_PER_USER {
+            let (conn_id, rx, _, _) = hub
+                .register_with_meta(user_id, Uuid::now_v7(), PresenceStatus::Online, None)
+                .await;
+            conn_ids.push(conn_id);
+            receivers.push(rx);
+        }
+
+        let (online_users, total_sockets) = hub.connection_stats().await;
+        assert_eq!(online_users, 1);
+        assert_eq!(total_sockets, MAX_SOCKETS_PER_USER);
+
+        // Oldest connection sender was evicted and closed.
+        assert!(receivers[0].recv().await.is_none());
+
+        // Unregistering evicted conn_id does not mark user offline.
+        assert!(!hub.unregister(user_id, conn_ids[0]).await);
+        assert_eq!(hub.connection_stats().await.1, MAX_SOCKETS_PER_USER);
+    }
+
+    #[tokio::test]
+    async fn delivers_shared_arc_payload_to_multiple_recipients() {
+        let hub = RealtimeHub::new();
+        let u1 = Uuid::now_v7();
+        let u2 = Uuid::now_v7();
+        let (_, mut rx1, _, _) = hub
+            .register_with_meta(u1, Uuid::now_v7(), PresenceStatus::Online, None)
+            .await;
+        let (_, mut rx2, _, _) = hub
+            .register_with_meta(u2, Uuid::now_v7(), PresenceStatus::Online, None)
+            .await;
+
+        hub.deliver_local_users(&[u1, u2], r#"{"event":"ping"}"#)
+            .await;
+        let p1 = rx1.recv().await.unwrap();
+        let p2 = rx2.recv().await.unwrap();
+        assert!(Arc::ptr_eq(&p1, &p2));
     }
 }

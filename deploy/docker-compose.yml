@@ -11,6 +11,11 @@ x-logging: &default-logging
     max-file: "5"
     compress: "true"
 
+x-ulimits: &default-ulimits
+  nofile:
+    soft: 65536
+    hard: 65536
+
 networks:
   hospital_internal:
     driver: bridge
@@ -33,7 +38,8 @@ services:
     image: caddy:2.9.1-alpine
     container_name: bvdkkh-workspace-caddy
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: ${CADDY_MEM_LIMIT:-512m}
+    ulimits: *default-ulimits
     logging: *default-logging
     ports:
       - "443:443"
@@ -64,6 +70,7 @@ services:
     container_name: bvdkkh-workspace-server
     restart: unless-stopped
     mem_limit: 2g
+    ulimits: *default-ulimits
     logging: *default-logging
     environment:
       APP_ENV: production
@@ -132,6 +139,7 @@ services:
     container_name: bvdkkh-workspace-relay
     restart: unless-stopped
     mem_limit: 1g
+    ulimits: *default-ulimits
     logging: *default-logging
     ports:
       - "21126:21126/tcp"
@@ -155,6 +163,7 @@ services:
     container_name: bvdkkh-workspace-postgres
     restart: unless-stopped
     mem_limit: 2g
+    ulimits: *default-ulimits
     command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "work_mem=8MB", "-c", "maintenance_work_mem=128MB"]
     logging: *default-logging
     environment:
@@ -176,8 +185,9 @@ services:
     container_name: bvdkkh-workspace-valkey
     restart: unless-stopped
     mem_limit: 512m
+    ulimits: *default-ulimits
     logging: *default-logging
-    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}"]
+    command: ["valkey-server", "--appendonly", "yes", "--maxmemory", "${VALKEY_MAXMEMORY:-384mb}", "--maxmemory-policy", "volatile-lru", "--requirepass", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}"]
     volumes:
       - valkey_data:/data
     healthcheck:
@@ -193,6 +203,7 @@ services:
     container_name: bvdkkh-workspace-minio
     restart: unless-stopped
     mem_limit: 1g
+    ulimits: *default-ulimits
     logging: *default-logging
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
@@ -213,6 +224,7 @@ services:
     container_name: bvdkkh-workspace-livekit
     restart: unless-stopped
     mem_limit: 1g
+    ulimits: *default-ulimits
     logging: *default-logging
     command: ["--config", "/etc/livekit.yaml"]
     volumes:
@@ -230,6 +242,7 @@ services:
     container_name: bvdkkh-workspace-coturn
     restart: unless-stopped
     mem_limit: 256m
+    ulimits: *default-ulimits
     logging: *default-logging
     network_mode: host
     volumes:

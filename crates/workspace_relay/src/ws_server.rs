@@ -16,6 +16,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use workspace_proto::Frame;
 
+const MAX_SIGNALING_WS_MESSAGE_BYTES: usize = 256 * 1024;
+const MAX_RELAY_WS_MESSAGE_BYTES: usize =
+    workspace_proto::HEADER_LEN + workspace_proto::MAX_PAYLOAD_LEN;
+
 pub fn router(state: Arc<RelayState>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
@@ -26,18 +30,21 @@ pub fn router(state: Arc<RelayState>) -> Router {
 }
 
 async fn ws_host(ws: WebSocketUpgrade, State(state): State<Arc<RelayState>>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| run_host_signaling_loop(state, WsFrameAdapter(socket)))
+    ws.max_message_size(MAX_SIGNALING_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_host_signaling_loop(state, WsFrameAdapter(socket)))
 }
 
 async fn ws_signal(
     ws: WebSocketUpgrade,
     State(state): State<Arc<RelayState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| run_viewer_signaling_loop(state, WsFrameAdapter(socket)))
+    ws.max_message_size(MAX_SIGNALING_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_viewer_signaling_loop(state, WsFrameAdapter(socket)))
 }
 
 async fn ws_relay(ws: WebSocketUpgrade, State(state): State<Arc<RelayState>>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| run_binary_relay_loop(state, WsFrameAdapter(socket)))
+    ws.max_message_size(MAX_RELAY_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_binary_relay_loop(state, WsFrameAdapter(socket)))
 }
 
 struct WsFrameAdapter(WebSocket);

@@ -871,15 +871,13 @@ pub async fn notify_visible_users_about_presence(
     }
 }
 
-pub async fn build_presence_snapshot_for_viewer(
+pub async fn build_presence_snapshot_for_access(
     state: &AppState,
-    viewer_id: Uuid,
+    viewer_access: &EffectiveUserAccess,
+    all_departments: &[DepartmentDto],
 ) -> Vec<UserPresenceItem> {
-    let Ok(viewer_access) = resolve_user_access(state, viewer_id).await else {
-        return Vec::new();
-    };
-    let all_departments = load_all_departments_cached(state).await;
-    let visible_depts = compute_visible_department_ids(&viewer_access, &all_departments);
+    let viewer_id = viewer_access.user_id;
+    let visible_depts = compute_visible_department_ids(viewer_access, all_departments);
     let snapshot = state.hub.connected_users_snapshot().await;
     let mut statuses = Vec::new();
 
@@ -899,7 +897,7 @@ pub async fn build_presence_snapshot_for_viewer(
             None => get_user_department_id(state, uid).await,
         };
         if let Some(dept_id) = target_dept_id
-            && can_see_user(&viewer_access, uid, dept_id, &visible_depts)
+            && can_see_user(viewer_access, uid, dept_id, &visible_depts)
         {
             statuses.push(UserPresenceItem {
                 user_id: uid,
@@ -908,6 +906,17 @@ pub async fn build_presence_snapshot_for_viewer(
         }
     }
     statuses
+}
+
+pub async fn build_presence_snapshot_for_viewer(
+    state: &AppState,
+    viewer_id: Uuid,
+) -> Vec<UserPresenceItem> {
+    let Ok(viewer_access) = resolve_user_access(state, viewer_id).await else {
+        return Vec::new();
+    };
+    let all_departments = load_all_departments_cached(state).await;
+    build_presence_snapshot_for_access(state, &viewer_access, &all_departments).await
 }
 
 async fn users_sharing_conversation_batch(

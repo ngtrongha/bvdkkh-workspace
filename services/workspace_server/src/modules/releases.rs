@@ -207,7 +207,8 @@ pub async fn download_latest_android_apk(
         }
     })?;
 
-    let mut best: Option<(bool, Option<(u64, u64, u64)>, String)> = None;
+    type AndroidReleaseCandidate = (bool, Option<(u64, u64, u64)>, String);
+    let mut best: Option<AndroidReleaseCandidate> = None;
     while let Some(entry) = entries
         .next_entry()
         .await

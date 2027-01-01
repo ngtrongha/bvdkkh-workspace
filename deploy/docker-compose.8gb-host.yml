@@ -1,0 +1,72 @@
+# Override profile for 7.1-8 GiB RAM hosts (e.g., 10.0.2.209).
+# Keeps combined container mem_limit sum at ~5.9 GiB (+64m CoreDNS if enabled)
+# so Linux OS and page cache never starve or thrash swap.
+# Do NOT enable clamav or senocr-worker profiles on an 8 GiB host.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.8gb-host.yml -f docker-compose.override.yml up -d
+
+services:
+  caddy:
+    mem_limit: 512m
+
+  workspace_server:
+    mem_limit: 1536m
+
+  workspace_relay:
+    mem_limit: 768m
+
+  postgres:
+    mem_limit: 1536m
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=200"
+      - "-c"
+      - "shared_buffers=384MB"
+      - "-c"
+      - "effective_cache_size=1024MB"
+      - "-c"
+      - "work_mem=6MB"
+      - "-c"
+      - "maintenance_work_mem=96MB"
+
+  valkey:
+    mem_limit: 384m
+    command:
+      - "valkey-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "256mb"
+      - "--maxmemory-policy"
+      - "volatile-lru"
+      - "--requirepass"
+      - "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}"
+
+  minio:
+    mem_limit: 768m
+
+  livekit:
+    mem_limit: 768m
+
+  coturn:
+    mem_limit: 128m
+
+# After running deploy/scripts/migrate-db-to-ssd.sh with sudo, uncomment these
+# bind-mount volumes (in docker-compose.override.yml or below) so PostgreSQL
+# and Valkey AOF run on SSD instead of HDD:
+#
+# volumes:
+#   postgres_data:
+#     driver: local
+#     driver_opts:
+#       type: none
+#       o: bind
+#       device: /var/lib/bvdkkh-ssd/postgres
+#   valkey_data:
+#     driver: local
+#     driver_opts:
+#       type: none
+#       o: bind
+#       device: /var/lib/bvdkkh-ssd/valkey

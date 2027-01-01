@@ -7,11 +7,15 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use uuid::Uuid;
+
+pub const AGENT_WS_OUTBOUND_QUEUE_CAP: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct AgentConnInfo {
+    pub conn_id: Uuid,
     pub device_code: String,
-    pub tx: mpsc::UnboundedSender<String>,
+    pub tx: mpsc::Sender<String>,
     pub ip_address: String,
     pub subnet: String,
     pub agent_version: String,
@@ -58,22 +62,24 @@ impl AgentWsHub {
         Self::default()
     }
 
-    pub fn register_agent(&self, device_code: String, tx: mpsc::UnboundedSender<String>) {
-        self.register_agent_with_meta(device_code, tx, String::new(), String::new(), String::new());
+    pub fn register_agent(&self, device_code: String, tx: mpsc::Sender<String>) -> Uuid {
+        self.register_agent_with_meta(device_code, tx, String::new(), String::new(), String::new())
     }
 
     pub fn register_agent_with_meta(
         &self,
         device_code: String,
-        tx: mpsc::UnboundedSender<String>,
+        tx: mpsc::Sender<String>,
         ip_address: String,
         agent_version: String,
         hostname: String,
-    ) {
+    ) -> Uuid {
+        let conn_id = Uuid::now_v7();
         let subnet = extract_subnet_key(&ip_address).unwrap_or_default();
         self.agents.insert(
             device_code.clone(),
             AgentConnInfo {
+                conn_id,
                 device_code,
                 tx,
                 ip_address,
@@ -83,10 +89,17 @@ impl AgentWsHub {
                 connected_at: Utc::now(),
             },
         );
+        conn_id
     }
 
     pub fn unregister_agent(&self, device_code: &str) {
         self.agents.remove(device_code);
+    }
+
+    pub fn unregister_agent_if_same(&self, device_code: &str, conn_id: Uuid) -> bool {
+        self.agents
+            .remove_if(device_code, |_, v| v.conn_id == conn_id)
+            .is_some()
     }
 
     pub fn is_connected(&self, device_code: &str) -> bool {
@@ -104,7 +117,14 @@ impl AgentWsHub {
             return false;
         };
         if let Some(conn) = self.agents.get(device_code) {
-            return conn.tx.send(text).is_ok();
+            return match conn.tx.try_send(text) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    tracing::warn!(device_code = %device_code, conn_id = %conn.conn_id, "agent outbound queue full; dropping message");
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            };
         }
         false
     }
@@ -197,5 +217,42 @@ impl AgentWsHub {
             return tx.send(text).is_ok();
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregister_if_same_preserves_newer_connection() {
+        let hub = AgentWsHub::new();
+        let (tx1, _rx1) = mpsc::channel(AGENT_WS_OUTBOUND_QUEUE_CAP);
+        let (tx2, mut rx2) = mpsc::channel(AGENT_WS_OUTBOUND_QUEUE_CAP);
+
+        let conn1 = hub.register_agent("DEV-001".to_string(), tx1);
+        let conn2 = hub.register_agent("DEV-001".to_string(), tx2);
+        assert_ne!(conn1, conn2);
+
+        // Stale disconnect must not remove the replacement connection.
+        assert!(!hub.unregister_agent_if_same("DEV-001", conn1));
+        assert!(hub.is_connected("DEV-001"));
+        assert!(hub.push_json("DEV-001", &serde_json::json!({"type": "pong"})));
+        assert_eq!(rx2.try_recv().unwrap(), r#"{"type":"pong"}"#);
+
+        // Current connection disconnect removes the agent.
+        assert!(hub.unregister_agent_if_same("DEV-001", conn2));
+        assert!(!hub.is_connected("DEV-001"));
+    }
+
+    #[test]
+    fn push_json_returns_false_when_bounded_queue_is_full() {
+        let hub = AgentWsHub::new();
+        let (tx, _rx) = mpsc::channel(2);
+        let _conn = hub.register_agent("DEV-FULL".to_string(), tx);
+
+        assert!(hub.push_json("DEV-FULL", &serde_json::json!({"n": 1})));
+        assert!(hub.push_json("DEV-FULL", &serde_json::json!({"n": 2})));
+        assert!(!hub.push_json("DEV-FULL", &serde_json::json!({"n": 3})));
     }
 }

@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::modules::access::{
-    assert_conversation_member, build_connected_user_meta, build_presence_snapshot_for_viewer,
+    assert_conversation_member, build_connected_user_meta, build_presence_snapshot_for_access,
     can_see_user, compute_visible_department_ids, get_user_department_id, load_all_departments,
     load_all_departments_cached, notify_visible_users_about_presence, resolve_user_access,
 };
@@ -1444,6 +1444,9 @@ pub async fn search_messages(
     Ok(Json(items))
 }
 
+const MAX_CHAT_WS_MESSAGE_BYTES: usize = 256 * 1024;
+const WS_READ_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(70);
+
 pub async fn ws_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1470,7 +1473,9 @@ pub async fn ws_handler(
     {
         return Err(AppError::Unauthorized("Session revoked".to_string()));
     }
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, claims)))
+    Ok(ws
+        .max_message_size(MAX_CHAT_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, state, claims)))
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState, claims: AccessTokenClaims) {
@@ -1480,20 +1485,25 @@ async fn handle_socket(socket: WebSocket, state: AppState, claims: AccessTokenCl
         .as_ref()
         .map(|a| a.presence_preference)
         .unwrap_or(PresenceStatus::Online);
-    let meta = if let Some(ref a) = access {
-        let all_depts = load_all_departments_cached(&state).await;
-        Some(build_connected_user_meta(a, &all_depts))
+    let all_depts = if access.is_some() {
+        load_all_departments_cached(&state).await
     } else {
-        None
+        Vec::new()
     };
+    let meta = access
+        .as_ref()
+        .map(|a| build_connected_user_meta(a, &all_depts));
     let (conn_id, mut hub_rx, became_online, effective_presence) = state
         .hub
         .register_with_meta(claims.sub, claims.dev, preferred_presence, meta)
         .await;
     tracing::info!(user_id = %claims.sub, device_id = %claims.dev, %conn_id, "websocket connected");
 
-    // Send visibility-filtered snapshot immediately on connect
-    let snapshot = build_presence_snapshot_for_viewer(&state, claims.sub).await;
+    // Send visibility-filtered snapshot immediately on connect using already-loaded access & departments
+    let snapshot = match access.as_ref() {
+        Some(a) => build_presence_snapshot_for_access(&state, a, &all_depts).await,
+        None => Vec::new(),
+    };
     state
         .hub
         .send_to_user(
@@ -1508,18 +1518,42 @@ async fn handle_socket(socket: WebSocket, state: AppState, claims: AccessTokenCl
 
     let send_task = tokio::spawn(async move {
         while let Some(json) = hub_rx.recv().await {
-            if ws_tx.send(Message::Text(json.into())).await.is_err() {
+            if ws_tx.send(Message::Text(json.as_ref().into())).await.is_err() {
                 break;
             }
         }
     });
 
-    while let Some(Ok(msg)) = ws_rx.next().await {
-        match msg {
+    loop {
+        let next_msg = match tokio::time::timeout(WS_READ_IDLE_TIMEOUT, ws_rx.next()).await {
+            Ok(Some(Ok(msg))) => msg,
+            Ok(Some(Err(_))) | Ok(None) => break,
+            Err(_) => {
+                tracing::debug!(user_id = %claims.sub, %conn_id, "chat websocket idle timeout; closing zombie socket");
+                break;
+            }
+        };
+        match next_msg {
             Message::Text(text) => {
                 let parsed = serde_json::from_str::<ClientWsEvent>(&text);
                 match parsed {
                     Ok(ClientWsEvent::Heartbeat) => {
+                        if state
+                            .infra
+                            .is_token_revoked(claims.sub, claims.dev, claims.iat)
+                            .await
+                        {
+                            state
+                                .hub
+                                .send_to_user(
+                                    claims.sub,
+                                    &ServerWsEvent::ForceLogout {
+                                        reason: "session_revoked".to_string(),
+                                    },
+                                )
+                                .await;
+                            break;
+                        }
                         state.hub.refresh_presence_ttl(claims.sub).await;
                         state
                             .hub

@@ -157,9 +157,10 @@ where
             }
         }
 
+        let wait_ms = jittered_backoff_ms(backoff_ms);
         tokio::select! {
             _ = stop_rx.recv() => return Ok(()),
-            _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {
+            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
                 backoff_ms = (backoff_ms * 2).min(max_backoff_ms);
             }
         }
@@ -188,6 +189,13 @@ pub async fn send_ws_text(payload: String) -> Result<(), String> {
         .map_err(|_| "WebSocket outbound channel closed".to_string())
 }
 
+fn jittered_backoff_ms(backoff_ms: u64) -> u64 {
+    use rand::Rng;
+    let low = backoff_ms.saturating_mul(3) / 4;
+    let high = (backoff_ms.saturating_mul(5) / 4).max(backoff_ms.saturating_add(500));
+    rand::thread_rng().gen_range(low..=high)
+}
+
 pub async fn stop_ws() {
     let arc = state();
     let mut guard = arc.lock().await;
@@ -196,4 +204,24 @@ pub async fn stop_ws() {
     }
     guard.outbound.take();
     guard.bearer_token.take();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jittered_backoff_ms;
+
+    #[test]
+    fn jittered_backoff_stays_within_expected_bounds() {
+        for base in [1_000u64, 2_000, 10_000, 30_000] {
+            let low = base * 3 / 4;
+            let high = (base * 5 / 4).max(base + 500);
+            for _ in 0..100 {
+                let sample = jittered_backoff_ms(base);
+                assert!(
+                    (low..=high).contains(&sample),
+                    "sample {sample} out of [{low}, {high}] for base {base}"
+                );
+            }
+        }
+    }
 }
