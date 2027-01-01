@@ -1,35 +1,42 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../../../CaiDat/src/icon.ico");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    println!("cargo:rerun-if-changed=../../tools/auto-installer/icon.ico");
 
     #[cfg(target_os = "windows")]
     {
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-            let icon = std::path::Path::new("../../../CaiDat/src/icon.ico");
-            if !icon.exists() {
-                return;
-            }
             let Some(rc_exe) = find_rc_exe() else {
                 println!(
                     "cargo:warning=rc.exe not found; skipping workspace-host icon & version resources"
                 );
                 return;
             };
-            let Ok(icon_abs) = icon.canonicalize() else {
-                return;
-            };
-            let icon_clean = icon_abs.to_string_lossy();
-            let icon_no_prefix = icon_clean.strip_prefix(r"\\?\").unwrap_or(&icon_clean);
-            let icon_escaped = icon_no_prefix.replace('\\', "\\\\");
+
+            let icon = std::path::Path::new("../../tools/auto-installer/icon.ico");
+            let icon_line = icon
+                .canonicalize()
+                .ok()
+                .map(|icon_abs| {
+                    let icon_clean = icon_abs.to_string_lossy();
+                    let icon_no_prefix = icon_clean.strip_prefix(r"\\?\").unwrap_or(&icon_clean);
+                    let icon_escaped = icon_no_prefix.replace('\\', "\\\\");
+                    format!("1 ICON \"{icon_escaped}\"\n")
+                })
+                .unwrap_or_default();
 
             let pkg_ver =
-                std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "2.0.0".to_string());
+                std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.2".to_string());
             let ver_nums: Vec<u16> = pkg_ver
+                .split(['-', '+'])
+                .next()
+                .unwrap_or(&pkg_ver)
                 .split('.')
                 .take(3)
                 .filter_map(|p| p.parse::<u16>().ok())
                 .collect();
-            let v_maj = ver_nums.first().copied().unwrap_or(2);
+            let v_maj = ver_nums.first().copied().unwrap_or(1);
             let v_min = ver_nums.get(1).copied().unwrap_or(0);
             let v_pat = ver_nums.get(2).copied().unwrap_or(0);
             let ver_comma = format!("{v_maj},{v_min},{v_pat},0");
@@ -37,8 +44,7 @@ fn main() {
 
             let rc_content = format!(
                 r#"#pragma code_page(65001)
-1 ICON "{icon_escaped}"
-
+{icon_line}
 1 VERSIONINFO
  FILEVERSION {ver_comma}
  PRODUCTVERSION {ver_comma}
@@ -53,12 +59,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Bệnh viện Đa khoa tỉnh Khánh Hòa\0"
-            VALUE "FileDescription", "BVĐKKH - Remote Service\0"
+            VALUE "FileDescription", "BVDKKH Workspace Host Service\0"
             VALUE "FileVersion", "{ver_dot}\0"
             VALUE "InternalName", "workspace-host\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 BVĐKKH. All rights reserved.\0"
             VALUE "OriginalFilename", "workspace-host.exe\0"
-            VALUE "ProductName", "BVĐKKH - Remote\0"
+            VALUE "ProductName", "BVDKKH Workspace\0"
             VALUE "ProductVersion", "{pkg_ver}\0"
         END
     END

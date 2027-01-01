@@ -966,3 +966,29 @@ Khi gặp bất kỳ lỗi mới nào trong quá trình phát triển:
 - **Quy tắc phòng ngừa (Prevention Rule)**:
   - Khi migrate API từ Go server sang Rust `workspace_server`, **BẮT BUỘC** đồng bộ song song contract request/response (`target.kind/device_code`, `relay_token`, `AppError` envelope `error.message`) trên tất cả client (WebAdmin + Flutter Client) kèm unit/integration test âm tính (403, 404, thiếu token).
   - Không bao giờ gắn cứng tiêu đề `'Không có quyền điều khiển'` cho lỗi không phải HTTP 403 và không bao giờ nuốt exception kiểm tra quyền bằng `catch (_) {}` (fail-open).
+
+---
+
+### 🔴 LỖI 39: Client liên tục báo cập nhật dù đã cài bản mới từ `/install` và thanh trạng thái hiển thị `v0.1.0`
+
+- **Ngày ghi nhận**: 2027-01-01
+- **Phạm vi ảnh hưởng**: `.github/workflows/release.yml`, `packaging/windows/package-release.ps1`, `Cargo.toml`, `crates/workspace_host/build.rs`, `apps/client`, `apps/web_admin`, `tools/auto-installer`.
+- **Triệu chứng (Symptom)**:
+  - Sau khi cài bản mới nhất từ `https://10.0.2.209/install` hoặc cập nhật ZIP trong ứng dụng, khoảng 15 giây sau mỗi lần mở ứng dụng vẫn báo có bản cập nhật mới (`v1.0.1`).
+  - Thanh chân trang (footer) màn hình Remote hiển thị `BVDKKH Workspace v0.1.0 · Mạng nội bộ LAN (Air-Gapped)`.
+  - Thuộc tính `FileVersion` / `ProductVersion` của `workspace-host.exe` để trống.
+- **Nguyên nhân gốc rễ (Root Cause)**:
+  1. `.github/workflows/release.yml` truyền `-Version $ver -BuildNumber "${{ github.run_number }}"` cho `package-release.ps1` (tạo `latest.json` với `version: "1.0.1", build_number: 3`), nhưng lại gọi `flutter build windows --release` và `flutter build apk --release` **không truyền** `--build-name`, `--build-number`, `--dart-define=APP_VERSION=...`, `--dart-define=APP_BUILD_NUMBER=...`. Nhị phân `BVDKKH-Workspace.exe` giữ mặc định `1.0.1+1`, khiến `AppUpdaterService.checkForUpdate()` luôn đánh giá `1.0.1+3 > 1.0.1+1` → vòng lặp cập nhật vô hạn.
+  2. `Cargo.toml` gốc vẫn giữ `[workspace.package] version = "0.1.0"`. Toàn bộ Rust crate kế thừa `version.workspace = true`, nên `workspace-host.exe` báo `version: "0.1.0"` qua IPC; `_StitchFooterBar` hiển thị `hostStatus.version` nên in ra `v0.1.0`, đồng thời trình tự cập nhật của `workspace-host` luôn thấy `"0.1.0" < "1.0.1"`.
+  3. `crates/workspace_host/build.rs` trỏ sai đường dẫn icon `../../../CaiDat/src/icon.ico` (không tồn tại) và `return` sớm trước khi nhúng `VERSIONINFO`, khiến `workspace-host.exe` mất toàn bộ thông tin phiên bản Windows.
+  4. `tools/auto-installer/Program.cs` gắn cứng `"1.0.0"` cho tiêu đề form, thông báo hoàn tất và Registry `DisplayVersion`.
+- **Giải pháp triệt để (Resolution)**:
+  - Đồng bộ phiên bản lên `1.0.2` tại `Cargo.toml`, `Cargo.lock`, `apps/client/pubspec.yaml`, `apps/web_admin/pubspec.yaml`, `app_build_info.dart`, `auth_repository.dart`, `rust_core_service.dart`, và `tools/auto-installer/app.manifest`.
+  - `crates/workspace_host/build.rs`: Trỏ icon về `../../tools/auto-installer/icon.ico` và **luôn nhúng `VERSIONINFO`** kể cả khi thiếu icon; theo dõi `Cargo.toml` và `../../Cargo.toml` qua `rerun-if-changed`.
+  - `remote_workspace_screen.dart`: `_StitchFooterBar` hiển thị `AppBuildInfo.version` của client (trong khi sidebar vẫn hiển thị phiên bản dịch vụ host thực tế `status.version`).
+  - `.github/workflows/release.yml`: Kiểm tra fail-closed tag Git khớp `Cargo.toml` và `pubspec.yaml`, truyền đầy đủ `--build-name`, `--build-number`, `--dart-define=APP_VERSION`, `--dart-define=APP_BUILD_NUMBER` cho Flutter Windows, Android và `APP_VERSION` cho WebAdmin.
+  - `packaging/windows/package-release.ps1`: Kiểm tra fail-closed `ProductVersion` của `BVDKKH-Workspace.exe` (`$Version+$BuildNumber`) và `workspace-host.exe` (`$Version`) trước khi đóng gói ZIP/`latest.json`.
+  - `tools/auto-installer/Program.cs`: Thêm `ExtractManifestVersion()` đọc phiên bản từ `latest.json` (fallback `DefaultAppVersion = "1.0.2"`) cho Registry `DisplayVersion` và thông báo hoàn tất.
+- **Quy tắc phòng ngừa (Prevention Rule)**:
+  - Mọi pipeline phát hành Flutter **BẮT BUỘC** truyền đồng bộ `--build-name`, `--build-number`, `--dart-define=APP_VERSION`, `--dart-define=APP_BUILD_NUMBER` khớp chính xác với tham số đóng gói `latest.json`.
+  - Khi nâng phiên bản phát hành, bắt buộc cập nhật đồng bộ `Cargo.toml` (`[workspace.package] version`), `Cargo.lock`, `apps/client/pubspec.yaml`, `apps/web_admin/pubspec.yaml`, `app_build_info.dart` và `tools/auto-installer`; script đóng gói phải fail-closed nếu `ProductVersion` nhị phân lệch với manifest.

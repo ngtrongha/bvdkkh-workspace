@@ -266,6 +266,13 @@ namespace BVDKKH.Workspace.AutoInstaller
                 Assert(updatedSettings.Contains("\"tech_pin_sha256\": \"keep-this-pin\""), "Preserved tech_pin_sha256");
                 Assert(updatedSettings.Contains("\"allow_keyboard\": false"), "Preserved allow_keyboard");
 
+                // 16. ExtractManifestVersion parses valid semver, strips leading v, rejects invalid
+                Assert(Program.ExtractManifestVersion("{\"version\":\"1.0.2\"}") == "1.0.2", "ExtractManifestVersion plain semver");
+                Assert(Program.ExtractManifestVersion("{\"version\":\"v1.0.2\"}") == "1.0.2", "ExtractManifestVersion leading v");
+                Assert(Program.ExtractManifestVersion("{\"version\":\"1.0.2-rc.1\"}") == "1.0.2-rc.1", "ExtractManifestVersion prerelease");
+                Assert(Program.ExtractManifestVersion("{\"version\":\"bad\"}") == null, "ExtractManifestVersion rejects invalid");
+                Assert(Program.ExtractManifestVersion("{}") == null, "ExtractManifestVersion rejects missing");
+
                 string aclDir = Path.Combine(tmp, "acl_test");
                 Program.HardenDirectoryAcl(aclDir, false);
                 Assert(Directory.Exists(aclDir), "HardenDirectoryAcl created dir");
@@ -285,7 +292,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 try { Directory.Delete(tmp, true); } catch { }
             }
 
-            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (15/15)");
+            Console.WriteLine("ALL AUTO-INSTALLER TESTS PASSED (16/16)");
         }
     }
 }

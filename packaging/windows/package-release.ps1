@@ -31,6 +31,20 @@ foreach ($required in @($hostExe, $flutterDir, $installerExe)) {
     }
 }
 
+$clientExe = Join-Path $flutterDir "BVDKKH-Workspace.exe"
+if (-not (Test-Path -LiteralPath $clientExe)) {
+    throw "Missing required client executable: $clientExe"
+}
+$expectedClientVer = "$Version+$BuildNumber"
+$clientVer = [string](Get-Item -LiteralPath $clientExe).VersionInfo.ProductVersion
+if (-not [string]::IsNullOrWhiteSpace($clientVer) -and $clientVer.Trim() -ne $expectedClientVer) {
+    throw "Client version mismatch: BVDKKH-Workspace.exe ProductVersion is '$clientVer', expected '$expectedClientVer'. Rebuild Flutter with: flutter build windows --release --build-name=$Version --build-number=$BuildNumber --dart-define=APP_VERSION=$Version --dart-define=APP_BUILD_NUMBER=$BuildNumber"
+}
+$hostVer = [string](Get-Item -LiteralPath $hostExe).VersionInfo.ProductVersion
+if (-not [string]::IsNullOrWhiteSpace($hostVer) -and $hostVer.Trim() -ne $Version) {
+    throw "Host version mismatch: workspace-host.exe ProductVersion is '$hostVer', expected '$Version'. Sync Cargo.toml [workspace.package] version to '$Version' and rebuild workspace-host.exe."
+}
+
 $stageDir = Join-Path $OutputDir "stage"
 if (Test-Path -LiteralPath $stageDir) {
     Remove-Item -LiteralPath $stageDir -Recurse -Force

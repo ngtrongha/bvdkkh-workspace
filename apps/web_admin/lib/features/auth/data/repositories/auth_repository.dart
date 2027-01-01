@@ -8,6 +8,11 @@ import '../../../remote/data/services/floating_session_manager.dart';
 import '../../../support/presentation/support_ticket_manager.dart';
 import '../models/login_model.dart';
 
+const _webAdminAppVersion = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: '1.0.2',
+);
+
 class AuthRepository {
   final DioClient _client;
 
@@ -52,7 +57,7 @@ class AuthRepository {
         'device_id': deviceId,
         'machine_name': 'BVDKKH Workspace WebAdmin',
         'os_platform': 'web',
-        'app_version': '1.0.0',
+        'app_version': _webAdminAppVersion,
       },
     };
     if (tfaCode != null && tfaCode.trim().isNotEmpty) {
@@ -113,7 +118,7 @@ class AuthRepository {
           'device_id': deviceId,
           'machine_name': 'BVDKKH Workspace WebAdmin',
           'os_platform': 'web',
-          'app_version': '1.0.0',
+          'app_version': _webAdminAppVersion,
         },
       },
     );

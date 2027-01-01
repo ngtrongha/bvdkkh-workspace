@@ -261,6 +261,46 @@ void main() {
     expect(ok?.version, '0.5.0');
   });
 
+  test('checkForUpdate prevents loop when version and build_number match', () async {
+    AppUpdaterService serviceFor(String version, int buildNumber) =>
+        AppUpdaterService(
+          fetchText: (uri, {headers, timeout = const Duration(seconds: 10)}) async => (
+            statusCode: 200,
+            body: jsonEncode({
+              'version': version,
+              'build_number': buildNumber,
+              'tag': 'v$version',
+              'artifacts': {
+                'windows_zip': {
+                  'filename': 'bvdkkh-workspace-win10-x64.zip',
+                  'url': '/api/v1/releases/download/bvdkkh-workspace-win10-x64.zip',
+                  'sha256': 'a' * 64,
+                  'size_bytes': 1234,
+                },
+              },
+            }),
+          ),
+        );
+
+    final sameBuild = await serviceFor('1.0.2', 3).checkForUpdate(
+      source: UpdateSource.lan,
+      lanServerUrl: 'https://10.0.2.209',
+      currentVersion: '1.0.2',
+      currentBuildNumber: 3,
+    );
+    expect(sameBuild, isNull);
+
+    final newerBuild = await serviceFor('1.0.2', 4).checkForUpdate(
+      source: UpdateSource.lan,
+      lanServerUrl: 'https://10.0.2.209',
+      currentVersion: '1.0.2',
+      currentBuildNumber: 3,
+    );
+    expect(newerBuild, isNotNull);
+    expect(newerBuild?.version, '1.0.2');
+    expect(newerBuild?.buildNumber, 4);
+  });
+
   test('downloadAndVerify validates SHA-256, caches valid file, rejects mismatch', () async {
     final tempDir = await Directory.systemTemp.createTemp('bvdkkh_upd_test_');
     addTearDown(() async {

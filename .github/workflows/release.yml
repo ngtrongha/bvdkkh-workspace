@@ -27,6 +27,39 @@ jobs:
           flutter-version: "3.47.7"
           cache: true
 
+      - name: Resolve & verify release version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $isTag = "${{ github.ref }}".StartsWith("refs/tags/v")
+          $cargoToml = Get-Content -LiteralPath "Cargo.toml" -Raw
+          $cargoMatch = [regex]::Match($cargoToml, '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
+          if (-not $cargoMatch.Success) { throw "Could not parse [workspace.package] version from Cargo.toml" }
+          $cargoVer = $cargoMatch.Groups[1].Value.Trim()
+
+          $pubspec = Get-Content -LiteralPath "apps/client/pubspec.yaml" -Raw
+          $pubMatch = [regex]::Match($pubspec, '(?m)^version:\s*([^\s+]+)')
+          if (-not $pubMatch.Success) { throw "Could not parse version from apps/client/pubspec.yaml" }
+          $pubVer = $pubMatch.Groups[1].Value.Trim()
+
+          if ($isTag) {
+            $ver = "${{ github.ref_name }}" -replace '^v', ''
+            if ($cargoVer -ne $ver) {
+              throw "Version mismatch: git tag v$ver != Cargo.toml [workspace.package] version ($cargoVer)"
+            }
+            if ($pubVer -ne $ver) {
+              throw "Version mismatch: git tag v$ver != apps/client/pubspec.yaml version ($pubVer)"
+            }
+          } else {
+            $ver = $cargoVer
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) { throw "Resolved release version is empty." }
+
+          $buildNum = "${{ github.run_number }}"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "RELEASE_VERSION=$ver"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "RELEASE_BUILD_NUMBER=$buildNum"
+          Write-Output "Resolved release version: $ver (build $buildNum, tag=$isTag)"
+
       - name: Build workspace-host, client_core & release-signer (x64)
         run: |
           cargo build --release --locked -p workspace-host
@@ -35,9 +68,14 @@ jobs:
 
       - name: Build Flutter client Windows x64 release
         working-directory: apps/client
+        shell: pwsh
         run: |
           flutter pub get
-          flutter build windows --release
+          flutter build windows --release `
+            --build-name="$env:RELEASE_VERSION" `
+            --build-number="$env:RELEASE_BUILD_NUMBER" `
+            --dart-define="APP_VERSION=$env:RELEASE_VERSION" `
+            --dart-define="APP_BUILD_NUMBER=$env:RELEASE_BUILD_NUMBER"
 
       - name: Build Auto-Installer (x64)
         shell: pwsh
@@ -124,9 +162,7 @@ jobs:
         env:
           RELEASE_SIGNING_PRIVATE_KEY_B64: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 }}
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v')
-          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq 'main') { $ver = '1.0.0' }
-          .\packaging\windows\package-release.ps1 -Version $ver -BuildNumber "${{ github.run_number }}"
+          .\packaging\windows\package-release.ps1 -Version "$env:RELEASE_VERSION" -BuildNumber "$env:RELEASE_BUILD_NUMBER"
 
       - name: Upload Windows x64 artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -151,8 +187,13 @@ jobs:
       - name: Build WebAdmin
         working-directory: apps/web_admin
         run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/p' pubspec.yaml | head -n1)"
+          fi
           flutter pub get
-          flutter build web --release
+          flutter build web --release --dart-define="APP_VERSION=${VER}"
 
       - name: Archive WebAdmin bundle
         run: |
@@ -191,8 +232,18 @@ jobs:
       - name: Build Android APK release
         working-directory: apps/client
         run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/p' pubspec.yaml | head -n1)"
+          fi
+          BUILD_NUM="${{ github.run_number }}"
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release \
+            --build-name="${VER}" \
+            --build-number="${BUILD_NUM}" \
+            --dart-define="APP_VERSION=${VER}" \
+            --dart-define="APP_BUILD_NUMBER=${BUILD_NUM}"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

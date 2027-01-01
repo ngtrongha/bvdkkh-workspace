@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../../core/config/app_build_info.dart';
+
 class LanHttpResult {
   const LanHttpResult({required this.statusCode, required this.body});
 
@@ -220,7 +222,7 @@ base class DartFallbackRustCoreService implements RustCoreService {
   };
 
   @override
-  String ping() => 'bvdkkh_client_core_fallback/0.1.0';
+  String ping() => 'bvdkkh_client_core_fallback/${AppBuildInfo.version}';
 
   @override
   String normalizeVietnameseForSearch(String input) {

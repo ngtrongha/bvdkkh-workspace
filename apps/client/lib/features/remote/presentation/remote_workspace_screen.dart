@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../../core/config/app_build_info.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/hospital_brand_widgets.dart';
 import '../../../domain/models/staff_user.dart';
@@ -369,9 +370,7 @@ class RemoteWorkspaceScreen extends HookConsumerWidget {
           // Stitch 28px footer bar
           _StitchFooterBar(
             hostReady: hostStatus.isServiceActive,
-            version: hostStatus.version.isNotEmpty
-                ? hostStatus.version
-                : '1.0.0',
+            version: AppBuildInfo.version,
           ),
         ],
       ),

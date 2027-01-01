@@ -32,6 +32,7 @@ namespace BVDKKH.Workspace.AutoInstaller
         public const string CanonicalDataDir = @"C:\ProgramData\BVDKKH-Workspace";
         public const string CanonicalHostExe = "workspace-host.exe";
         public const string CanonicalClientExe = "BVDKKH-Workspace.exe";
+        public const string DefaultAppVersion = "1.0.2";
         public const string CanonicalPackageName = "bvdkkh-workspace-win10-x64.zip";
 
         private const uint DETACHED_PROCESS = 0x00000008;
@@ -180,7 +181,7 @@ namespace BVDKKH.Workspace.AutoInstaller
 
             using (var form = new Form())
             {
-                form.Text = "BVDKKH Workspace Auto-Installer v1.0.0";
+                form.Text = "BVDKKH Workspace Auto-Installer v" + DefaultAppVersion;
                 form.Size = new Size(460, 170);
                 form.StartPosition = FormStartPosition.CenterScreen;
                 form.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -575,7 +576,8 @@ namespace BVDKKH.Workspace.AutoInstaller
             HardenDirectoryAcl(stagingDir, false);
             string stagePath = Path.Combine(stagingDir, pkgName);
             string failureDetail;
-            if (!AcquirePackage(pkgName, stagePath, sourceDir, manifestPubKey, serverOrigin, out failureDetail))
+            string resolvedVersion;
+            if (!AcquirePackage(pkgName, stagePath, sourceDir, manifestPubKey, serverOrigin, out failureDetail, out resolvedVersion))
             {
                 string detailSuffix = string.IsNullOrEmpty(failureDetail) ? "" : "\n\nChi tiết: " + failureDetail;
                 throw new InvalidOperationException(
@@ -593,10 +595,13 @@ namespace BVDKKH.Workspace.AutoInstaller
                 ? Path.Combine(targetDir, CanonicalClientExe)
                 : mainHost;
 
+            if (string.IsNullOrEmpty(resolvedVersion))
+                resolvedVersion = DefaultAppVersion;
+
             WriteWorkspaceConfig(CanonicalDataDir, serverOrigin);
             ConfigureComFirewallRules(mainHost, mainGui);
             CleanAndCreateShortcuts(mainGui);
-            RegisterSystemInstallation(targetDir, mainHost, mainGui);
+            RegisterSystemInstallation(targetDir, mainHost, mainGui, resolvedVersion);
 
             report("Đang khởi động dịch vụ BVDKKH-Workspace...");
             if (!StartAndVerifyServiceWithRollback(mainHost, rollbackDir, targetDir))
@@ -605,7 +610,7 @@ namespace BVDKKH.Workspace.AutoInstaller
                 throw new InvalidOperationException("Dịch vụ mới không phản hồi sau 45 giây; đã tự động khôi phục bản cũ.");
             }
 
-            report("Hoàn tất cài đặt BVDKKH Workspace v1.0.0.");
+            report("Hoàn tất cài đặt BVDKKH Workspace v" + resolvedVersion + ".");
             if (launchGuiAfterInstall && File.Exists(mainGui))
             {
                 try
@@ -792,9 +797,23 @@ namespace BVDKKH.Workspace.AutoInstaller
             return null;
         }
 
-        private static bool AcquirePackage(string pkgName, string destPath, string sourceDir, string manifestPubKey, string serverOrigin, out string failureDetail)
+        public static string ExtractManifestVersion(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+                return null;
+            var match = Regex.Match(json, "\"version\"\\s*:\\s*\"([vV]?[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\"");
+            if (!match.Success)
+                return null;
+            string raw = match.Groups[1].Value.Trim();
+            if (raw.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                raw = raw.Substring(1);
+            return raw.Length > 0 ? raw : null;
+        }
+
+        private static bool AcquirePackage(string pkgName, string destPath, string sourceDir, string manifestPubKey, string serverOrigin, out string failureDetail, out string resolvedVersion)
         {
             failureDetail = null;
+            resolvedVersion = DefaultAppVersion;
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string pubKey = manifestPubKey == null ? "" : manifestPubKey.Trim();
             bool requireSig = pubKey.Length > 0;
@@ -820,9 +839,19 @@ namespace BVDKKH.Workspace.AutoInstaller
                         Log("Skipping local " + candidate + ": missing SHA256SUMS.txt / .sha256 manifest");
                         continue;
                     }
+                    string latestPath = Path.Combine(dir, "latest.json");
+                    if (File.Exists(latestPath))
+                    {
+                        try
+                        {
+                            string parsedVer = ExtractManifestVersion(File.ReadAllText(latestPath));
+                            if (!string.IsNullOrEmpty(parsedVer))
+                                resolvedVersion = parsedVer;
+                        }
+                        catch { }
+                    }
                     if (requireSig)
                     {
-                        string latestPath = Path.Combine(dir, "latest.json");
                         if (!VerifyManifestEd25519WithTool(verifierExe, latestPath, pubKey))
                         {
                             failureDetail = "Xác minh chữ ký Ed25519 của latest.json thất bại tại " + dir;
@@ -856,6 +885,9 @@ namespace BVDKKH.Workspace.AutoInstaller
                         Log("ERROR: " + failureDetail);
                         return false;
                     }
+                    string parsedVer = ExtractManifestVersion(json);
+                    if (!string.IsNullOrEmpty(parsedVer))
+                        resolvedVersion = parsedVer;
                     if (requireSig)
                     {
                         File.WriteAllText(latestStage, json, new UTF8Encoding(false));
@@ -1253,7 +1285,7 @@ namespace BVDKKH.Workspace.AutoInstaller
             return (int)Math.Min(int.MaxValue, (totalBytes + 1023L) / 1024L);
         }
 
-        private static void RegisterSystemInstallation(string targetDir, string mainHost, string mainGui)
+        private static void RegisterSystemInstallation(string targetDir, string mainHost, string mainGui, string displayVersion = DefaultAppVersion)
         {
             try
             {
@@ -1285,7 +1317,8 @@ namespace BVDKKH.Workspace.AutoInstaller
                         if (uninstKey != null)
                         {
                             uninstKey.SetValue("DisplayName", "BVDKKH Workspace", RegistryValueKind.String);
-                            uninstKey.SetValue("DisplayVersion", "1.0.0", RegistryValueKind.String);
+                            string versionValue = string.IsNullOrWhiteSpace(displayVersion) ? DefaultAppVersion : displayVersion;
+                            uninstKey.SetValue("DisplayVersion", versionValue, RegistryValueKind.String);
                             uninstKey.SetValue("Publisher", "Bệnh viện Đa khoa Khánh Hòa", RegistryValueKind.String);
                             uninstKey.SetValue("DisplayIcon", ResolveDisplayIcon(targetDir, mainGui), RegistryValueKind.String);
                             uninstKey.SetValue("InstallLocation", targetDir, RegistryValueKind.String);
