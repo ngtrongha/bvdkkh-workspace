@@ -224,7 +224,7 @@ void FlutterWindow::SetupSystemChannel() {
           HWND hwnd = GetHandle();
           result->Success(flutter::EncodableValue(true));
           if (hwnd != nullptr) {
-            ::DestroyWindow(hwnd);
+            ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
           }
         } else if (method == "setTrayTooltip") {
           std::string text = GetMapString(args_map, "text");
@@ -602,14 +602,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       } else if (cmd_id == kIdTrayExit) {
         allow_real_close_ = true;
         RemoveTrayIcon();
-        ::DestroyWindow(hwnd);
+        ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
         return 0;
       }
       break;
     }
 
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

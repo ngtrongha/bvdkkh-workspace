@@ -32,7 +32,7 @@ namespace BVDKKH.Workspace.AutoInstaller
         public const string CanonicalDataDir = @"C:\ProgramData\BVDKKH-Workspace";
         public const string CanonicalHostExe = "workspace-host.exe";
         public const string CanonicalClientExe = "BVDKKH-Workspace.exe";
-        public const string DefaultAppVersion = "1.0.2";
+        public const string DefaultAppVersion = "1.0.3";
         public const string CanonicalPackageName = "bvdkkh-workspace-win10-x64.zip";
 
         private const uint DETACHED_PROCESS = 0x00000008;

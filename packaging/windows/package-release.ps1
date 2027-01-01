@@ -55,6 +55,39 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 Copy-Item -Path (Join-Path $flutterDir "*") -Destination $stageDir -Recurse -Force
 Copy-Item -LiteralPath $hostExe -Destination (Join-Path $stageDir "workspace-host.exe") -Force
 
+# Ensure matching MSVC x64 CRT DLLs are bundled app-locally for clean Windows 10 machines.
+$requiredCrtDlls = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+$missingCrt = @($requiredCrtDlls | Where-Object { -not (Test-Path -LiteralPath (Join-Path $stageDir $_)) })
+if ($missingCrt.Count -gt 0) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsPath = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+        if (-not [string]::IsNullOrWhiteSpace($vsPath)) {
+            $crtRoot = Join-Path $vsPath "VC\Redist\MSVC"
+            if (Test-Path -LiteralPath $crtRoot) {
+                $crtDir = Get-ChildItem -LiteralPath $crtRoot -Directory -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending |
+                    ForEach-Object {
+                        Get-ChildItem -LiteralPath (Join-Path $_.FullName "x64") -Directory -Filter "Microsoft.VC14*.CRT" -ErrorAction SilentlyContinue
+                    } |
+                    Where-Object { $_.FullName -notmatch '\\onecore\\' } |
+                    Select-Object -First 1
+                if ($null -ne $crtDir) {
+                    Get-ChildItem -LiteralPath $crtDir.FullName -File -Filter "*.dll" | ForEach-Object {
+                        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
+                    }
+                    Write-Output "Bundled MSVC x64 CRT DLLs from $($crtDir.FullName)"
+                }
+            }
+        }
+    }
+}
+foreach ($dll in $requiredCrtDlls) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir $dll))) {
+        throw "Missing required MSVC x64 CRT redistributable DLL in release package: $dll"
+    }
+}
+
 $iconSrc = Join-Path $RepoRoot "tools\auto-installer\icon.ico"
 if (Test-Path -LiteralPath $iconSrc) {
     $assetsDir = Join-Path $stageDir "assets"

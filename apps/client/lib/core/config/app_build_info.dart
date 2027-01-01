@@ -2,7 +2,7 @@
 abstract final class AppBuildInfo {
   static const String version = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '1.0.2',
+    defaultValue: '1.0.3',
   );
 
   static const int buildNumber = int.fromEnvironment(

@@ -992,3 +992,25 @@ Khi gặp bất kỳ lỗi mới nào trong quá trình phát triển:
 - **Quy tắc phòng ngừa (Prevention Rule)**:
   - Mọi pipeline phát hành Flutter **BẮT BUỘC** truyền đồng bộ `--build-name`, `--build-number`, `--dart-define=APP_VERSION`, `--dart-define=APP_BUILD_NUMBER` khớp chính xác với tham số đóng gói `latest.json`.
   - Khi nâng phiên bản phát hành, bắt buộc cập nhật đồng bộ `Cargo.toml` (`[workspace.package] version`), `Cargo.lock`, `apps/client/pubspec.yaml`, `apps/web_admin/pubspec.yaml`, `app_build_info.dart` và `tools/auto-installer`; script đóng gói phải fail-closed nếu `ProductVersion` nhị phân lệch với manifest.
+
+---
+
+### 🔴 LỖI 40: `BVDKKH-Workspace.exe` mở lên bị crash tắt ngay trên Windows 10 (MSVC 14.52 `constexpr std::mutex` ABI break + thiếu DLL VC++ CRT app-local) và crash khi thoát (`flutter_windows.dll+0x1551f`)
+
+- **Ngày ghi nhận**: 2027-01-01
+- **Phạm vi ảnh hưởng**: `apps/client/windows/CMakeLists.txt`, `packaging/windows/package-release.ps1`, `apps/client/windows/runner/flutter_window.cpp`, `apps/client/windows/runner/main.cpp`.
+- **Triệu chứng (Symptom)**:
+  - Trên máy trạm Windows 10 (không có VC++ Redistributable 14.40+ / 2026), mở `BVDKKH-Workspace.exe` bị văng/crash tắt ngay lập tức.
+  - Event Viewer ghi nhận crash khi thoát/cập nhật: `Faulting module name: flutter_windows.dll`, `Exception code: 0xc0000005` / `0xc000041d`, `Fault offset: 0x000000000001551f`.
+- **Nguyên nhân gốc rễ (Root Cause)**:
+  1. Runner CI `windows-latest` (`windows-2025-vs2026`) biên dịch bằng **MSVC Linker `14.52`**. Các plugin C++ (`audioplayers_windows_plugin.dll`, `flutter_webrtc_plugin.dll`, `livekit_client_plugin.dll`, `record_windows_plugin.dll`, `flutter_local_notifications_windows.dll`) nhập `_Mtx_lock` từ `MSVCP140.dll` **mà không có `_Mtx_init_in_situ`** (thay đổi ABI `constexpr std::mutex` từ MSVC 14.40+), và toàn bộ plugin nhập `__CxxFrameHandler4` từ `VCRUNTIME140_1.dll`.
+  2. Gói `bvdkkh-workspace-win10-x64.zip` không đóng gói kèm bộ DLL runtime VC++ (`msvcp140*.dll`, `vcruntime140*.dll`, `concrt140.dll`). Trên Windows 10 thiếu `VCRUNTIME140_1.dll` hoặc có `System32\msvcp140.dll < 14.40`, tiến trình văng ngay khi `RegisterPlugins()` nạp plugin.
+  3. Trong `flutter_window.cpp`, `quitApplication` và `kIdTrayExit` gọi `::DestroyWindow(hwnd)` đồng bộ ngay bên trong callback MethodChannel/`WM_COMMAND`, phá hủy `flutter_controller_` trong khi `flutter_windows.dll` chưa unwind xong stack.
+- **Giải pháp triệt để (Resolution)**:
+  - `apps/client/windows/CMakeLists.txt`: Thêm `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` toàn cục và trong `APPLY_STANDARD_SETTINGS` (giữ ABI `std::mutex` tương thích ngược `msvcp140.dll` cũ), đồng thời bật `InstallRequiredSystemLibraries` để đóng gói app-local DLL VC++ CRT x64.
+  - `packaging/windows/package-release.ps1`: Tự động bổ sung x64 `Microsoft.VC14*.CRT` từ `vswhere.exe` nếu thiếu và **fail-closed** nếu thiếu `msvcp140.dll`, `vcruntime140.dll`, hoặc `vcruntime140_1.dll`.
+  - `apps/client/windows/runner/flutter_window.cpp`: Chuyển `::DestroyWindow(hwnd)` sang `::PostMessageW(hwnd, WM_CLOSE, 0, 0)` ở cả `quitApplication` lẫn `kIdTrayExit`, và kiểm tra null cho `flutter_controller_` ở `WM_FONTCHANGE`.
+  - `apps/client/windows/runner/main.cpp`: Đăng ký `SetUnhandledExceptionFilter` ghi log ngoại lệ (`%LOCALAPPDATA%\BVDKKH-Workspace-crash.log`).
+- **Quy tắc phòng ngừa (Prevention Rule)**:
+  - Mọi bản build Flutter Windows phát hành trên máy trạm bệnh viện **BẮT BUỘC** đặt `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` và đóng gói app-local `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` (kiểm tra fail-closed trong script đóng gói).
+  - Không bao giờ gọi `::DestroyWindow(hwnd)` đồng bộ bên trong MethodChannel handler của Flutter Windows; luôn gửi `::PostMessageW(hwnd, WM_CLOSE, 0, 0)`.

@@ -10,7 +10,7 @@ import '../models/login_model.dart';
 
 const _webAdminAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.0.2',
+  defaultValue: '1.0.3',
 );
 
 class AuthRepository {
